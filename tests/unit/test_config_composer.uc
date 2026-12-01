@@ -228,16 +228,16 @@ check(cfg_style_norm.ok === true &&
 	cfg_style_norm.composer.route.rules[0].outbound == 'direct',
 	'normalize_composer supports rules without tag and config-nested type/tag/action/server/outbound');
 
-// 4. read_composer & save_composer (0600, SHA256 skip write)
+// 4. read_composer & save_composer (0600, skip write when content unchanged)
 check(cc.read_composer(composer_file) == null, 'read_composer returns null when missing');
 let sv1 = cc.save_composer(preset_comp, composer_file);
 let st_c1 = fs.stat(composer_file);
-check(sv1.ok === true && sv1.changed === true && st_c1 != null && (st_c1.mode & 0777) == 0600,
+check(sv1.ok === true && sv1.changed === true && !exists(sv1, 'sha256') && st_c1 != null && (st_c1.mode & 0777) == 0600,
 	'save_composer writes composer file atomically with 0600 permissions');
 let sv2 = cc.save_composer(preset_comp, composer_file);
 let st_c2 = fs.stat(composer_file);
-check(sv2.ok === true && sv2.changed === false && sv2.sha256 == sv1.sha256 && st_c2.inode == st_c1.inode,
-	'save_composer skips disk write when SHA256 is unchanged');
+check(sv2.ok === true && sv2.changed === false && !exists(sv2, 'sha256') && st_c2.inode == st_c1.inode,
+	'save_composer skips disk write when content is unchanged');
 let read_back = cc.read_composer(composer_file);
 check(type(read_back) == 'object' && length(read_back.outbound_groups) == 2,
 	'read_composer returns normalized composer object');

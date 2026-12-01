@@ -20,21 +20,7 @@ const DEFAULT_DNSMASQ_BIN = '/usr/sbin/dnsmasq';
 const DNSMASQ_TIMEOUT_MS = 5000;
 const MAX_LINE_LEN = 480;
 
-let _dns_seq = 0;
-
-function build_rebind_table(cidrs) {
-	let out = [];
-	for (let item in cidrs) {
-		let parts = split(item, '/');
-		let b = iptoarr(parts[0]);
-		let p = int(parts[1], 10);
-		if (b && !common.isnan(p))
-			push(out, { bytes: b, prefix: p });
-	}
-	return out;
-}
-
-const DNSMASQ_REBIND_V4 = build_rebind_table([
+const DNSMASQ_REBIND_V4 = common.build_cidr_table([
 	'0.0.0.0/8',
 	'10.0.0.0/8',
 	'100.64.0.0/10',
@@ -44,7 +30,7 @@ const DNSMASQ_REBIND_V4 = build_rebind_table([
 	'192.168.0.0/16'
 ]);
 
-const DNSMASQ_REBIND_V6 = build_rebind_table([
+const DNSMASQ_REBIND_V6 = common.build_cidr_table([
 	'::/128',
 	'::1/128',
 	'::ffff:0:0/96',
@@ -66,12 +52,7 @@ function cidr_overlaps_table(raw_cidr, family, tbl) {
 	if (common.isnan(plen) || plen <= 0 || plen > ((family == 4) ? 32 : 128))
 		return false;
 	let masked = common.mask_cidr_bytes(b, plen);
-	for (let entry in tbl) {
-		let min_p = (plen < entry.prefix) ? plen : entry.prefix;
-		if (common.cidr_bytes_match_prefix(masked, entry.bytes, min_p))
-			return true;
-	}
-	return false;
+	return common.cidr_overlaps_table(masked, plen, tbl);
 }
 
 function fakeip_needs_rebind_disable(fakeip) {
@@ -215,27 +196,7 @@ function get_dnsmasq_bin(opts) {
 }
 
 function run_capture_cmd(argv, timeout_ms, opts) {
-	let options = opts || {};
-	if (type(options.cmd_runner) == 'function')
-		return options.cmd_runner(argv);
-
-	let tmp_dir = getenv('TMPDIR') || '/tmp';
-	common.ensure_dir(tmp_dir, 0755);
-	_dns_seq++;
-	let out_path = sprintf('%s/nimbus-dns.%s.%d.tmp', tmp_dir, fs.readlink('/proc/self') || '0', _dns_seq);
-	let fh = fs.open(out_path, 'wx', 0600);
-	if (!fh)
-		return { rc: -1, output: 'failed to create temp capture file' };
-	fh.close();
-
-	let sh_argv = [ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', out_path ];
-	for (let a in argv)
-		push(sh_argv, a);
-
-	let rc = system(sh_argv, timeout_ms || DNSMASQ_TIMEOUT_MS);
-	let output = fs.readfile(out_path) || '';
-	fs.unlink(out_path);
-	return { rc: rc, output: trim(output) };
+	return common.run_cmd_capture(argv, timeout_ms || DNSMASQ_TIMEOUT_MS, opts?.cmd_runner);
 }
 
 function parse_dnsmasq_nftset_support(version_text) {

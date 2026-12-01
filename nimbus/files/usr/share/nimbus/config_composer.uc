@@ -839,10 +839,6 @@ function save_composer(composer, path) {
 		return norm;
 
 	let text = sprintf('%.2J\n', norm.composer);
-	let new_sha = common.sha256_str(text);
-	if (!new_sha)
-		return fail(common.ERR_INTERNAL, 'failed to compute composer SHA256');
-
 	let st_old = fs.lstat(path);
 	if (st_old && st_old.type != 'file')
 		return fail(common.ERR_INVALID_ARG, sprintf('composer path is not a regular file: %s', path));
@@ -853,7 +849,6 @@ function save_composer(composer, path) {
 				ok: true,
 				changed: false,
 				mtime: st_old.mtime,
-				sha256: new_sha,
 				composer: norm.composer
 			};
 		}
@@ -867,7 +862,6 @@ function save_composer(composer, path) {
 		ok: true,
 		changed: true,
 		mtime: st_new ? st_new.mtime : time(),
-		sha256: new_sha,
 		composer: norm.composer
 	};
 }

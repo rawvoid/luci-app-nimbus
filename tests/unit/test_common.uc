@@ -40,6 +40,7 @@ check(common.DNSMASQ_ACL_FILENAME == '99-nimbus-acl.conf', 'DNSMASQ_ACL_FILENAME
 check(common.DOM_SET_TIMEOUT_SEC == 7200, 'DOM_SET_TIMEOUT_SEC constant');
 check(common.RULE_PRIO_PROXY == 1000, 'RULE_PRIO_PROXY constant');
 check(index(common.RESERVED_V4, '198.18.0.0/15') < 0, 'RESERVED_V4 excludes fakeip range');
+check(index(common.SOURCE_RESERVED_V4, '198.18.0.0/15') >= 0, 'SOURCE_RESERVED_V4 includes fakeip range');
 check(index(common.RESERVED_V6, 'fc00::/7') >= 0, 'RESERVED_V6 includes fc00::/7');
 
 // 2. ensure_dir recursive + idempotent
@@ -238,9 +239,11 @@ let rt_wrong_type = common.resolve_active_target({
 check(rt_wrong_type.ok === false && rt_wrong_type.code == common.ERR_NOT_FOUND,
 	'resolve_active_target rejects unsupported section type');
 
-// 10. sha256_str & sha256_file
-check(common.sha256_str('') == 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'sha256 empty string');
-check(common.sha256_str('abc') == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'sha256 abc');
+// 10. sha256_file & run_cmd_capture
+check(!exists(common, 'sha256_str'), 'pure-ucode sha256_str is removed from common exports');
+let empty_file = work_dir + '/empty.txt';
+check(common.atomic_write(empty_file, '', 0644), 'write empty file');
+check(common.sha256_file(empty_file) == 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'sha256_file empty file');
 let special_file = work_dir + "/my file 'quoted' $(id).txt";
 check(common.atomic_write(special_file, 'abc', 0644), 'write special filename');
 check(common.sha256_file(special_file) == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'sha256_file handles special chars safely');
@@ -252,6 +255,13 @@ if (orig_cwd)
 	fs.chdir(orig_cwd);
 check(dash_wrote && dash_digest == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'sha256_file handles leading-dash filename safely');
 check(common.sha256_file(work_dir + '/nonexistent') == null, 'sha256_file missing returns null');
+
+let cap_mock = common.run_cmd_capture([ 'nft', '-f', '/tmp/x' ], 1000, (argv) => ({ rc: 42, output: join(':', argv) }));
+check(cap_mock.rc == 42 && cap_mock.output == 'nft:-f:/tmp/x', 'run_cmd_capture delegates to custom runner_fn');
+let cap_ok = common.run_cmd_capture([ '/bin/sh', '-c', 'printf "out-%s\n" "$1"; printf "err\n" >&2', 'sh', 'arg1' ], 5000, null);
+check(cap_ok.rc == 0 && cap_ok.output == 'out-arg1\nerr', 'run_cmd_capture captures stdout and stderr safely');
+let cap_fail = common.run_cmd_capture([ '/bin/sh', '-c', 'echo boom >&2; exit 7' ], 5000, null);
+check(cap_fail.rc != 0 && cap_fail.output == 'boom', 'run_cmd_capture returns non-zero rc and trimmed error output');
 
 // 11. cron_sync_tag
 let crontab = work_dir + '/crontab';
@@ -279,9 +289,14 @@ check(c4.ok === true && c4.changed === true, 'cron_sync_tag removes tagged line'
 let cron_txt3 = fs.readfile(crontab);
 check(index(cron_txt3, 'nimbus-list-sync') < 0 && index(cron_txt3, 'nimbus-profile') >= 0, 'cron_sync_tag removal keeps other lines');
 check((fs.stat(crontab).mode & 0777) == 0600, 'cron_sync_tag keeps 0600 mode');
+let c5 = common.cron_sync_tag('nimbus-list-sync', '20 4 * * * /usr/bin/lsync3', crontab, { skip_reload: true });
+check(c5.ok === true && c5.changed === true &&
+	index(fs.readfile(crontab) || '', '20 4 * * * /usr/bin/lsync3 # nimbus-list-sync') >= 0,
+	'cron_sync_tag supports opts.skip_reload when updating crontab');
 let common_src = fs.readfile((getenv('NIMBUS_REPO_ROOT') || '/work') + '/nimbus/files/usr/share/nimbus/common.uc') || '';
-check(index(common_src, "system([ '/etc/init.d/cron', 'reload' ], 5000)") >= 0,
-	'cron_sync_tag reloads /etc/init.d/cron when CRONTABS_ROOT changes');
+check(index(common_src, "system([ '/etc/init.d/cron', 'reload' ], 5000)") >= 0 &&
+	index(common_src, 'opts?.skip_reload !== true') >= 0,
+	'cron_sync_tag reloads /etc/init.d/cron when CRONTABS_ROOT changes unless skip_reload is true');
 
 // 12. truncate_log_hysteresis (>512KB -> <=256KB newline-aligned, same inode)
 let log_path = work_dir + '/nimbus.log';
@@ -369,12 +384,44 @@ check(arrtoip(common.mask_cidr_bytes(iptoarr('192.168.10.254'), 24)) == '192.168
 	common.cidr_bytes_match_prefix(iptoarr('128.0.0.0'), iptoarr('192.168.0.0'), 1) === true,
 	'mask_cidr_bytes and cidr_bytes_match_prefix mask host bits and match prefixes accurately');
 
-let dom_ok = common.parse_domain_list('*.Example.COM., .icloud.com\nsub_1.test-domain.org, *.example.com');
+let custom_tbl = common.build_cidr_table([ '10.20.30.0/24', '2001:db8:abcd::/48' ]);
+check(length(custom_tbl) == 2 &&
+	common.cidr_overlaps_table(iptoarr('10.20.30.99'), 32, custom_tbl) === true &&
+	common.cidr_overlaps_table(iptoarr('10.20.0.0'), 16, custom_tbl) === true &&
+	common.cidr_overlaps_table(iptoarr('10.21.0.0'), 16, custom_tbl) === false &&
+	common.cidr_overlaps_table(iptoarr('198.19.0.1'), 32, common.SOURCE_RESERVED_V4_TABLE) === true &&
+	common.cidr_overlaps_table(iptoarr('198.19.0.1'), 32, common.RESERVED_V4_TABLE) === false &&
+	common.cidr_overlaps_table(iptoarr('fd12:3456::1'), 128, common.RESERVED_V6_TABLE) === true &&
+	common.cidr_overlaps_table(iptoarr('2400:3200::1'), 128, common.RESERVED_V6_TABLE) === false,
+	'build_cidr_table and cidr_overlaps_table detect subnet and supernet overlaps across IPv4/IPv6');
+
+check(common.is_valid_domain_name('Example.COM') === true,
+	'is_valid_domain_name accepts mixed-case domains directly');
+check(common.normalize_domain_token('+.Example.COM.') == 'example.com' &&
+	common.normalize_domain_token('domain:Sub.Example.ORG.') == 'sub.example.org' &&
+	common.normalize_domain_token('full:Host.Example.NET') == 'host.example.net',
+	'normalize_domain_token strips leading +., domain:, full:, and trailing dot');
+
+let tld63 = '';
+for (let i = 0; i < 63; i++)
+	tld63 += 'a';
+let tld64 = tld63 + 'a';
+check(common.is_valid_domain_name('example.xn--fiqs8s') === true &&
+	common.normalize_domain_token('+.Example.XN--FIQS8S.') == 'example.xn--fiqs8s' &&
+	common.is_valid_domain_name('example.' + tld63) === true,
+	'domain validator accepts Punycode TLD (>=6 chars) and 63-char TLD');
+check(common.is_valid_domain_name('example.xn--a') === false &&
+	common.is_valid_domain_name('example.xn--') === false &&
+	common.is_valid_domain_name('example.' + tld64) === false &&
+	common.is_valid_domain_name('example.a') === false,
+	'domain validator rejects short Punycode TLD (<6 chars), 1-char TLD, and 64-char TLD');
+
+let dom_ok = common.parse_domain_list('*.Example.COM., .icloud.com\nsub_1.test-domain.org, *.example.com, +.example.com');
 check(dom_ok.ok === true && length(dom_ok.domains) == 3 &&
 	dom_ok.domains[0] == 'example.com' &&
 	dom_ok.domains[1] == 'icloud.com' &&
 	dom_ok.domains[2] == 'sub_1.test-domain.org',
-	'parse_domain_list normalizes leading */., trailing ., case, and deduplicates');
+	'parse_domain_list normalizes leading */+/., trailing ., case, and deduplicates');
 for (let bad_dom in [ '1.2.3.4', '2400:3200::1', 'localhost', 'foo..bar.com', '-bad.com', 'bad-.com', 'foo.123', 'bad/path.com' ]) {
 	check(common.parse_domain_list(bad_dom).ok === false,
 		sprintf('parse_domain_list rejects invalid domain "%s"', bad_dom));
@@ -402,15 +449,15 @@ check(mac_ok.ok === true && length(mac_ok.macs) == 2 && mac_ok.macs[0] == 'aa:bb
 	'parse_mac_list validates, lowercases, and deduplicates MAC addresses');
 check(common.parse_mac_list('AA:BB:CC:DD:EE:GG').ok === false, 'parse_mac_list rejects invalid hex MAC');
 
-// 15. Adversarial hardening regressions: multi-block pure SHA-256 parity, strict cron grammar, live proxy URL detection, log_msg symlink guard
+// 16. Adversarial hardening regressions: multi-block sha256_file, strict cron grammar, live proxy URL detection, log_msg symlink guard
 let long_str = '';
 for (let i = 0; i < 60; i++)
 	long_str += sprintf('block-%03d-0123456789abcdef\n', i);
 let long_file = work_dir + '/long_sha.txt';
 check(common.atomic_write(long_file, long_str, 0600), 'write multi-block sha256 test file');
-check(common.sha256_str('') == 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' &&
-	common.sha256_str(long_str) == common.sha256_file(long_file),
-	'in-memory pure SHA-256 matches sha256sum across empty and multi-block payloads');
+let long_digest = common.sha256_file(long_file);
+check(type(long_digest) == 'string' && length(long_digest) == 64,
+	'sha256_file computes 64-char hex digest for multi-block payload');
 
 check(common.is_valid_cron_expr('30 4 * * *') === true &&
 	common.is_valid_cron_expr('*/15 0-23/2 1,15 1-12 0-7') === true,

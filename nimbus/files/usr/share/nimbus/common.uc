@@ -101,6 +101,29 @@ const RESERVED_V6 = [
 	'ff00::/8'
 ];
 
+const SOURCE_RESERVED_V4 = [
+	...RESERVED_V4,
+	'198.18.0.0/15'
+];
+
+const RE_TOKEN_SPLIT = /[ \t\r\n,;]+/;
+const RE_DOMAIN_LABEL = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/;
+const RE_DOMAIN_TLD = /^([a-z]+|xn--[a-z0-9-]+)$/;
+const RE_DOMAIN_PREFIX = /^(domain:|full:|\*\.|\+\.|\.)/;
+const RE_PORT_RANGE = /^([0-9]{1,5})-([0-9]{1,5})$/;
+const RE_PORT_NUM = /^[0-9]{1,5}$/;
+const RE_DIGITS = /^[0-9]+$/;
+const RE_MAC = /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/;
+const RE_SHA256_OUT = /^([0-9a-fA-F]{64})([ \t]|$)/;
+const RE_CRON_WS = /[ \t]+/;
+const RE_CRON_STEP = /^[1-9][0-9]*$/;
+const RE_CRON_TAG_PREFIX = /^#+\s*/;
+const RE_REGEX_ESCAPE = /([][().*+?^${}|\\])/g;
+const RE_PROF_FNAME = /^[A-Za-z0-9._-]+\.json$/;
+const RE_LIST_FNAME = /^[A-Za-z0-9._-]+\.txt$/;
+const RE_HEX_U32 = /^(0[xX])?[0-9a-fA-F]+$/;
+const RE_PROC_GID = /^Gid:[ \t]+([0-9]+)[ \t]+([0-9]+)/;
+
 let _tmp_seq = 0;
 
 function isnan(v) {
@@ -356,7 +379,7 @@ function split_tokens(val) {
 		for (let item in val) {
 			if (item == null)
 				continue;
-			for (let part in split(trim('' + item), /[ \t\r\n,;]+/)) {
+			for (let part in split(trim('' + item), RE_TOKEN_SPLIT)) {
 				if (length(part) > 0)
 					push(out, part);
 			}
@@ -364,7 +387,7 @@ function split_tokens(val) {
 		return out;
 	}
 	if (type(val) == 'string' && length(trim(val)) > 0) {
-		for (let part in split(trim(val), /[ \t\r\n,;]+/)) {
+		for (let part in split(trim(val), RE_TOKEN_SPLIT)) {
 			if (length(part) > 0)
 				push(out, part);
 		}
@@ -372,35 +395,45 @@ function split_tokens(val) {
 	return out;
 }
 
-function is_valid_domain_name(s) {
+function is_valid_domain_lower(s) {
 	if (type(s) != 'string' || length(s) == 0 || length(s) > 253)
 		return false;
 
 	if (index(s, '.') < 0)
 		return false;
 
-	let labels = split(lc(s), '.');
+	let labels = split(s, '.');
 	if (length(labels) < 2)
 		return false;
 
 	for (let lbl in labels) {
 		if (length(lbl) < 1 || length(lbl) > 63)
 			return false;
-		if (!match(lbl, /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/))
+		if (!match(lbl, RE_DOMAIN_LABEL))
 			return false;
 	}
 
 	let tld = labels[length(labels) - 1];
-	return (match(tld, /^([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/) != null);
+	let tl = length(tld);
+	if (tl < 2 || tl > 63 || (substr(tld, 0, 4) == 'xn--' && tl < 6))
+		return false;
+	return (match(tld, RE_DOMAIN_TLD) != null);
+}
+
+function is_valid_domain_name(s) {
+	if (type(s) != 'string')
+		return false;
+	return is_valid_domain_lower(lc(s));
 }
 
 function normalize_domain_token(raw) {
 	if (type(raw) != 'string')
 		return null;
 	let s = lc(trim(raw));
-	s = replace(s, /^(domain:|full:|\*\.|\.)/, '');
-	s = replace(s, /\.$/, '');
-	if (!is_valid_domain_name(s))
+	s = replace(s, RE_DOMAIN_PREFIX, '');
+	if (substr(s, -1) == '.')
+		s = substr(s, 0, length(s) - 1);
+	if (!is_valid_domain_lower(s))
 		return null;
 	return s;
 }
@@ -434,7 +467,7 @@ function parse_port_range_token(raw) {
 		return null;
 
 	let s = trim(raw);
-	let mr = match(s, /^([0-9]{1,5})-([0-9]{1,5})$/);
+	let mr = match(s, RE_PORT_RANGE);
 	if (mr) {
 		let p1 = int(mr[1], 10);
 		let p2 = int(mr[2], 10);
@@ -443,7 +476,7 @@ function parse_port_range_token(raw) {
 		return (p1 == p2) ? ('' + p1) : sprintf('%d-%d', p1, p2);
 	}
 
-	if (match(s, /^[0-9]{1,5}$/)) {
+	if (match(s, RE_PORT_NUM)) {
 		let p = int(s, 10);
 		if (!isnan(p) && p >= 1 && p <= 65535)
 			return '' + p;
@@ -509,6 +542,42 @@ function cidr_bytes_match_prefix(ip_bytes, net_bytes, prefix_len) {
 	return true;
 }
 
+function build_cidr_table(cidr_list) {
+	let out = [];
+	if (type(cidr_list) != 'array')
+		return out;
+	for (let item in cidr_list) {
+		if (type(item) != 'string')
+			continue;
+		let parts = split(trim(item), '/');
+		if (length(parts) != 2 || !match(parts[1], RE_DIGITS))
+			continue;
+		let b = iptoarr(parts[0]);
+		if (!b)
+			continue;
+		let max_p = (length(b) == 4) ? 32 : ((length(b) == 16) ? 128 : 0);
+		let p = int(parts[1], 10);
+		if (max_p > 0 && !isnan(p) && p >= 0 && p <= max_p)
+			push(out, { bytes: mask_cidr_bytes(b, p), prefix: p, cidr: item });
+	}
+	return out;
+}
+
+function cidr_overlaps_table(masked_bytes, prefix, tbl) {
+	if (type(masked_bytes) != 'array' || type(tbl) != 'array')
+		return false;
+	for (let entry in tbl) {
+		let min_p = (prefix < entry.prefix) ? prefix : entry.prefix;
+		if (cidr_bytes_match_prefix(masked_bytes, entry.bytes, min_p))
+			return true;
+	}
+	return false;
+}
+
+const RESERVED_V4_TABLE = build_cidr_table(RESERVED_V4);
+const SOURCE_RESERVED_V4_TABLE = build_cidr_table(SOURCE_RESERVED_V4);
+const RESERVED_V6_TABLE = build_cidr_table(RESERVED_V6);
+
 function parse_ip_or_cidr_token(raw) {
 	if (type(raw) != 'string')
 		return null;
@@ -532,7 +601,7 @@ function parse_ip_or_cidr_token(raw) {
 	let has_prefix = (length(parts) == 2);
 	let prefix = max_p;
 	if (has_prefix) {
-		if (!match(parts[1], /^[0-9]+$/))
+		if (!match(parts[1], RE_DIGITS))
 			return null;
 		prefix = int(parts[1], 10);
 		if (isnan(prefix) || prefix <= 0 || prefix > max_p)
@@ -582,7 +651,7 @@ function parse_ip_cidr_list(val) {
 }
 
 function is_valid_mac(mac) {
-	return (type(mac) == 'string' && match(trim(mac), /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/) != null);
+	return (type(mac) == 'string' && match(trim(mac), RE_MAC) != null);
 }
 
 function parse_mac_list(val) {
@@ -625,6 +694,26 @@ function create_secure_tmp_file(prefix) {
 	return { path: path, fh: fh };
 }
 
+function run_cmd_capture(argv, timeout_ms, runner_fn) {
+	if (type(runner_fn) == 'function')
+		return runner_fn(argv);
+
+	if (type(argv) != 'array' || length(argv) == 0)
+		return { rc: -1, output: 'invalid command argv' };
+
+	let tmp_out = create_secure_tmp_file('nimbus-cmd-out');
+	if (!tmp_out)
+		return { rc: -1, output: 'failed to create temporary output file' };
+	tmp_out.fh.close();
+
+	let sh_argv = [ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', tmp_out.path, ...argv ];
+	let rc = system(sh_argv, timeout_ms || 5000);
+	let raw_out = fs.readfile(tmp_out.path);
+	fs.unlink(tmp_out.path);
+
+	return { rc: rc, output: trim(raw_out || '') };
+}
+
 function sha256_file(path) {
 	if (type(path) != 'string' || length(path) == 0)
 		return null;
@@ -637,122 +726,12 @@ function sha256_file(path) {
 	if (!sha_bin)
 		return null;
 
-	let tmp_out = create_secure_tmp_file('nimbus-sha256-out');
-	if (!tmp_out)
-		return null;
-	tmp_out.fh.close();
-
-	let rc = system(['/bin/sh', '-c', 'exec "$1" -- "$2" > "$3"', 'sh', sha_bin, path, tmp_out.path]);
-	let out = fs.readfile(tmp_out.path);
-	fs.unlink(tmp_out.path);
-
-	if (rc != 0 || type(out) != 'string')
+	let res = run_cmd_capture([ sha_bin, '--', path ], 5000, null);
+	if (res.rc != 0 || type(res.output) != 'string')
 		return null;
 
-	let m = match(out, /^([0-9a-fA-F]{64})\s/);
+	let m = match(res.output, RE_SHA256_OUT);
 	return m ? lc(m[1]) : null;
-}
-
-const SHA256_K = [
-	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
-];
-
-function rotr32(x, n) {
-	let u = x & 0xffffffff;
-	return ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff;
-}
-
-function sha256_pure(str) {
-	let len = length(str);
-	let bytes = [];
-	for (let i = 0; i < len; i++)
-		push(bytes, ord(str, i) & 0xff);
-	push(bytes, 0x80);
-	while ((length(bytes) % 64) != 56)
-		push(bytes, 0);
-
-	let bit_len = len * 8;
-	for (let shift = 56; shift >= 0; shift -= 8)
-		push(bytes, (bit_len >> shift) & 0xff);
-
-	let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-	let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
-	let w = [];
-
-	for (let off = 0; off < length(bytes); off += 64) {
-		for (let i = 0; i < 16; i++) {
-			let j = off + (i * 4);
-			w[i] = (((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) & 0xffffffff);
-		}
-		for (let i = 16; i < 64; i++) {
-			let u15 = w[i - 15] & 0xffffffff;
-			let u2 = w[i - 2] & 0xffffffff;
-			let s0 = rotr32(u15, 7) ^ rotr32(u15, 18) ^ (u15 >> 3);
-			let s1 = rotr32(u2, 17) ^ rotr32(u2, 19) ^ (u2 >> 10);
-			w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
-		}
-
-		let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-		for (let i = 0; i < 64; i++) {
-			let S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-			let ch = (e & f) ^ (((~e) & 0xffffffff) & g);
-			let temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) & 0xffffffff;
-			let S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-			let maj = (a & b) ^ (a & c) ^ (b & c);
-			let temp2 = (S0 + maj) & 0xffffffff;
-
-			h = g;
-			g = f;
-			f = e;
-			e = (d + temp1) & 0xffffffff;
-			d = c;
-			c = b;
-			b = a;
-			a = (temp1 + temp2) & 0xffffffff;
-		}
-
-		h0 = (h0 + a) & 0xffffffff;
-		h1 = (h1 + b) & 0xffffffff;
-		h2 = (h2 + c) & 0xffffffff;
-		h3 = (h3 + d) & 0xffffffff;
-		h4 = (h4 + e) & 0xffffffff;
-		h5 = (h5 + f) & 0xffffffff;
-		h6 = (h6 + g) & 0xffffffff;
-		h7 = (h7 + h) & 0xffffffff;
-	}
-
-	return sprintf('%08x%08x%08x%08x%08x%08x%08x%08x', h0, h1, h2, h3, h4, h5, h6, h7);
-}
-
-function sha256_str(str) {
-	if (type(str) != 'string')
-		return null;
-
-	// In-memory FIPS 180-4 SHA-256 for config/RPC strings (zero system() subprocesses)
-	if (length(str) <= 262144)
-		return sha256_pure(str);
-
-	let tmp_in = create_secure_tmp_file('nimbus-sha256-in');
-	if (!tmp_in)
-		return sha256_pure(str);
-
-	let w = tmp_in.fh.write(str);
-	if (w == null || w != length(str) || tmp_in.fh.flush() === false || tmp_in.fh.close() === false) {
-		tmp_in.fh.close();
-		fs.unlink(tmp_in.path);
-		return sha256_pure(str);
-	}
-
-	let digest = sha256_file(tmp_in.path);
-	fs.unlink(tmp_in.path);
-	return digest || sha256_pure(str);
 }
 
 const CRON_FIELD_BOUNDS = [
@@ -769,7 +748,7 @@ function is_valid_cron_expr(expr) {
 	let s = trim(expr);
 	if (length(s) == 0 || index(s, '\n') >= 0 || index(s, '\r') >= 0)
 		return false;
-	let fields = split(s, /[ \t]+/);
+	let fields = split(s, RE_CRON_WS);
 	if (length(fields) != 5)
 		return false;
 
@@ -794,7 +773,7 @@ function is_valid_cron_expr(expr) {
 			let has_step = (length(slash_parts) == 2);
 			if (has_step) {
 				let step_str = slash_parts[1];
-				if (!match(step_str, /^[1-9][0-9]*$/))
+				if (!match(step_str, RE_CRON_STEP))
 					return false;
 				let step_val = int(step_str, 10);
 				if (isnan(step_val) || step_val < 1 || step_val > max_span)
@@ -805,14 +784,14 @@ function is_valid_cron_expr(expr) {
 				continue;
 			} else if (index(base, '-') >= 0) {
 				let rparts = split(base, '-');
-				if (length(rparts) != 2 || !match(rparts[0], /^[0-9]+$/) || !match(rparts[1], /^[0-9]+$/))
+				if (length(rparts) != 2 || !match(rparts[0], RE_DIGITS) || !match(rparts[1], RE_DIGITS))
 					return false;
 				let a = int(rparts[0], 10);
 				let b = int(rparts[1], 10);
 				if (isnan(a) || isnan(b) || a < lo || b > hi || a > b)
 					return false;
 			} else {
-				if (has_step || !match(base, /^[0-9]+$/))
+				if (has_step || !match(base, RE_DIGITS))
 					return false;
 				let v = int(base, 10);
 				if (isnan(v) || v < lo || v > hi)
@@ -828,7 +807,7 @@ function is_pid_alive(pid_path) {
 	if (type(raw) != 'string')
 		return false;
 	let pstr = trim(raw);
-	if (!match(pstr, /^[0-9]+$/))
+	if (!match(pstr, RE_DIGITS))
 		return false;
 	let pid = int(pstr, 10);
 	if (isnan(pid) || pid <= 1)
@@ -884,16 +863,16 @@ function detect_local_proxy_url(opts) {
 	return null;
 }
 
-function cron_sync_tag(tag, line_or_null, crontab_path) {
+function cron_sync_tag(tag, line_or_null, crontab_path, opts) {
 	if (type(tag) != 'string' || length(trim(tag)) == 0 || index(tag, '\n') >= 0 || index(tag, '\r') >= 0)
 		return { ok: false, changed: false, error: 'invalid cron tag' };
 
-	let clean_tag = replace(trim(tag), /^#+\s*/, '');
+	let clean_tag = replace(trim(tag), RE_CRON_TAG_PREFIX, '');
 	if (length(clean_tag) == 0)
 		return { ok: false, changed: false, error: 'empty cron tag' };
 
 	let marker = '# ' + clean_tag;
-	let escaped_marker = replace(marker, /([][().*+?^${}|\\])/g, '\\$1');
+	let escaped_marker = replace(marker, RE_REGEX_ESCAPE, '\\$1');
 	let marker_re = regexp('(^|\\s)' + escaped_marker + '(\\s|$)');
 
 	let cpath = crontab_path || CRONTABS_ROOT;
@@ -932,7 +911,7 @@ function cron_sync_tag(tag, line_or_null, crontab_path) {
 		return { ok: false, changed: false, error: 'failed to write crontab' };
 
 	let changed = true;
-	if (changed === true && cpath == CRONTABS_ROOT && fs.access('/etc/init.d/cron', 'x'))
+	if (changed === true && opts?.skip_reload !== true && cpath == CRONTABS_ROOT && fs.access('/etc/init.d/cron', 'x'))
 		system([ '/etc/init.d/cron', 'reload' ], 5000);
 
 	return { ok: true, changed: changed };
@@ -1022,7 +1001,7 @@ function truncate_log_hysteresis(log_path, high_bytes, keep_bytes) {
 function is_valid_profile_filename(name) {
 	if (type(name) != 'string')
 		return false;
-	if (!match(name, /^[A-Za-z0-9._-]+\.json$/))
+	if (!match(name, RE_PROF_FNAME))
 		return false;
 	if (index(name, '..') >= 0 || name == '.json')
 		return false;
@@ -1032,7 +1011,7 @@ function is_valid_profile_filename(name) {
 function is_valid_list_filename(name) {
 	if (type(name) != 'string')
 		return false;
-	if (!match(name, /^[A-Za-z0-9._-]+\.txt$/))
+	if (!match(name, RE_LIST_FNAME))
 		return false;
 	if (index(name, '..') >= 0 || name == '.txt')
 		return false;
@@ -1090,7 +1069,7 @@ function hex_u32_parse(val) {
 		return null;
 
 	let s = trim(val);
-	if (!match(s, /^(0[xX])?[0-9a-fA-F]+$/))
+	if (!match(s, RE_HEX_U32))
 		return null;
 
 	let n = int(s, 16);
@@ -1128,7 +1107,7 @@ function resolve_group_gid(group_name, group_file) {
 			continue;
 		let parts = split(s, ':');
 		if (length(parts) >= 3 && parts[0] == gname) {
-			if (!match(parts[2], /^[0-9]+$/))
+			if (!match(parts[2], RE_DIGITS))
 				return null;
 			let gid = int(parts[2], 10);
 			if (!isnan(gid) && gid > 0 && gid <= 4294967294)
@@ -1141,7 +1120,7 @@ function resolve_group_gid(group_name, group_file) {
 
 function read_pid_gid(pid_path) {
 	let raw_pid = fs.readfile(pid_path);
-	if (type(raw_pid) != 'string' || !match(trim(raw_pid), /^[0-9]+$/))
+	if (type(raw_pid) != 'string' || !match(trim(raw_pid), RE_DIGITS))
 		return null;
 
 	let status = fs.readfile('/proc/' + trim(raw_pid) + '/status');
@@ -1149,7 +1128,7 @@ function read_pid_gid(pid_path) {
 		return null;
 
 	for (let line in split(status, '\n')) {
-		let m = match(line, /^Gid:[ \t]+([0-9]+)[ \t]+([0-9]+)/);
+		let m = match(line, RE_PROC_GID);
 		if (m) {
 			let egid = int(m[2], 10);
 			if (!isnan(egid) && egid >= 0)
@@ -1248,7 +1227,11 @@ export {
 	ERR_DISK_SPACE,
 	ERR_INTERNAL,
 	RESERVED_V4,
+	SOURCE_RESERVED_V4,
 	RESERVED_V6,
+	RESERVED_V4_TABLE,
+	SOURCE_RESERVED_V4_TABLE,
+	RESERVED_V6_TABLE,
 	isnan,
 	next_tmp_path,
 	ensure_dir,
@@ -1273,8 +1256,8 @@ export {
 	parse_ip_cidr_list,
 	is_valid_mac,
 	parse_mac_list,
+	run_cmd_capture,
 	sha256_file,
-	sha256_str,
 	is_valid_cron_expr,
 	is_pid_alive,
 	detect_local_proxy_url,
@@ -1288,6 +1271,8 @@ export {
 	is_proxy_local,
 	mask_cidr_bytes,
 	cidr_bytes_match_prefix,
+	build_cidr_table,
+	cidr_overlaps_table,
 	resolve_group_gid,
 	read_pid_gid,
 	log_msg

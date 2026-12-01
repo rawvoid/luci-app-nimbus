@@ -9,34 +9,6 @@ const NFT_TIMEOUT_MS = 10000;
 
 let _nft_seq = 0;
 
-function build_reserved_table(cidr_list) {
-	let out = [];
-	for (let item in cidr_list) {
-		let parts = split(item, '/');
-		let b = iptoarr(parts[0]);
-		let p = int(parts[1], 10);
-		if (b && !common.isnan(p))
-			push(out, { bytes: b, prefix: p });
-	}
-	return out;
-}
-
-const SOURCE_RESERVED_V4 = build_reserved_table([
-	...common.RESERVED_V4,
-	'198.18.0.0/15'
-]);
-const SOURCE_RESERVED_V6 = build_reserved_table(common.RESERVED_V6);
-
-function is_source_reserved_overlap(masked_bytes, prefix, family) {
-	let tbl = (family == 4) ? SOURCE_RESERVED_V4 : SOURCE_RESERVED_V6;
-	for (let entry in tbl) {
-		let min_p = (prefix < entry.prefix) ? prefix : entry.prefix;
-		if (common.cidr_bytes_match_prefix(masked_bytes, entry.bytes, min_p))
-			return true;
-	}
-	return false;
-}
-
 function push_unique(arr, val) {
 	if (val != null && val !== '' && index(arr, val) < 0)
 		push(arr, val);
@@ -196,13 +168,14 @@ function filter_source_ip_list(list, family) {
 	let out = [];
 	let seen = {};
 	let min_p = (family == 4) ? common.LIST_MIN_PREFIX_V4 : common.LIST_MIN_PREFIX_V6;
+	let reserved_tbl = (family == 4) ? common.SOURCE_RESERVED_V4_TABLE : common.RESERVED_V6_TABLE;
 	for (let item in to_list(list, [])) {
 		let c = classify_ip_or_cidr('' + item);
 		if (!c || c.family != family)
 			continue;
 		if (c.prefix < min_p)
 			continue;
-		if (is_source_reserved_overlap(c.bytes, c.prefix, family))
+		if (common.cidr_overlaps_table(c.bytes, c.prefix, reserved_tbl))
 			continue;
 		if (!exists(seen, c.value)) {
 			seen[c.value] = true;
@@ -1472,29 +1445,7 @@ function generate_rules(opts) {
 }
 
 function run_nft_cmd(argv, opts) {
-	let options = opts || {};
-	if (type(options.runner) == 'function')
-		return options.runner(argv);
-
-	let tmp_dir = getenv('TMPDIR') || '/tmp';
-	common.ensure_dir(tmp_dir, 0755);
-	_nft_seq++;
-	let pid = fs.readlink('/proc/self') || '0';
-	let out_path = sprintf('%s/nimbus-nft.%s.%d.tmp', tmp_dir, pid, _nft_seq);
-	let fh = fs.open(out_path, 'wx', 0600);
-	if (!fh)
-		return { rc: -1, output: 'failed to create temporary output file' };
-	fh.close();
-
-	let sh_argv = [ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', out_path ];
-	for (let a in argv)
-		push(sh_argv, a);
-
-	let rc = system(sh_argv, options.timeout_ms || NFT_TIMEOUT_MS);
-	let output = fs.readfile(out_path) || '';
-	fs.unlink(out_path);
-
-	return { rc: rc, output: trim(output) };
+	return common.run_cmd_capture(argv, opts?.timeout_ms || NFT_TIMEOUT_MS, opts?.runner);
 }
 
 function get_nft_bin(opts) {

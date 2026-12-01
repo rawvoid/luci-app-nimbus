@@ -11,6 +11,18 @@ const DEFAULT_CRON_EXPR = '30 4 * * *';
 const CURL_CONNECT_TIMEOUT = '10';
 const CURL_MAX_TIME = '30';
 
+const RE_DIGITS = /^[0-9]+$/;
+const RE_SLASH_COMMENT = /^(.*?)([ \t]|^)\/\/.*$/;
+const RE_BRACKET_V6 = /^\[([^\]]+)\](:([0-9]+))?$/;
+const RE_ENDPOINT_V4 = /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):([0-9]+)$/;
+const RE_TRAILING_CR = /\r+$/;
+const RE_HTML_TAG = /<\s*(!doctype|html|head|body|script)\b/;
+const RE_HOSTS_LINE = /^(0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.255|::1|::|fe80:[^ \t]*|ff0[02]:[^ \t]*)[ \t]+([^ \t]+)$/;
+const RE_ABP_CARET = /^\|\|([A-Za-z0-9._-]+)\^(\$[A-Za-z0-9_,=-]+)?$/;
+const RE_ABP_PLAIN = /^\|\|([A-Za-z0-9._-]+)$/;
+const RE_INLINE_WS = /[ \t]/;
+const RE_HTTP_URL = /^https?:\/\/.+/;
+
 const IGNORED_HOSTS_NAMES = {
 	'0.0.0.0': true,
 	'127.0.0.1': true,
@@ -35,38 +47,14 @@ function push_unique(arr, seen, val) {
 	}
 }
 
-function build_reserved_table(cidr_list) {
-	let out = [];
-	for (let item in cidr_list) {
-		let parts = split(item, '/');
-		let b = iptoarr(parts[0]);
-		let p = int(parts[1], 10);
-		if (b && !common.isnan(p))
-			push(out, { bytes: b, prefix: p, cidr: item });
-	}
-	return out;
-}
-
-const RESERVED_V4_TABLE = build_reserved_table([
-	...common.RESERVED_V4,
-	'198.18.0.0/15'
-]);
-
-const RESERVED_V6_TABLE = build_reserved_table(common.RESERVED_V6);
-
 function is_reserved_ip(ip_bytes, family, prefix) {
-	let tbl = (family == 4) ? RESERVED_V4_TABLE : RESERVED_V6_TABLE;
+	let tbl = (family == 4) ? common.SOURCE_RESERVED_V4_TABLE : common.RESERVED_V6_TABLE;
 	let plen = (prefix != null) ? prefix : ((family == 4) ? 32 : 128);
-	for (let entry in tbl) {
-		let min_p = (plen < entry.prefix) ? plen : entry.prefix;
-		if (common.cidr_bytes_match_prefix(ip_bytes, entry.bytes, min_p))
-			return true;
-	}
-	return false;
+	return common.cidr_overlaps_table(ip_bytes, plen, tbl);
 }
 
 function is_valid_port_str(s) {
-	if (type(s) != 'string' || !match(s, /^[0-9]+$/))
+	if (type(s) != 'string' || !match(s, RE_DIGITS))
 		return false;
 	let p = int(s, 10);
 	return (!common.isnan(p) && p >= 1 && p <= 65535);
@@ -83,7 +71,7 @@ function strip_line_comment(line) {
 	if (semi_idx >= 0)
 		out = substr(out, 0, semi_idx);
 
-	let m_slash = match(out, /^(.*?)([ \t]|^)\/\/.*$/);
+	let m_slash = match(out, RE_SLASH_COMMENT);
 	if (m_slash)
 		out = m_slash[1];
 
@@ -92,7 +80,7 @@ function strip_line_comment(line) {
 
 function strip_endpoint_port(token) {
 	if (substr(token, 0, 1) == '[') {
-		let m6 = match(token, /^\[([^\]]+)\](:([0-9]+))?$/);
+		let m6 = match(token, RE_BRACKET_V6);
 		if (!m6)
 			return { ok: false, reason: 'invalid bracketed IPv6 endpoint' };
 		if (m6[3] != null && !is_valid_port_str(m6[3]))
@@ -101,7 +89,7 @@ function strip_endpoint_port(token) {
 	}
 
 	if (index(token, '/') < 0) {
-		let m4 = match(token, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):([0-9]+)$/);
+		let m4 = match(token, RE_ENDPOINT_V4);
 		if (m4) {
 			if (!is_valid_port_str(m4[2]))
 				return { ok: false, reason: 'invalid port number' };
@@ -152,12 +140,12 @@ function parse_list_content(content, opts) {
 	let lines = split(content, '\n');
 	for (let i = 0; i < length(lines); i++) {
 		let line_no = i + 1;
-		let raw_line = replace(lines[i], /\r+$/, '');
+		let raw_line = replace(lines[i], RE_TRAILING_CR, '');
 		let trimmed_raw = trim(raw_line);
 		if (length(trimmed_raw) == 0)
 			continue;
 
-		if (match(lc(trimmed_raw), /<\s*(!doctype|html|head|body|script)\b/)) {
+		if (match(lc(trimmed_raw), RE_HTML_TAG)) {
 			is_html = true;
 			push(invalid_lines, {
 				line: line_no,
@@ -178,22 +166,22 @@ function parse_list_content(content, opts) {
 				continue;
 
 			// Support both plain domain lines and standard hosts-format lines (0.0.0.0/127.0.0.1/255.255.255.255/fe80::/ff02:: domain)
-			let m_hosts = match(token, /^(0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.255|::1|::|fe80:[^ \t]*|ff0[02]:[^ \t]*)[ \t]+([^ \t]+)$/);
+			let m_hosts = match(token, RE_HOSTS_LINE);
 			let cand = m_hosts ? m_hosts[2] : token;
 			if (m_hosts && exists(IGNORED_HOSTS_NAMES, lc(cand)))
 				continue;
 
 			// Support Adblock ||example.com^ and ||example.com^$important syntax
-			let m_abp = match(cand, /^\|\|([A-Za-z0-9._-]+)\^(\$[A-Za-z0-9_,=-]+)?$/);
+			let m_abp = match(cand, RE_ABP_CARET);
 			if (m_abp) {
 				cand = m_abp[1];
 			} else {
-				let m_abp_plain = match(cand, /^\|\|([A-Za-z0-9._-]+)$/);
+				let m_abp_plain = match(cand, RE_ABP_PLAIN);
 				if (m_abp_plain)
 					cand = m_abp_plain[1];
 			}
 
-			if (match(cand, /[ \t]/)) {
+			if (match(cand, RE_INLINE_WS)) {
 				push(invalid_lines, {
 					line: line_no,
 					text: token,
@@ -217,7 +205,7 @@ function parse_list_content(content, opts) {
 		}
 
 		// format == 'ip'
-		if (match(token, /[ \t]/)) {
+		if (match(token, RE_INLINE_WS)) {
 			push(invalid_lines, {
 				line: line_no,
 				text: token,
@@ -271,7 +259,7 @@ function parse_list_content(content, opts) {
 		let prefix = max_p;
 		let has_prefix = (length(parts) == 2);
 		if (has_prefix) {
-			if (!match(parts[1], /^[0-9]+$/)) {
+			if (!match(parts[1], RE_DIGITS)) {
 				push(invalid_lines, {
 					line: line_no,
 					text: token,
@@ -1038,7 +1026,7 @@ function update_lists(section_id, opts) {
 			fmt = 'ip';
 		let url = trim('' + (sec.url || ''));
 
-		if (!match(url, /^https?:\/\/.+/)) {
+		if (!match(url, RE_HTTP_URL)) {
 			all_ok = false;
 			let err = 'invalid or empty URL';
 			list_meta_updates[id] = {
@@ -1144,10 +1132,7 @@ function update_lists(section_id, opts) {
 			continue;
 		}
 
-		let payload = (options.write_cleaned === true) ? parsed.cleaned_text : raw;
-		let new_hash = (options.write_cleaned === true)
-			? common.sha256_str(payload)
-			: common.sha256_file(tmp_path);
+		let new_hash = common.sha256_file(tmp_path);
 		fs.unlink(tmp_path);
 
 		push(staged_commits, {
@@ -1155,7 +1140,7 @@ function update_lists(section_id, opts) {
 			fmt: fmt,
 			unchanged_304: false,
 			target_path: target_path,
-			payload: payload,
+			payload: raw,
 			new_hash: new_hash,
 			parsed: parsed
 		});
@@ -1330,7 +1315,7 @@ function update_lists(section_id, opts) {
 
 const is_valid_cron_expr = common.is_valid_cron_expr;
 
-function sync_cron(uci_cfg, opts) {
+function build_cron_line(uci_cfg, opts) {
 	let options = opts || {};
 	if (type(uci_cfg) == 'object' && opts == null &&
 		!exists(uci_cfg, 'access') && !exists(uci_cfg, 'global')) {
@@ -1366,7 +1351,29 @@ function sync_cron(uci_cfg, opts) {
 	let cmd = options.cron_cmd || CRON_CMD;
 	let line = is_on ? sprintf('%s %s', cron_expr, cmd) : null;
 
-	let main_res = common.cron_sync_tag(tag, line, crontab_path);
+	return {
+		ok: true,
+		want: is_on,
+		tag: tag,
+		line: line,
+		crontab_path: crontab_path
+	};
+}
+
+function sync_cron(uci_cfg, opts) {
+	let options = opts || {};
+	if (type(uci_cfg) == 'object' && opts == null &&
+		!exists(uci_cfg, 'access') && !exists(uci_cfg, 'global')) {
+		options = uci_cfg;
+	}
+
+	let b = build_cron_line(uci_cfg, opts);
+	if (!b.ok)
+		return b;
+
+	let main_res = common.cron_sync_tag(b.tag, b.line, b.crontab_path, {
+		skip_reload: (options.skip_reload === true)
+	});
 	return {
 		ok: (main_res.ok === true),
 		changed: (main_res.changed === true),
@@ -1385,5 +1392,6 @@ export {
 	reload_access_control,
 	update_lists,
 	is_valid_cron_expr,
+	build_cron_line,
 	sync_cron
 };

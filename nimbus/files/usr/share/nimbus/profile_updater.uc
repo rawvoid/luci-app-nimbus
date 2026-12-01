@@ -466,7 +466,7 @@ function has_auto_update_subscriptions(uci_cfg) {
 	return false;
 }
 
-function sync_cron(uci_cfg, opts) {
+function build_cron_line(uci_cfg, opts) {
 	let options = opts || {};
 	if (type(uci_cfg) == 'object' && opts == null &&
 		!exists(uci_cfg, 'global') && !exists(uci_cfg, 'proxy')) {
@@ -483,13 +483,43 @@ function sync_cron(uci_cfg, opts) {
 		? (options.enabled == '1' || options.enabled === true)
 		: has_auto_update_subscriptions(uci_data));
 
+	let expr = trim('' + (options.cron_expr || CRON_EXPR));
+	if (want_cron && !common.is_valid_cron_expr(expr)) {
+		return {
+			ok: false,
+			code: common.ERR_INVALID_ARG,
+			error: sprintf('invalid 5-field cron expression: %s', expr)
+		};
+	}
+
 	let tag = options.cron_tag || CRON_TAG;
 	let crontab_path = options.crontab_path || options.crontab_file || common.CRONTABS_ROOT;
-	let expr = options.cron_expr || CRON_EXPR;
 	let cmd = options.cron_cmd || CRON_CMD;
 	let line = want_cron ? sprintf('%s %s', expr, cmd) : null;
 
-	let main_res = common.cron_sync_tag(tag, line, crontab_path);
+	return {
+		ok: true,
+		want: want_cron,
+		tag: tag,
+		line: line,
+		crontab_path: crontab_path
+	};
+}
+
+function sync_cron(uci_cfg, opts) {
+	let options = opts || {};
+	if (type(uci_cfg) == 'object' && opts == null &&
+		!exists(uci_cfg, 'global') && !exists(uci_cfg, 'proxy')) {
+		options = uci_cfg;
+	}
+
+	let b = build_cron_line(uci_cfg, opts);
+	if (!b.ok)
+		return b;
+
+	let main_res = common.cron_sync_tag(b.tag, b.line, b.crontab_path, {
+		skip_reload: (options.skip_reload === true)
+	});
 	return {
 		ok: (main_res.ok === true),
 		changed: (main_res.changed === true),
@@ -507,5 +537,6 @@ export {
 	update_profile,
 	run_scheduled_updates,
 	has_auto_update_subscriptions,
+	build_cron_line,
 	sync_cron
 };

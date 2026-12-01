@@ -131,9 +131,10 @@ check(res2.ok === true && res2.reloaded === false && reload_count == 1 &&
 	'identical SHA256 skips file write (inode preserved) and skips service reload');
 
 // Verify sub_meta is stored in state.json and UCI file was never modified
+let expected_modern_sha = common.sha256_file(repo_root + '/tests/fixtures/v114_modern.json');
 let st_state = common.read_state(state_file);
 check(type(st_state.sub_meta?.main_sub) == 'object' &&
-	st_state.sub_meta.main_sub.sha256 == common.sha256_str(modern_fixture),
+	st_state.sub_meta.main_sub.sha256 == expected_modern_sha,
 	'sub_meta stored in state.json');
 check(common.sha256_file(conf_dir + '/nimbus') == uci_hash_before,
 	'UCI config file on disk never modified with runtime subscription metadata');
@@ -189,9 +190,17 @@ check(res_due.ok === true && length(res_due.results) == 1 &&
 	'run_scheduled_updates updates subscription once interval has elapsed');
 
 let crontab_file = work_dir + '/crontab_root';
-let cron_add = pu.sync_cron(null, {
+let prof_cron_built = pu.build_cron_line(null, {
 	uci_confdir: conf_dir,
 	crontab_path: crontab_file
+});
+check(prof_cron_built.ok === true && prof_cron_built.want === true && prof_cron_built.tag == pu.CRON_TAG &&
+	index(prof_cron_built.line || '', '0 * * * *') == 0,
+	'build_cron_line constructs valid profile-updater cron descriptor');
+let cron_add = pu.sync_cron(null, {
+	uci_confdir: conf_dir,
+	crontab_path: crontab_file,
+	skip_reload: true
 });
 check(cron_add.ok === true && cron_add.changed === true &&
 	index(fs.readfile(crontab_file) || '', '# nimbus-profile') >= 0,

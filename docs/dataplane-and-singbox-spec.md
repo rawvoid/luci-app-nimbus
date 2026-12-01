@@ -487,8 +487,8 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - **保留段/Fake-IP 双向重叠拦截**：与系统保留段或 `198.18.0.0/15` 重叠的条目一律拒收。
    - 按 `list_source.family`（`auto` / `ipv4` / `ipv6`）分拣至 `v4` 与 `v6`。
 2. **`format == 'domain'`**：
-   - 剥离可选前导前缀 `domain:`、`full:`、`*.` 或 `.`，统一转小写。
-   - 校验为合法多级域名（总长 `1–253`，每段标签 `1–63` 满足 `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`，顶级域为纯字母 `2–63` 位，拒绝纯 IP 与通配符内嵌）。
+   - 支持纯域名行、标准 `hosts` 格式行及 Adblock `||domain^` 语法（忽略 `!`、`[`、`@@` 元数据与例外行）；剥离可选前导前缀 `domain:`、`full:`、`*.`、`+.` 或 `.` 及可选尾部 `.`，统一转小写。
+   - 校验为合法多级域名（总长 `1–253`，每段标签 `1–63` 满足 `^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`，顶级域长 `2–63` 且满足纯字母 `[a-z]+` 或 Punycode `xn--[a-z0-9-]+`（总长 `>= 6`），拒绝纯 IP 与通配符内嵌）。
 3. **错误处理**：
    - 本地列表保存：校验不通过立即拒绝保存并返回前 10 条错误行详情，不覆盖原文件。
    - 远程列表拉取：要求有效条目数 `>= 1`；校验失败丢弃临时文件，保留原缓存与运行态规则不变。
@@ -517,7 +517,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
      - **`policy == 'proxy'`**：生成 `nftset=/d1/.../4#inet#nimbus#dom_<id>_v4,6#inet#nimbus#dom_<id>_v6`；若某子域名存在排在后排的父域名 `bypass`/`block` 规则，同步补发 `server=/sub.domain/#` 强制该子域回退走默认上游 DNS。
      - 单行严格控制在 `<= 512` 字节以内，杜绝触发 `dnsmasq` 1024 字节行缓冲截断。
    - **预检与按需重启（消除 `SIGHUP` 不重读 `confdir` 陷阱）**：
-     - 比对新生成内容与在用 `99-nimbus-acl.conf` 的 `SHA256`：若 UCI 未变且 `SHA256` 一致，跳过 `dnsmasq` 操作（0 开销）。
+     - 比对新生成内容与在用 `99-nimbus-acl.conf` 文本是否一致：若 UCI 未变且文本一致，跳过 `dnsmasq` 操作（0 开销）。
      - 若 `99-nimbus-acl.conf` 发生变化，先写入临时文件并执行 `dnsmasq --test -C <tmp>` 语法预检；通过后原子 `rename()` 并执行 `/etc/init.d/dnsmasq restart` 使新 `confdir` 规则立即生效。
 3. **无损还原（服务停止、`fail_open='1'` 回落直连或包卸载 `prerm`）**：
    - 删除受管 `confdir` 下的 `99-nimbus-acl.conf`；若 `/etc/nimbus/dns_backup.json` 存在则完整恢复 `dhcp.@dnsmasq[0]` 并删除快照；随后重启/重载 `dnsmasq`。

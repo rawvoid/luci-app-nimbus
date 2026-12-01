@@ -295,11 +295,15 @@ let upd_304 = lu.update_lists('cn_ipv4', {
 	},
 	runner: () => 0
 });
+let ref_v1_file = work_dir + '/ref_v1.txt';
+check(common.atomic_write(ref_v1_file, remote_payload_v1, 0600), 'stage reference v1 payload file');
+let expected_v1_sha = common.sha256_file(ref_v1_file);
+
 let st_cache3 = fs.stat(cache_file);
 check(upd_304.ok === true && upd_304.results[0].status == 'unchanged' &&
 	upd_304.results[0].changed === false &&
 	upd_304.results[0].v4_count == 3 &&
-	upd_304.results[0].sha256 == common.sha256_str(remote_payload_v1) &&
+	upd_304.results[0].sha256 == expected_v1_sha &&
 	upd_304.hot_reloaded === false && nft_reload_count == 1 &&
 	st_cache3.inode == st_cache1.inode,
 	'HTTP 304 Not Modified (no tmp_path written by curl -z) preserves cache file and computes counts/sha256');
@@ -307,7 +311,7 @@ check(upd_304.ok === true && upd_304.results[0].status == 'unchanged' &&
 // Verify runtime metadata is stored in state.json list_meta & access and NEVER in UCI
 let st_after = common.read_state(state_file);
 check(type(st_after.list_meta?.cn_ipv4) == 'object' &&
-	st_after.list_meta.cn_ipv4.sha256 == common.sha256_str(remote_payload_v1) &&
+	st_after.list_meta.cn_ipv4.sha256 == expected_v1_sha &&
 	st_after.list_meta.cn_ipv4.v4_count == 3 &&
 	st_after.access?.v4_count == 4 && st_after.access?.v6_count == 1 && st_after.access?.domain_count == 2,
 	'runtime list_meta and access counts stored in state.json');
@@ -328,13 +332,22 @@ check(upd_html.ok === false && upd_html.results[0].status == 'failed',
 check(fs.readfile(cache_file) == remote_payload_v1,
 	'existing cn_ipv4.txt cache preserved when remote returns HTML error page');
 
-// 7. Cron synchronization (# nimbus-list-sync) & global.enabled=0 suppression
+// 7. Cron synchronization (# nimbus-list-sync), build_cron_line, & global.enabled=0 suppression
 let crontab_file = work_dir + '/crontab_root';
+let cron_built = lu.build_cron_line(null, {
+	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
+	crontab_path: crontab_file
+});
+check(cron_built.ok === true && cron_built.want === true && cron_built.tag == lu.CRON_TAG &&
+	index(cron_built.line || '', '30 4 * * *') == 0,
+	'build_cron_line constructs valid list-sync cron descriptor');
 check(common.atomic_write(crontab_file, '0 2 * * * /usr/bin/other_job\n', 0600), 'seed crontab');
 let cron_on = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
-	crontab_path: crontab_file
+	crontab_path: crontab_file,
+	skip_reload: true
 });
 let cron_content = fs.readfile(crontab_file) || '';
 check(cron_on.ok === true && cron_on.changed === true &&

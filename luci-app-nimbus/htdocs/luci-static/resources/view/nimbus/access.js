@@ -4,31 +4,6 @@
 'require ui';
 'require nimbus.api as nimbusApi';
 
-var IGNORED_HOSTS_NAMES = {
-	'0.0.0.0': true,
-	'127.0.0.1': true,
-	'255.255.255.255': true,
-	'localhost': true,
-	'localhost.localdomain': true,
-	'local': true,
-	'broadcasthost': true,
-	'ip6-localhost': true,
-	'ip6-loopback': true,
-	'ip6-localnet': true,
-	'ip6-mcastprefix': true,
-	'ip6-allnodes': true,
-	'ip6-allrouters': true,
-	'ip6-allhosts': true
-};
-
-var CRON_BOUNDS = [
-	[ 0, 59 ],
-	[ 0, 23 ],
-	[ 1, 31 ],
-	[ 1, 12 ],
-	[ 0, 7 ]
-];
-
 function isValidListFilename(name) {
 	if (typeof name !== 'string' || !/^[A-Za-z0-9._-]+\.txt$/.test(name))
 		return false;
@@ -37,59 +12,6 @@ function isValidListFilename(name) {
 
 function isHttpUrl(url) {
 	return (typeof url === 'string' && /^https?:\/\/[^\s]+$/.test(url.trim()));
-}
-
-function isValidCronExpr(expr) {
-	if (typeof expr !== 'string')
-		return false;
-	var s = expr.trim();
-	if (!s || /[\r\n]/.test(s))
-		return false;
-	var parts = s.split(/\s+/);
-	if (parts.length !== 5)
-		return false;
-	for (var fi = 0; fi < 5; fi++) {
-		var lo = CRON_BOUNDS[fi][0];
-		var hi = CRON_BOUNDS[fi][1];
-		var maxSpan = (hi - lo) + 1;
-		var items = parts[fi].split(',');
-		if (!items.length)
-			return false;
-		for (var ii = 0; ii < items.length; ii++) {
-			var item = items[ii];
-			if (!item)
-				return false;
-			var sp = item.split('/');
-			if (sp.length > 2)
-				return false;
-			var base = sp[0];
-			var hasStep = (sp.length === 2);
-			if (hasStep) {
-				if (!/^[1-9][0-9]*$/.test(sp[1]))
-					return false;
-				var stp = parseInt(sp[1], 10);
-				if (isNaN(stp) || stp < 1 || stp > maxSpan)
-					return false;
-			}
-			if (base === '*') {
-				continue;
-			} else if (base.indexOf('-') >= 0) {
-				var rp = base.split('-');
-				if (rp.length !== 2 || !/^[0-9]+$/.test(rp[0]) || !/^[0-9]+$/.test(rp[1]))
-					return false;
-				var a = parseInt(rp[0], 10), b = parseInt(rp[1], 10);
-				if (isNaN(a) || isNaN(b) || a < lo || b > hi || a > b)
-					return false;
-			} else {
-				if (hasStep || !/^[0-9]+$/.test(base))
-					return false;
-				var v = parseInt(base, 10);
-				if (isNaN(v) || v < lo || v > hi)
-					return false;
-			}
-		}
-	}
-	return true;
 }
 
 function splitTokens(raw) {
@@ -101,323 +23,17 @@ function splitTokens(raw) {
 		.filter(Boolean);
 }
 
-function stripComment(line) {
-	var s = String(line || '').replace(/\r+$/, '');
-	var h = s.indexOf('#');
-	if (h >= 0) s = s.slice(0, h);
-	var sc = s.indexOf(';');
-	if (sc >= 0) s = s.slice(0, sc);
-	var sl = s.match(/^(.*?)(?:[ \t]|^)\/\/.*$/);
-	if (sl) s = sl[1];
-	return s.trim();
-}
-
-function parseIpv4Bytes(addr) {
-	var octets = String(addr || '').split('.');
-	if (octets.length !== 4)
-		return null;
-	var out = [];
-	for (var i = 0; i < 4; i++) {
-		if (!/^[0-9]{1,3}$/.test(octets[i]))
-			return null;
-		var n = parseInt(octets[i], 10);
-		if (n < 0 || n > 255)
-			return null;
-		out.push(n);
-	}
-	return out;
-}
-
-function parseIpv6Bytes(addr) {
-	var s = String(addr || '');
-	if (!s || s.indexOf(':') < 0 || s.indexOf(':::') >= 0)
-		return null;
-	var dbl = s.split('::');
-	if (dbl.length > 2)
-		return null;
-
-	function expandGroups(part, allowV4Tail) {
-		if (!part)
-			return [];
-		var segs = part.split(':');
-		var bytes = [];
-		for (var i = 0; i < segs.length; i++) {
-			var seg = segs[i];
-			if (!seg)
-				return null;
-			if (allowV4Tail && i === segs.length - 1 && seg.indexOf('.') >= 0) {
-				var v4b = parseIpv4Bytes(seg);
-				if (!v4b)
-					return null;
-				bytes.push(v4b[0], v4b[1], v4b[2], v4b[3]);
-			} else {
-				if (!/^[0-9a-fA-F]{1,4}$/.test(seg))
-					return null;
-				var val = parseInt(seg, 16);
-				bytes.push((val >> 8) & 0xff, val & 0xff);
-			}
-		}
-		return bytes;
-	}
-
-	if (dbl.length === 1) {
-		var full = expandGroups(dbl[0], true);
-		return (full && full.length === 16) ? full : null;
-	}
-
-	var left = expandGroups(dbl[0], false);
-	var right = expandGroups(dbl[1], true);
-	if (!left || !right || (left.length + right.length) > 14)
-		return null;
-	var pad = [];
-	while ((left.length + pad.length + right.length) < 16)
-		pad.push(0);
-	return left.concat(pad, right);
-}
-
-function isIpv4OrCidr(token) {
-	var parts = String(token || '').split('/');
-	if (parts.length > 2 || !parseIpv4Bytes(parts[0]))
-		return false;
-	if (parts.length === 2) {
-		if (!/^[0-9]{1,2}$/.test(parts[1]))
-			return false;
-		var p = parseInt(parts[1], 10);
-		if (p < 1 || p > 32)
-			return false;
-	}
-	return true;
-}
-
-function isIpv6OrCidr(token) {
-	var parts = String(token || '').split('/');
-	if (parts.length > 2 || !parseIpv6Bytes(parts[0]))
-		return false;
-	if (parts.length === 2) {
-		if (!/^[0-9]{1,3}$/.test(parts[1]))
-			return false;
-		var p = parseInt(parts[1], 10);
-		if (p < 1 || p > 128)
-			return false;
-	}
-	return true;
-}
-
-var RESERVED_V4_CIDRS = [
-	[ [ 0, 0, 0, 0 ], 8 ],
-	[ [ 10, 0, 0, 0 ], 8 ],
-	[ [ 100, 64, 0, 0 ], 10 ],
-	[ [ 127, 0, 0, 0 ], 8 ],
-	[ [ 169, 254, 0, 0 ], 16 ],
-	[ [ 172, 16, 0, 0 ], 12 ],
-	[ [ 192, 0, 0, 0 ], 24 ],
-	[ [ 192, 0, 2, 0 ], 24 ],
-	[ [ 192, 168, 0, 0 ], 16 ],
-	[ [ 198, 18, 0, 0 ], 15 ],
-	[ [ 198, 51, 100, 0 ], 24 ],
-	[ [ 203, 0, 113, 0 ], 24 ],
-	[ [ 224, 0, 0, 0 ], 4 ],
-	[ [ 240, 0, 0, 0 ], 4 ]
-];
-
-var RESERVED_V6_CIDRS = [
-	[ [ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 ], 128 ],
-	[ [ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 ], 128 ],
-	[ [ 0,0,0,0,0,0,0,0,0,0,255,255,0,0,0,0 ], 96 ],
-	[ [ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 ], 64 ],
-	[ [ 32,1,13,184,0,0,0,0,0,0,0,0,0,0,0,0 ], 32 ],
-	[ [ 252,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 ], 7 ],
-	[ [ 254,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0 ], 10 ],
-	[ [ 255,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 ], 8 ]
-];
-
-function cidrBytesMatchPrefix(a, b, bits) {
-	var full = Math.floor(bits / 8);
-	for (var i = 0; i < full; i++) {
-		if (a[i] !== b[i])
-			return false;
-	}
-	var rem = bits % 8;
-	if (rem > 0) {
-		var mask = (0xff << (8 - rem)) & 0xff;
-		if ((a[full] & mask) !== (b[full] & mask))
-			return false;
-	}
-	return true;
-}
-
-function isReservedListCidr(bytes, prefix, tbl) {
-	for (var i = 0; i < tbl.length; i++) {
-		var minP = Math.min(prefix, tbl[i][1]);
-		if (cidrBytesMatchPrefix(bytes, tbl[i][0], minP))
-			return true;
-	}
-	return false;
-}
-
-function stripEndpointPort(tok) {
-	if (tok.charAt(0) === '[') {
-		var m6 = tok.match(/^\[([^\]]+)\](?::([0-9]{1,5}))?$/);
-		if (!m6)
-			return null;
-		if (m6[2]) {
-			var p6 = parseInt(m6[2], 10);
-			if (p6 < 1 || p6 > 65535)
-				return null;
-		}
-		return m6[1];
-	}
-	if (tok.indexOf('/') < 0) {
-		var m4 = tok.match(/^([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})$/);
-		if (m4) {
-			var p4 = parseInt(m4[2], 10);
-			if (p4 < 1 || p4 > 65535)
-				return null;
-			return m4[1];
-		}
-	}
-	return tok;
-}
-
-function normalizeDomainToken(raw) {
-	var s = String(raw || '').trim().toLowerCase();
-	if (!s)
-		return null;
-	if (s.slice(0, 7) === 'domain:')
-		s = s.slice(7);
-	else if (s.slice(0, 5) === 'full:')
-		s = s.slice(5);
-	if (s.slice(0, 2) === '*.' || s.slice(0, 2) === '+.')
-		s = s.slice(2);
-	else if (s.charAt(0) === '.')
-		s = s.slice(1);
-	var pm = s.match(/^([a-z0-9._-]+):([0-9]{1,5})$/);
-	if (pm)
-		s = pm[1];
-	if (s.slice(-1) === '.')
-		s = s.slice(0, -1);
-	if (!s || s.length > 253 || s.indexOf('..') >= 0)
-		return null;
-	if (isIpv4OrCidr(s) || s.indexOf(':') >= 0)
-		return null;
-	var labels = s.split('.');
-	if (labels.length < 2)
-		return null;
-	for (var i = 0; i < labels.length; i++) {
-		var lb = labels[i];
-		if (!lb || lb.length > 63 || lb.charAt(0) === '-' || lb.slice(-1) === '-')
-			return null;
-		if (!/^[a-z0-9_-]+$/.test(lb))
-			return null;
-	}
-	var tld = labels[labels.length - 1];
-	if (tld.length < 2 || !/^[a-z]+$/.test(tld))
-		return null;
-	return s;
-}
-
-function isValidPortOrRange(token) {
-	var m = String(token || '').trim().match(/^([0-9]{1,5})(?:-([0-9]{1,5}))?$/);
-	if (!m)
-		return false;
-	var p1 = parseInt(m[1], 10);
-	var p2 = m[2] ? parseInt(m[2], 10) : p1;
-	return (p1 >= 1 && p1 <= 65535 && p2 >= 1 && p2 <= 65535 && p1 <= p2);
-}
-
-function isValidMac(token) {
-	return /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(String(token || '').trim());
-}
-
-function previewCleanList(rawText, format, family) {
-	var fmt = (format === 'domain') ? 'domain' : 'ip';
-	var v4 = [], v6 = [], domains = [], ignored = 0, invalid = [];
-	var seen = {};
-	var lines = String(rawText || '').split('\n');
-
-	for (var i = 0; i < lines.length; i++) {
-		var raw = lines[i].replace(/\r+$/, '').trim();
-		if (!raw) {
-			ignored++;
-			continue;
-		}
-		var tok = stripComment(raw);
-		if (!tok) {
-			ignored++;
-			continue;
-		}
-
-		if (fmt === 'domain') {
-			if (tok.charAt(0) === '!' || tok.charAt(0) === '[' || tok.slice(0, 2) === '@@') {
-				ignored++;
-				continue;
-			}
-			var hm = tok.match(/^(0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.255|::1|::|fe80:[^ \t]*|ff0[02]:[^ \t]*)[ \t]+([^ \t]+)$/);
-			var cand = hm ? hm[2] : tok;
-			if (hm && IGNORED_HOSTS_NAMES[cand.toLowerCase()]) {
-				ignored++;
-				continue;
-			}
-			var abp = cand.match(/^\|\|([A-Za-z0-9._-]+)\^(?:\$[A-Za-z0-9_,=-]+)?$/) || cand.match(/^\|\|([A-Za-z0-9._-]+)$/);
-			if (abp)
-				cand = abp[1];
-			var domNorm = normalizeDomainToken(cand);
-			if (domNorm) {
-				if (!seen[domNorm]) {
-					seen[domNorm] = true;
-					domains.push(domNorm);
-				}
-			} else {
-				invalid.push({ line: i + 1, text: tok });
-			}
-			continue;
-		}
-
-		var stripped = stripEndpointPort(tok.toLowerCase());
-		if (!stripped) {
-			invalid.push({ line: i + 1, text: tok });
-			continue;
-		}
-		var ipParts = stripped.split('/');
-		var b4 = parseIpv4Bytes(ipParts[0]);
-		if (b4) {
-			var p4 = (ipParts.length === 2 && /^[0-9]{1,2}$/.test(ipParts[1])) ? parseInt(ipParts[1], 10) : (ipParts.length === 1 ? 32 : -1);
-			if (p4 < 8 || p4 > 32 || isReservedListCidr(b4, p4, RESERVED_V4_CIDRS) || family === 'ipv6') {
-				invalid.push({ line: i + 1, text: tok });
-				continue;
-			}
-			if (!seen[stripped]) {
-				seen[stripped] = true;
-				v4.push(stripped);
-			}
-			continue;
-		}
-		var b6 = parseIpv6Bytes(ipParts[0]);
-		if (b6) {
-			var p6 = (ipParts.length === 2 && /^[0-9]{1,3}$/.test(ipParts[1])) ? parseInt(ipParts[1], 10) : (ipParts.length === 1 ? 128 : -1);
-			if (p6 < 16 || p6 > 128 || isReservedListCidr(b6, p6, RESERVED_V6_CIDRS) || family === 'ipv4') {
-				invalid.push({ line: i + 1, text: tok });
-				continue;
-			}
-			if (!seen[stripped]) {
-				seen[stripped] = true;
-				v6.push(stripped);
-			}
-			continue;
-		}
-		invalid.push({ line: i + 1, text: tok });
-	}
-
-	var cleanedList = (fmt === 'domain') ? domains : v4.concat(v6);
-	return {
-		format: fmt,
-		v4: v4,
-		v6: v6,
-		domains: domains,
-		ignored: ignored,
-		invalid: invalid,
-		cleaned: cleanedList.join('\n')
-	};
+function cbiRow(title, field, descr, style) {
+	var attrs = { 'class': 'cbi-value' };
+	if (style)
+		attrs.style = style;
+	var content = Array.isArray(field) ? field.slice() : [ field ];
+	if (descr)
+		content.push(E('div', { 'class': 'cbi-value-description' }, descr));
+	return E('div', attrs, [
+		E('label', { 'class': 'cbi-value-title' }, title),
+		E('div', { 'class': 'cbi-value-field' }, content)
+	]);
 }
 
 function renderPolicyBadge(policy, isDevice) {
@@ -519,6 +135,7 @@ return view.extend({
 
 		var activeTab = 'rules';
 		var busy = false;
+		var policyDraft = {};
 
 		var bannerBox = E('div', {});
 		var tabMenu = E('ul', { 'class': 'cbi-tabmenu' });
@@ -542,7 +159,23 @@ return view.extend({
 			return null;
 		}
 
-		var policyDraft = {};
+		function makeErrBox() {
+			var el = E('div', { 'style': 'display:none;' });
+			return {
+				el: el,
+				showNode: function(node) {
+					el.style.display = 'block';
+					dom.content(el, node);
+				},
+				showMsg: function(msg) {
+					el.style.display = 'block';
+					dom.content(el, E('div', { 'class': 'alert-message error' }, msg));
+				},
+				hide: function() {
+					el.style.display = 'none';
+				}
+			};
+		}
 
 		function refreshStatus(resetDraft) {
 			if (resetDraft)
@@ -559,19 +192,86 @@ return view.extend({
 			});
 		}
 
+		function runBusyMutation(rpcFn) {
+			if (busy)
+				return;
+			busy = true;
+			renderActiveTab();
+			rpcFn().then(function(res) {
+				busy = false;
+				if (!res || res.ok === false) {
+					nimbusApi.notifyError(res);
+					renderActiveTab();
+					return;
+				}
+				notifyReloadWarnings(res);
+				return refreshStatus();
+			}).catch(function(err) {
+				busy = false;
+				nimbusApi.notifyError(err);
+				renderActiveTab();
+			});
+		}
+
+		function reorderItems(target, list, idx, delta) {
+			var items = list || [];
+			var targetIdx = idx + delta;
+			if (busy || targetIdx < 0 || targetIdx >= items.length)
+				return;
+
+			var ids = items.map(function(item) { return item.id; });
+			var tmp = ids[idx];
+			ids[idx] = ids[targetIdx];
+			ids[targetIdx] = tmp;
+
+			runBusyMutation(function() {
+				return nimbusApi.accessReorder(target, ids);
+			});
+		}
+
+		function confirmAndDelete(title, message, rpcFn, hotMsg, plainMsg) {
+			if (busy)
+				return;
+			nimbusApi.confirmAction(title, message).then(function(yes) {
+				if (!yes || busy)
+					return;
+				busy = true;
+				renderActiveTab();
+				return rpcFn().then(function(res) {
+					busy = false;
+					if (!res || res.ok === false) {
+						nimbusApi.notifyError(res);
+					} else {
+						notifyReloadWarnings(res);
+						nimbusApi.notifySuccess(res.hot_reloaded ? hotMsg : plainMsg);
+					}
+					return refreshStatus();
+				});
+			}).catch(function(err) {
+				busy = false;
+				nimbusApi.notifyError(err);
+				renderActiveTab();
+			});
+		}
+
 		function savePolicyPatch(patch, successMsg) {
 			var cur = statusData.access || {};
+			var cronExpr = ('update_cron' in patch)
+				? String(patch.update_cron || '').trim()
+				: String(cur.update_cron || '30 4 * * *').trim();
+			if (!cronExpr) {
+				nimbusApi.notifyError(_('Cron expression must have 5 valid fields (e.g. "30 4 * * *").'));
+				return Promise.resolve(false);
+			}
+
 			var next = {
 				enabled: ('enabled' in patch) ? patch.enabled : (cur.enabled !== false),
 				default_policy: patch.default_policy || cur.default_policy || 'proxy',
 				lan_device_mode: patch.lan_device_mode || cur.lan_device_mode || 'default_proxy',
 				auto_update: ('auto_update' in patch) ? patch.auto_update : (cur.auto_update !== false),
-				update_cron: patch.update_cron || cur.update_cron || '30 4 * * *'
+				update_cron: cronExpr
 			};
-			if (!isValidCronExpr(next.update_cron)) {
-				nimbusApi.notifyError(_('Cron expression must have 5 valid fields (e.g. "30 4 * * *").'));
-				return Promise.resolve(false);
-			}
+
 			return nimbusApi.accessPolicySave(next).then(function(res) {
 				if (!res || res.ok === false) {
 					nimbusApi.notifyError(res);
@@ -655,7 +355,7 @@ return view.extend({
 			var isEdit = Boolean(existing && existing.id);
 			var r = existing || {};
 			var sources = statusData.sources || [];
-			var errBox = E('div', { 'style': 'display:none;' });
+			var errBox = makeErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -719,41 +419,27 @@ return view.extend({
 
 			var protoHint = E('div', { 'class': 'cbi-value-description' });
 
-			var ipsRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Destination IP / CIDR')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					ipsArea,
-					E('div', { 'class': 'cbi-value-description' }, _('Supports multiple IPv4/IPv6 addresses or CIDRs separated by commas or newlines.'))
-				])
-			]);
-			var portsRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Destination Ports')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					portsInput,
-					E('div', { 'class': 'cbi-value-description' }, _('Batch ports or ranges separated by commas or newlines, e.g. 80, 443, 6881-6999.'))
-				])
-			]);
-			var domainsRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Domains')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					domainsArea,
-					E('div', { 'class': 'cbi-value-description' }, _('Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below.'))
-				])
-			]);
-			var listRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('List Source')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					listSelect,
-					E('div', { 'class': 'cbi-value-description' }, _('Reference a local .txt or remote URL list managed in the List Sources tab.'))
-				])
-			]);
-			var protoRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Protocol')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					protoSelect,
-					protoHint
-				])
-			]);
+			var ipsRow = cbiRow(
+				_('Destination IP / CIDR'),
+				ipsArea,
+				_('Supports multiple IPv4/IPv6 addresses or CIDRs separated by commas or newlines.')
+			);
+			var portsRow = cbiRow(
+				_('Destination Ports'),
+				portsInput,
+				_('Batch ports or ranges separated by commas or newlines, e.g. 80, 443, 6881-6999.')
+			);
+			var domainsRow = cbiRow(
+				_('Domains'),
+				domainsArea,
+				_('Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below.')
+			);
+			var listRow = cbiRow(
+				_('List Source'),
+				listSelect,
+				_('Reference a local .txt or remote URL list managed in the List Sources tab.')
+			);
+			var protoRow = cbiRow(_('Protocol'), [ protoSelect, protoHint ]);
 
 			function rebuildProtoOptions(preferredVal) {
 				var mtype = matchTypeSelect.value;
@@ -812,21 +498,16 @@ return view.extend({
 			rebuildProtoOptions(r.proto || null);
 			syncMatchFields();
 
-			function showFormErr(msg) {
-				errBox.style.display = 'block';
-				dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
-			}
-
 			var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-save' }, _('Save & Apply'));
 			saveBtn.addEventListener('click', function() {
-				errBox.style.display = 'none';
+				errBox.hide();
 				var name = nameInput.value.trim();
 				var mtype = matchTypeSelect.value;
 				var proto = protoSelect.value;
 				var policy = policySelect.value;
 
 				if (!name) {
-					showFormErr(_('Rule name is required.'));
+					errBox.showMsg(_('Rule name is required.'));
 					return;
 				}
 
@@ -834,47 +515,20 @@ return view.extend({
 				var portsTokens = splitTokens(portsInput.value);
 				var domTokens = splitTokens(domainsArea.value);
 
-				if (mtype === 'ip' || mtype === 'ip_port') {
-					if (ipsTokens.length === 0) {
-						showFormErr(_('Enter at least one IPv4/IPv6 address or CIDR.'));
-						return;
-					}
-					for (var i = 0; i < ipsTokens.length; i++) {
-						if (!isIpv4OrCidr(ipsTokens[i]) && !isIpv6OrCidr(ipsTokens[i])) {
-							showFormErr(_('Invalid IP or CIDR: "%s" (default /0 is not allowed).').format(ipsTokens[i]));
-							return;
-						}
-					}
+				if ((mtype === 'ip' || mtype === 'ip_port') && ipsTokens.length === 0) {
+					errBox.showMsg(_('Enter at least one IPv4/IPv6 address or CIDR.'));
+					return;
 				}
-
-				if (mtype === 'port' || mtype === 'ip_port') {
-					if (portsTokens.length === 0) {
-						showFormErr(_('Enter at least one port or port range (1–65535).'));
-						return;
-					}
-					for (var j = 0; j < portsTokens.length; j++) {
-						if (!isValidPortOrRange(portsTokens[j])) {
-							showFormErr(_('Invalid port or range: "%s" (expected 1-65535 or start-end).').format(portsTokens[j]));
-							return;
-						}
-					}
+				if ((mtype === 'port' || mtype === 'ip_port') && portsTokens.length === 0) {
+					errBox.showMsg(_('Enter at least one port or port range (1–65535).'));
+					return;
 				}
-
-				if (mtype === 'domain') {
-					if (domTokens.length === 0) {
-						showFormErr(_('Enter at least one valid domain name.'));
-						return;
-					}
-					for (var k = 0; k < domTokens.length; k++) {
-						if (!normalizeDomainToken(domTokens[k])) {
-							showFormErr(_('Invalid domain name: "%s".').format(domTokens[k]));
-							return;
-						}
-					}
+				if (mtype === 'domain' && domTokens.length === 0) {
+					errBox.showMsg(_('Enter at least one valid domain name.'));
+					return;
 				}
-
 				if (mtype === 'list' && !listSelect.value) {
-					showFormErr(_('Please create a list source in the "List Sources" tab first.'));
+					errBox.showMsg(_('Please create a list source in the "List Sources" tab first.'));
 					return;
 				}
 
@@ -893,7 +547,7 @@ return view.extend({
 				}).then(function(res) {
 					saveBtn.disabled = false;
 					if (!res || res.ok === false) {
-						showFormErr(nimbusApi.formatError(res));
+						errBox.showMsg(nimbusApi.formatError(res));
 						return;
 					}
 					ui.hideModal();
@@ -904,33 +558,21 @@ return view.extend({
 					return refreshStatus();
 				}).catch(function(err) {
 					saveBtn.disabled = false;
-					showFormErr(nimbusApi.formatError(err));
+					errBox.showMsg(nimbusApi.formatError(err));
 				});
 			});
 
 			ui.showModal(isEdit ? _('Edit Traffic Rule: %s').format(r.name || r.id) : _('Add Traffic Rule'), [
-				errBox,
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Rule Name')),
-					E('div', { 'class': 'cbi-value-field' }, nameInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Match Type')),
-					E('div', { 'class': 'cbi-value-field' }, matchTypeSelect)
-				]),
+				errBox.el,
+				cbiRow(_('Rule Name'), nameInput),
+				cbiRow(_('Match Type'), matchTypeSelect),
 				ipsRow,
 				portsRow,
 				domainsRow,
 				listRow,
 				protoRow,
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Action Policy')),
-					E('div', { 'class': 'cbi-value-field' }, policySelect)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Enabled')),
-					E('div', { 'class': 'cbi-value-field' }, enabledCb)
-				]),
+				cbiRow(_('Action Policy'), policySelect),
+				cbiRow(_('Enabled'), enabledCb),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
 					' ',
@@ -939,95 +581,31 @@ return view.extend({
 			]);
 		}
 
-		function moveRule(idx, delta) {
-			var rules = statusData.rules || [];
-			var targetIdx = idx + delta;
-			if (busy || targetIdx < 0 || targetIdx >= rules.length)
-				return;
-
-			var ids = rules.map(function(r) { return r.id; });
-			var tmp = ids[idx];
-			ids[idx] = ids[targetIdx];
-			ids[targetIdx] = tmp;
-
-			busy = true;
-			renderActiveTab();
-			nimbusApi.accessReorder('rule', ids).then(function(res) {
-				busy = false;
-				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					renderActiveTab();
-					return;
-				}
-				notifyReloadWarnings(res);
-				return refreshStatus();
-			}).catch(function(err) {
-				busy = false;
-				nimbusApi.notifyError(err);
-				renderActiveTab();
-			});
-		}
-
 		function toggleRuleEnabled(rule) {
-			if (busy)
-				return;
-			busy = true;
-			renderActiveTab();
-			nimbusApi.accessRuleSave({
-				section_id: rule.id,
-				name: rule.name,
-				enabled: !rule.enabled,
-				match_type: rule.match_type,
-				proto: rule.proto,
-				ips: rule.ips,
-				ports: rule.ports,
-				domains: rule.domains,
-				list_id: rule.list_id,
-				policy: rule.policy
-			}).then(function(res) {
-				busy = false;
-				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					renderActiveTab();
-					return;
-				}
-				notifyReloadWarnings(res);
-				return refreshStatus();
-			}).catch(function(err) {
-				busy = false;
-				nimbusApi.notifyError(err);
-				renderActiveTab();
+			runBusyMutation(function() {
+				return nimbusApi.accessRuleSave({
+					section_id: rule.id,
+					name: rule.name,
+					enabled: !rule.enabled,
+					match_type: rule.match_type,
+					proto: rule.proto,
+					ips: rule.ips,
+					ports: rule.ports,
+					domains: rule.domains,
+					list_id: rule.list_id,
+					policy: rule.policy
+				});
 			});
 		}
 
 		function deleteRule(rule) {
-			if (busy)
-				return;
-			nimbusApi.confirmAction(
+			confirmAndDelete(
 				_('Delete Traffic Rule'),
-				_('Delete traffic rule "%s"?').format(rule.name || rule.id)
-			).then(function(yes) {
-				if (!yes || busy)
-					return;
-				busy = true;
-				renderActiveTab();
-				return nimbusApi.accessRuleDelete(rule.id).then(function(res) {
-					busy = false;
-					if (!res || res.ok === false) {
-						nimbusApi.notifyError(res);
-					} else {
-						notifyReloadWarnings(res);
-						nimbusApi.notifySuccess(res.hot_reloaded
-							? _('Traffic rule deleted and kernel rules updated.')
-							: _('Traffic rule deleted.'));
-					}
-					return refreshStatus();
-				});
-			}).catch(function(err) {
-				busy = false;
-				nimbusApi.notifyError(err);
-				renderActiveTab();
-			});
+				_('Delete traffic rule "%s"?').format(rule.name || rule.id),
+				function() { return nimbusApi.accessRuleDelete(rule.id); },
+				_('Traffic rule deleted and kernel rules updated.'),
+				_('Traffic rule deleted.')
+			);
 		}
 
 		function renderRuleTargetSummary(rule) {
@@ -1094,20 +672,16 @@ return view.extend({
 
 			var policySection = E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Global Traffic Policy')),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Enable Traffic Rules')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						enabledCb,
-						E('div', { 'class': 'cbi-value-description' }, _('Built-in private, loopback, LAN, and WAN reserved subnets always bypass interception regardless of this switch. Fake-IP ranges always enter sing-box before rule evaluation.'))
-					])
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Default Unmatched Policy')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						defaultPolicySel,
-						E('div', { 'class': 'cbi-value-description' }, _('Applied to traffic that does not match any enabled rule below. Note: traffic sent to Proxy is still subject to sing-box internal routing rules.'))
-					])
-				]),
+				cbiRow(
+					_('Enable Traffic Rules'),
+					enabledCb,
+					_('Built-in private, loopback, LAN, and WAN reserved subnets always bypass interception regardless of this switch. Fake-IP ranges always enter sing-box before rule evaluation.')
+				),
+				cbiRow(
+					_('Default Unmatched Policy'),
+					defaultPolicySel,
+					_('Applied to traffic that does not match any enabled rule below. Note: traffic sent to Proxy is still subject to sing-box internal routing rules.')
+				),
 				E('div', { 'style': 'margin-top:8px;' }, savePolBtn)
 			]);
 
@@ -1167,14 +741,14 @@ return view.extend({
 								'class': 'btn cbi-button cbi-button-neutral',
 								'title': _('Move Up'),
 								'disabled': (busy || idx === 0) ? 'disabled' : null,
-								'click': function() { moveRule(idx, -1); }
+								'click': function() { reorderItems('rule', rules, idx, -1); }
 							}, '↑'),
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-neutral',
 								'title': _('Move Down'),
 								'disabled': (busy || idx === rules.length - 1) ? 'disabled' : null,
-								'click': function() { moveRule(idx, 1); }
+								'click': function() { reorderItems('rule', rules, idx, 1); }
 							}, '↓'),
 							E('button', {
 								'type': 'button',
@@ -1213,7 +787,7 @@ return view.extend({
 		function openDeviceModal(existing) {
 			var isEdit = Boolean(existing && existing.id);
 			var d = existing || {};
-			var errBox = E('div', { 'style': 'display:none;' });
+			var errBox = makeErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -1269,32 +843,15 @@ return view.extend({
 					ipInput.value = info.ipaddrs[0];
 			});
 
-			function showFormErr(msg) {
-				errBox.style.display = 'block';
-				dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
-			}
-
 			var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-save' }, _('Save & Apply'));
 			saveBtn.addEventListener('click', function() {
-				errBox.style.display = 'none';
+				errBox.hide();
 				var macTokens = splitTokens(macInput.value);
 				var ipTokens = splitTokens(ipInput.value);
 
 				if (macTokens.length === 0 && ipTokens.length === 0) {
-					showFormErr(_('Specify at least a MAC address or an IP/CIDR.'));
+					errBox.showMsg(_('Specify at least a MAC address or an IP/CIDR.'));
 					return;
-				}
-				for (var i = 0; i < macTokens.length; i++) {
-					if (!isValidMac(macTokens[i])) {
-						showFormErr(_('Invalid MAC address: "%s" (expected XX:XX:XX:XX:XX:XX).').format(macTokens[i]));
-						return;
-					}
-				}
-				for (var j = 0; j < ipTokens.length; j++) {
-					if (!isIpv4OrCidr(ipTokens[j]) && !isIpv6OrCidr(ipTokens[j])) {
-						showFormErr(_('Invalid IP or CIDR: "%s".').format(ipTokens[j]));
-						return;
-					}
 				}
 
 				saveBtn.disabled = true;
@@ -1308,51 +865,35 @@ return view.extend({
 				}).then(function(res) {
 					saveBtn.disabled = false;
 					if (!res || res.ok === false) {
-						showFormErr(nimbusApi.formatError(res));
+						errBox.showMsg(nimbusApi.formatError(res));
 						return;
 					}
 					ui.hideModal();
+					notifyReloadWarnings(res);
 					nimbusApi.notifySuccess(res.hot_reloaded
 						? _('LAN device rule saved and applied.')
 						: _('LAN device rule saved.'));
 					return refreshStatus();
 				}).catch(function(err) {
 					saveBtn.disabled = false;
-					showFormErr(nimbusApi.formatError(err));
+					errBox.showMsg(nimbusApi.formatError(err));
 				});
 			});
 
-			var modalItems = [ errBox ];
-			if (hintKeys.length > 0) {
-				modalItems.push(E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Discovered Hosts')),
-					E('div', { 'class': 'cbi-value-field' }, hintSelect)
-				]));
-			}
+			var modalItems = [ errBox.el ];
+			if (hintKeys.length > 0)
+				modalItems.push(cbiRow(_('Discovered Hosts'), hintSelect));
+
 			modalItems.push(
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Description')),
-					E('div', { 'class': 'cbi-value-field' }, nameInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('MAC Address')),
-					E('div', { 'class': 'cbi-value-field' }, macInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('IP / CIDR')),
-					E('div', { 'class': 'cbi-value-field' }, ipInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Device Policy')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						policySelect,
-						E('div', { 'class': 'cbi-value-description' }, _('Block WAN prevents internet access while keeping router management (DHCP/DNS/LuCI/SSH) and local LAN subnets reachable.'))
-					])
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Enabled')),
-					E('div', { 'class': 'cbi-value-field' }, enabledCb)
-				]),
+				cbiRow(_('Description'), nameInput),
+				cbiRow(_('MAC Address'), macInput),
+				cbiRow(_('IP / CIDR'), ipInput),
+				cbiRow(
+					_('Device Policy'),
+					policySelect,
+					_('Block WAN prevents internet access while keeping router management (DHCP/DNS/LuCI/SSH) and local LAN subnets reachable.')
+				),
+				cbiRow(_('Enabled'), enabledCb),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
 					' ',
@@ -1363,89 +904,27 @@ return view.extend({
 			ui.showModal(isEdit ? _('Edit LAN Device Rule: %s').format(d.name || d.id) : _('Add LAN Device Rule'), modalItems);
 		}
 
-		function moveDevice(idx, delta) {
-			var devs = statusData.devices || [];
-			var targetIdx = idx + delta;
-			if (busy || targetIdx < 0 || targetIdx >= devs.length)
-				return;
-
-			var ids = devs.map(function(d) { return d.id; });
-			var tmp = ids[idx];
-			ids[idx] = ids[targetIdx];
-			ids[targetIdx] = tmp;
-
-			busy = true;
-			renderActiveTab();
-			nimbusApi.accessReorder('device', ids).then(function(res) {
-				busy = false;
-				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					renderActiveTab();
-					return;
-				}
-				return refreshStatus();
-			}).catch(function(err) {
-				busy = false;
-				nimbusApi.notifyError(err);
-				renderActiveTab();
-			});
-		}
-
 		function toggleDeviceEnabled(dev) {
-			if (busy)
-				return;
-			busy = true;
-			renderActiveTab();
-			nimbusApi.accessDeviceSave({
-				section_id: dev.id,
-				name: dev.name,
-				enabled: !dev.enabled,
-				mac: dev.mac,
-				ip: dev.ip,
-				policy: dev.policy
-			}).then(function(res) {
-				busy = false;
-				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					renderActiveTab();
-					return;
-				}
-				return refreshStatus();
-			}).catch(function(err) {
-				busy = false;
-				nimbusApi.notifyError(err);
-				renderActiveTab();
+			runBusyMutation(function() {
+				return nimbusApi.accessDeviceSave({
+					section_id: dev.id,
+					name: dev.name,
+					enabled: !dev.enabled,
+					mac: dev.mac,
+					ip: dev.ip,
+					policy: dev.policy
+				});
 			});
 		}
 
 		function deleteDevice(dev) {
-			if (busy)
-				return;
-			nimbusApi.confirmAction(
+			confirmAndDelete(
 				_('Delete LAN Device Rule'),
-				_('Delete LAN device rule "%s"?').format(dev.name || dev.mac || dev.ip || dev.id)
-			).then(function(yes) {
-				if (!yes || busy)
-					return;
-				busy = true;
-				renderActiveTab();
-				return nimbusApi.accessDeviceDelete(dev.id).then(function(res) {
-					busy = false;
-					if (!res || res.ok === false) {
-						nimbusApi.notifyError(res);
-					} else {
-						notifyReloadWarnings(res);
-						nimbusApi.notifySuccess(res.hot_reloaded
-							? _('LAN device rule deleted and kernel rules updated.')
-							: _('LAN device rule deleted.'));
-					}
-					return refreshStatus();
-				});
-			}).catch(function(err) {
-				busy = false;
-				nimbusApi.notifyError(err);
-				renderActiveTab();
-			});
+				_('Delete LAN device rule "%s"?').format(dev.name || dev.mac || dev.ip || dev.id),
+				function() { return nimbusApi.accessDeviceDelete(dev.id); },
+				_('LAN device rule deleted and kernel rules updated.'),
+				_('LAN device rule deleted.')
+			);
 		}
 
 		function renderDevicesTab() {
@@ -1474,13 +953,11 @@ return view.extend({
 
 			var modeSection = E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Default LAN Device Policy')),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Unmatched LAN Devices')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						modeSelect,
-						E('div', { 'class': 'cbi-value-description' }, _('Fallback policy for LAN clients not matched by any enabled device rule below. Devices set to Proxy proceed into Traffic Rules evaluation.'))
-					])
-				]),
+				cbiRow(
+					_('Unmatched LAN Devices'),
+					modeSelect,
+					_('Fallback policy for LAN clients not matched by any enabled device rule below. Devices set to Proxy proceed into Traffic Rules evaluation.')
+				),
 				E('div', { 'style': 'margin-top:8px;' }, saveDevModeBtn)
 			]);
 
@@ -1538,14 +1015,14 @@ return view.extend({
 								'class': 'btn cbi-button cbi-button-neutral',
 								'title': _('Move Up'),
 								'disabled': (busy || idx === 0) ? 'disabled' : null,
-								'click': function() { moveDevice(idx, -1); }
+								'click': function() { reorderItems('device', devs, idx, -1); }
 							}, '↑'),
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-neutral',
 								'title': _('Move Down'),
 								'disabled': (busy || idx === devs.length - 1) ? 'disabled' : null,
-								'click': function() { moveDevice(idx, 1); }
+								'click': function() { reorderItems('device', devs, idx, 1); }
 							}, '↓'),
 							E('button', {
 								'type': 'button',
@@ -1639,7 +1116,7 @@ return view.extend({
 				}
 
 				var isDomain = (src.format === 'domain');
-				var errBox = E('div', { 'style': 'display:none;' });
+				var errBox = makeErrBox();
 				var textarea = E('textarea', {
 					'class': 'cbi-input-textarea',
 					'rows': '16',
@@ -1667,12 +1144,10 @@ return view.extend({
 				updateByteCount();
 
 				saveBtn.addEventListener('click', function() {
-					errBox.style.display = 'none';
+					errBox.hide();
 					var raw = textarea.value;
 					if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-						errBox.style.display = 'block';
-						dom.content(errBox, E('div', { 'class': 'alert-message error' },
-							_('Content exceeds the 256 KiB inline transfer limit. Use "Upload .txt File" instead.')));
+						errBox.showMsg(_('Content exceeds the 256 KiB inline transfer limit. Use "Upload .txt File" instead.'));
 						return;
 					}
 
@@ -1684,8 +1159,7 @@ return view.extend({
 					}).then(function(sres) {
 						saveBtn.disabled = false;
 						if (!sres || sres.ok === false) {
-							errBox.style.display = 'block';
-							dom.content(errBox, renderInvalidLinesBox(sres));
+							errBox.showNode(renderInvalidLinesBox(sres));
 							return;
 						}
 						ui.hideModal();
@@ -1694,8 +1168,7 @@ return view.extend({
 						return refreshStatus();
 					}).catch(function(err) {
 						saveBtn.disabled = false;
-						errBox.style.display = 'block';
-						dom.content(errBox, E('div', { 'class': 'alert-message error' }, nimbusApi.formatError(err)));
+						errBox.showMsg(nimbusApi.formatError(err));
 					});
 				});
 
@@ -1703,7 +1176,7 @@ return view.extend({
 					E('p', { 'class': 'cbi-section-descr' }, isDomain
 						? _('Enter one domain per line (plain domain, hosts "0.0.0.0 domain", or Adblock "||domain^"). Comments beginning with "#", ";", or "//" are supported.')
 						: _('Enter one IPv4, IPv6, or CIDR range per line. Comments beginning with "#", ";", or "//" are supported.')),
-					errBox,
+					errBox.el,
 					textarea,
 					E('div', { 'style': 'margin:6px 0 12px;' }, sizeLabel),
 					E('div', { 'style': 'display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;' }, [
@@ -1727,68 +1200,10 @@ return view.extend({
 			});
 		}
 
-		function openCleanedPreview(src) {
-			nimbusApi.listRead(src.filename).then(function(res) {
-				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					return;
-				}
-				var parsed = previewCleanList(res.content || '', src.format || 'ip', src.family || 'auto');
-				var badges = (parsed.format === 'domain')
-					? [ E('span', { 'class': 'label' }, _('Domains: %d').format(parsed.domains.length)) ]
-					: [
-						E('span', { 'class': 'label' }, _('IPv4: %d').format(parsed.v4.length)),
-						E('span', { 'class': 'label notice' }, _('IPv6: %d').format(parsed.v6.length))
-					];
-				badges.push(E('em', {}, _('Ignored / Comments: %d').format(parsed.ignored)));
-				if (parsed.invalid.length > 0)
-					badges.push(E('strong', {}, _('Invalid: %d').format(parsed.invalid.length)));
-
-				var body = [
-					E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;' }, badges)
-				];
-
-				if (parsed.invalid.length > 0) {
-					body.push(E('div', { 'class': 'alert-message warning' }, [
-						E('strong', {}, _('Unrecognized Lines (skipped):')),
-						E('ul', { 'style': 'margin:4px 0 0 18px;' }, parsed.invalid.slice(0, 10).map(function(it) {
-							return E('li', {}, _('Line %d: %s').format(it.line, it.text));
-						}))
-					]));
-				}
-
-				body.push(E('textarea', {
-					'class': 'cbi-input-textarea',
-					'rows': '14',
-					'readonly': 'readonly',
-					'style': 'width:100%;font-family:monospace;font-size:12px;'
-				}, parsed.cleaned || _('(empty)')));
-
-				body.push(E('div', { 'class': 'right', 'style': 'margin-top:10px;display:flex;justify-content:flex-end;gap:8px;' }, [
-					parsed.cleaned ? E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-action',
-						'click': function() {
-							nimbusApi.copyToClipboard(parsed.cleaned).then(function() {
-								nimbusApi.notifySuccess(_('Cleaned list entries copied to clipboard.'));
-							}, function() {
-								nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-							});
-						}
-					}, _('Copy Cleaned')) : '',
-					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
-				]));
-
-				ui.showModal(_('Cleaned Preview: %s').format(src.filename), body);
-			}).catch(function(err) {
-				nimbusApi.notifyError(err);
-			});
-		}
-
 		function openSourceModal(existing) {
 			var isEdit = Boolean(existing && existing.id);
 			var s = existing || {};
-			var errBox = E('div', { 'style': 'display:none;' });
+			var errBox = makeErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -1830,26 +1245,15 @@ return view.extend({
 				'checked': s.via_proxy ? 'checked' : null
 			});
 
-			var familyRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Address Family')),
-				E('div', { 'class': 'cbi-value-field' }, familySelect)
-			]);
-			var localRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Filename')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					fileInput,
-					E('div', { 'class': 'cbi-value-description' }, _('Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt.'))
-				])
-			]);
+			var familyRow = cbiRow(_('Address Family'), familySelect);
+			var localRow = cbiRow(
+				_('Filename'),
+				fileInput,
+				_('Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt.')
+			);
 			var urlBox = E('div', {}, [
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Source URL')),
-					E('div', { 'class': 'cbi-value-field' }, urlInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Fetch via Proxy')),
-					E('div', { 'class': 'cbi-value-field' }, viaProxyCb)
-				])
+				cbiRow(_('Source URL'), urlInput),
+				cbiRow(_('Fetch via Proxy'), viaProxyCb)
 			]);
 
 			function syncSourceFields() {
@@ -1863,14 +1267,9 @@ return view.extend({
 			formatSelect.addEventListener('change', syncSourceFields);
 			syncSourceFields();
 
-			function showFormErr(msg) {
-				errBox.style.display = 'block';
-				dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
-			}
-
 			var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-save' }, _('Save'));
 			saveBtn.addEventListener('click', function() {
-				errBox.style.display = 'none';
+				errBox.hide();
 				var name = nameInput.value.trim();
 				var ltype = typeSelect.value;
 				var fmt = formatSelect.value;
@@ -1878,15 +1277,15 @@ return view.extend({
 				var url = urlInput.value.trim();
 
 				if (!name) {
-					showFormErr(_('Source name is required.'));
+					errBox.showMsg(_('Source name is required.'));
 					return;
 				}
 				if (ltype === 'local' && !isValidListFilename(fname)) {
-					showFormErr(_('Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or "..").'));
+					errBox.showMsg(_('Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or "..").'));
 					return;
 				}
 				if (ltype === 'url' && !isHttpUrl(url)) {
-					showFormErr(_('Remote source requires a valid http:// or https:// URL.'));
+					errBox.showMsg(_('Remote source requires a valid http:// or https:// URL.'));
 					return;
 				}
 
@@ -1904,7 +1303,7 @@ return view.extend({
 				}).then(function(res) {
 					saveBtn.disabled = false;
 					if (!res || res.ok === false) {
-						showFormErr(nimbusApi.formatError(res));
+						errBox.showNode(renderInvalidLinesBox(res));
 						return;
 					}
 					ui.hideModal();
@@ -1915,29 +1314,17 @@ return view.extend({
 					return refreshStatus();
 				}).catch(function(err) {
 					saveBtn.disabled = false;
-					showFormErr(nimbusApi.formatError(err));
+					errBox.showMsg(nimbusApi.formatError(err));
 				});
 			});
 
 			ui.showModal(isEdit ? _('Edit List Source: %s').format(s.name || s.id) : _('Add List Source'), [
-				errBox,
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Name')),
-					E('div', { 'class': 'cbi-value-field' }, nameInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Content Format')),
-					E('div', { 'class': 'cbi-value-field' }, formatSelect)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Source Type')),
-					E('div', { 'class': 'cbi-value-field' }, typeSelect)
-				]),
+				errBox.el,
+				cbiRow(_('Name'), nameInput),
+				cbiRow(_('Content Format'), formatSelect),
+				cbiRow(_('Source Type'), typeSelect),
 				familyRow,
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Enabled')),
-					E('div', { 'class': 'cbi-value-field' }, enabledCb)
-				]),
+				cbiRow(_('Enabled'), enabledCb),
 				localRow,
 				urlBox,
 				E('div', { 'class': 'right' }, [
@@ -1990,33 +1377,13 @@ return view.extend({
 		}
 
 		function deleteSource(src) {
-			if (busy)
-				return;
-			nimbusApi.confirmAction(
+			confirmAndDelete(
 				_('Delete List Source'),
-				_('Delete list source "%s" and its associated file/cache?').format(src.name || src.id)
-			).then(function(yes) {
-				if (!yes || busy)
-					return;
-				busy = true;
-				renderActiveTab();
-				return nimbusApi.listDelete(src.id).then(function(res) {
-					busy = false;
-					if (!res || res.ok === false) {
-						nimbusApi.notifyError(res);
-					} else {
-						notifyReloadWarnings(res);
-						nimbusApi.notifySuccess(res.hot_reloaded
-							? _('List source deleted and kernel rules updated.')
-							: _('List source deleted.'));
-					}
-					return refreshStatus();
-				});
-			}).catch(function(err) {
-				busy = false;
-				nimbusApi.notifyError(err);
-				renderActiveTab();
-			});
+				_('Delete list source "%s" and its associated file/cache?').format(src.name || src.id),
+				function() { return nimbusApi.listDelete(src.id); },
+				_('List source deleted and kernel rules updated.'),
+				_('List source deleted.')
+			);
 		}
 
 		function renderSourcesTab() {
@@ -2055,17 +1422,12 @@ return view.extend({
 
 			var scheduleSection = E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Remote List Auto-Update')),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Auto Update Remote Lists')),
-					E('div', { 'class': 'cbi-value-field' }, autoCb)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Cron Schedule')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						cronInput,
-						E('div', { 'class': 'cbi-value-description' }, _('Standard 5-field cron expression, e.g. 30 4 * * *.'))
-					])
-				]),
+				cbiRow(_('Auto Update Remote Lists'), autoCb),
+				cbiRow(
+					_('Cron Schedule'),
+					cronInput,
+					_('Standard 5-field cron expression, e.g. 30 4 * * *.')
+				),
 				E('div', { 'style': 'margin-top:8px;' }, saveSchedBtn)
 			]);
 
@@ -2149,12 +1511,6 @@ return view.extend({
 								'disabled': busy ? 'disabled' : null,
 								'click': function() { openLocalEditor(src); }
 							}, _('Edit')),
-							E('button', {
-								'type': 'button',
-								'class': 'btn cbi-button cbi-button-neutral',
-								'disabled': (busy || !src.exists) ? 'disabled' : null,
-								'click': function() { openCleanedPreview(src); }
-							}, _('Preview')),
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-action',

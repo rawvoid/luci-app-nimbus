@@ -542,4 +542,266 @@ let upd_toctou = lu.update_lists('remote_ads', {
 check(upd_toctou.ok === true && fs.stat(cache_dir + '/remote_ads.txt') == null,
 	'update_lists re-verifies UCI under lock and refuses to write deleted list_source to Flash');
 
+// 12. Centralized dom_* set invalidation (remote domain list r.id fix, rule reorder, and carved subdomain block above parent bypass)
+let dom_test_dir = work_dir + '/dom_inval';
+let dom_conf_dir = dom_test_dir + '/etc_config';
+let dom_save_dir = dom_test_dir + '/tmp_uci';
+let dom_cache_dir = dom_test_dir + '/cache';
+let dom_local_dir = dom_test_dir + '/local';
+let dom_acl_dir = dom_test_dir + '/dnsmasq.d';
+let dom_state_file = dom_test_dir + '/state.json';
+let dom_rules_file = dom_test_dir + '/rules.nft';
+let dom_list_sets = dom_test_dir + '/list_sets.nft';
+for (let d in [ dom_test_dir, dom_conf_dir, dom_save_dir, dom_cache_dir, dom_local_dir, dom_acl_dir ])
+	check(common.ensure_dir(d, 0755), 'create ' + d);
+check(common.atomic_write(dom_conf_dir + '/dhcp', "config dnsmasq\n\toption cachesize '1000'\n", 0644), 'seed dom_conf_dir dhcp');
+
+let live_dom_elems = {};
+let last_applied_live_nft = '';
+let dom_nft_runner = (argv) => {
+	let f_idx = index(argv, '-f');
+	if (f_idx >= 0 && f_idx + 1 < length(argv)) {
+		last_applied_live_nft = fs.readfile(argv[f_idx + 1]) || '';
+		return { rc: 0, output: '' };
+	}
+	if (index(argv, 'counters') >= 0) {
+		return {
+			rc: 0,
+			output: '{"nftables":[{"counter":{"table":"nimbus","name":"tcp_proxied","packets":0,"bytes":0}}]}'
+		};
+	}
+	if (index(argv, 'sets') >= 0) {
+		let entries = [];
+		for (let sname in keys(live_dom_elems))
+			push(entries, { set: { table: 'nimbus', name: sname } });
+		return { rc: 0, output: sprintf('%J', { nftables: entries }) };
+	}
+	let set_idx = index(argv, 'set');
+	if (set_idx >= 0) {
+		let sname = argv[length(argv) - 1];
+		let ip_val = live_dom_elems[sname];
+		let elems = ip_val ? [ { elem: { val: ip_val, expires: 3600 } } ] : [];
+		return {
+			rc: 0,
+			output: sprintf('%J', { nftables: [ { set: { table: 'nimbus', name: sname, elem: elems } } ] })
+		};
+	}
+	return { rc: 0, output: '' };
+};
+
+let dom_opts = {
+	uci_confdir: dom_conf_dir,
+	uci_savedir: dom_save_dir,
+	local_dir: dom_local_dir,
+	cache_dir: dom_cache_dir,
+	state_file: dom_state_file,
+	rules_file: dom_rules_file,
+	list_sets_path: dom_list_sets,
+	acl_conf_dir: dom_acl_dir,
+	dnsmasq_has_nftset: true,
+	skip_dns_test: true,
+	skip_dns_reload: true,
+	nft_dry_run: false,
+	nft_runner: dom_nft_runner
+};
+
+// 12a. Updating a remote domain list_source properly invalidates dom_<rule_id>_v4/v6 (r.id regression) while preserving unrelated dom_* sets
+let dom_uci_1 =
+	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
+	"config list_source 'remote_dom'\n\toption name 'Remote Dom'\n\toption type 'url'\n\toption format 'domain'\n\toption enabled '1'\n\toption url 'https://example.com/doms.txt'\n\n" +
+	"config access_rule 'r_rem_dom'\n\toption name 'Remote Dom Bypass'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'remote_dom'\n\toption policy 'bypass'\n\n" +
+	"config access_rule 'r_keep'\n\toption name 'Keep Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'keep.example.net'\n\toption policy 'bypass'\n";
+check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_1, 0644), 'seed dom_uci_1');
+check(common.write_state({ state: 'running', warnings: [], last_error: null }, dom_state_file), 'seed dom_state_file');
+
+let upd_dom_1 = lu.update_lists('remote_dom', {
+	...dom_opts,
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], 'alpha.example.org\n', 0600);
+		return 0;
+	}
+});
+check(upd_dom_1.ok === true && upd_dom_1.hot_reloaded === true,
+	'initial remote domain list update succeeds without tripping sanitize_set_token');
+
+live_dom_elems = {
+	dom_r_rem_dom_v4: '1.1.1.1',
+	dom_r_keep_v4: '8.8.4.4'
+};
+last_applied_live_nft = '';
+let upd_dom_2 = lu.update_lists('remote_dom', {
+	...dom_opts,
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], 'beta.example.org\n', 0600);
+		return 0;
+	}
+});
+check(upd_dom_2.ok === true && upd_dom_2.hot_reloaded === true &&
+	index(last_applied_live_nft, '1.1.1.1') < 0 &&
+	index(last_applied_live_nft, '8.8.4.4') >= 0,
+	'updating remote domain list_source invalidates referencing rule dom_r_rem_dom_v4 while preserving unrelated dom_r_keep_v4');
+
+// 12b. Reordering two domain rules (r1: api.example.com -> proxy, r2: example.com -> bypass) invalidates affected dom_* sets
+let dom_uci_order_a =
+	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
+	"config access_rule 'r1'\n\toption name 'Sub Proxy'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'api.example.com'\n\toption policy 'proxy'\n\n" +
+	"config access_rule 'r2'\n\toption name 'Parent Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'example.com'\n\toption policy 'bypass'\n\n" +
+	"config access_rule 'r_keep'\n\toption name 'Keep Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'keep.example.net'\n\toption policy 'bypass'\n";
+check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_order_a, 0644), 'seed dom_uci_order_a');
+check(lu.reload_access_control(null, dom_opts).ok === true, 'apply initial domain rule order (r1 above r2)');
+
+// Swap r2 above r1
+let dom_uci_order_b =
+	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
+	"config access_rule 'r2'\n\toption name 'Parent Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'example.com'\n\toption policy 'bypass'\n\n" +
+	"config access_rule 'r1'\n\toption name 'Sub Proxy'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'api.example.com'\n\toption policy 'proxy'\n\n" +
+	"config access_rule 'r_keep'\n\toption name 'Keep Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'keep.example.net'\n\toption policy 'bypass'\n";
+check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_order_b, 0644), 'swap r2 above r1');
+live_dom_elems = {
+	dom_r1_v4: '93.184.216.10',
+	dom_r2_v4: '93.184.216.34',
+	dom_r_keep_v4: '8.8.4.4'
+};
+last_applied_live_nft = '';
+let rel_reord = lu.reload_access_control(null, dom_opts);
+check(rel_reord.ok === true && rel_reord.hot_reloaded === true &&
+	index(last_applied_live_nft, '93.184.216.10') < 0 &&
+	index(last_applied_live_nft, '93.184.216.34') < 0 &&
+	index(last_applied_live_nft, '8.8.4.4') >= 0,
+	'reordering domain rules invalidates both shadowed r1 and uncarved r2 dom_* sets while preserving unrelated r_keep');
+
+// 12c. Adding a subdomain block rule (ads.example.com -> block) ABOVE parent bypass rule (example.com -> bypass) MUST invalidate dom_r2_v4!
+let dom_uci_carved_blk =
+	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
+	"config access_rule 'r0_blk'\n\toption name 'Block Subdomain Ads'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n\n" +
+	"config access_rule 'r2'\n\toption name 'Parent Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'example.com'\n\toption policy 'bypass'\n\n" +
+	"config access_rule 'r_keep'\n\toption name 'Keep Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'keep.example.net'\n\toption policy 'bypass'\n";
+check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_carved_blk, 0644), 'seed r2 + r_keep first without r0_blk');
+// First establish baseline with only r2 + r_keep so structural nftables script matches r0_blk + r2 + r_keep!
+let dom_uci_base_parent = replace(dom_uci_carved_blk,
+	"config access_rule 'r0_blk'\n\toption name 'Block Subdomain Ads'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n\n",
+	'');
+check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_base_parent, 0644), 'seed baseline r2 + r_keep');
+check(lu.reload_access_control(null, dom_opts).ok === true, 'apply baseline r2 + r_keep');
+
+// Now insert r0_blk (ads.example.com -> block) above r2 (example.com -> bypass):
+// Note: structural nftables script is 100% identical because domain block has no nftables set/rule, and r2.effective_domains is STILL ['example.com']!
+check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_carved_blk, 0644), 'insert r0_blk above r2');
+live_dom_elems = {
+	dom_r2_v4: '93.184.216.34',
+	dom_r_keep_v4: '8.8.4.4'
+};
+last_applied_live_nft = '';
+let rel_carved = lu.reload_access_control(null, dom_opts);
+check(rel_carved.ok === true && rel_carved.hot_reloaded === true &&
+	index(last_applied_live_nft, '93.184.216.34') < 0 &&
+	index(last_applied_live_nft, '8.8.4.4') >= 0,
+	'adding subdomain block rule above parent bypass rule invalidates parent dom_r2_v4 despite unchanged effective_domains and structural rules');
+
+// 13. curl -z URL change bypass & HTTP 304 empty/incompatible cache validation failure
+let url_change_argv = null;
+let dom_uci_new_url = replace(uci_text, 'https://example.com/chnroutes.txt', 'https://mirror.example.org/chnroutes-v2.txt');
+check(common.atomic_write(conf_dir + '/nimbus', dom_uci_new_url, 0644), 'change cn_ipv4 URL in UCI');
+check(common.write_state({
+	state: 'running',
+	list_meta: {
+		cn_ipv4: {
+			url: 'https://example.com/chnroutes.txt',
+			status: 'updated',
+			v4_count: 2
+		}
+	}
+}, state_file), 'seed state.json with previous cn_ipv4 URL');
+let upd_new_url = lu.update_lists('cn_ipv4', {
+	...list_opts,
+	runner: (argv) => {
+		url_change_argv = argv;
+		common.atomic_write(argv[index(argv, '-o') + 1], '1.0.1.0/24\n', 0600);
+		return 0;
+	}
+});
+check(upd_new_url.ok === true &&
+	type(url_change_argv) == 'array' &&
+	index(url_change_argv, '-z') < 0 &&
+	common.read_state(state_file)?.list_meta?.cn_ipv4?.url == 'https://mirror.example.org/chnroutes-v2.txt',
+	'changing remote list_source URL skips curl -z conditional mtime trap and updates list_meta.url');
+
+// Flip cn_ipv4 format to domain while cache holds IP CIDR (1.0.1.0/24) and server returns HTTP 304 (no -o written)
+let dom_uci_bad_304 = replace(dom_uci_new_url,
+	"config list_source 'cn_ipv4'\n\toption name 'China IPv4'\n\toption type 'url'\n\toption format 'ip'",
+	"config list_source 'cn_ipv4'\n\toption name 'China IPv4'\n\toption type 'url'\n\toption format 'domain'");
+check(common.atomic_write(conf_dir + '/nimbus', dom_uci_bad_304, 0644), 'flip cn_ipv4 format to domain');
+let upd_empty_304 = lu.update_lists('cn_ipv4', {
+	...list_opts,
+	runner: () => 0
+});
+check(upd_empty_304.ok === false &&
+	upd_empty_304.all_succeeded === false &&
+	upd_empty_304.results[0].status == 'failed' &&
+	common.read_state(state_file)?.list_meta?.cn_ipv4?.status == 'failed',
+	'HTTP 304 with 0 valid entries for current format fails cleanly instead of reporting status=unchanged');
+
+// 14. Dynamic Fake-IP + bypass lan_device warnings added & cleared on reload_access_control
+let fip_uci_with_dev =
+	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'singbox'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
+	"config lan_device 'dev_tv'\n\toption name 'Apple TV'\n\toption enabled '1'\n\toption ip '192.168.1.88'\n\toption policy 'bypass'\n";
+check(common.atomic_write(conf_dir + '/nimbus', fip_uci_with_dev, 0644), 'seed fip_uci_with_dev');
+check(common.write_state({
+	state: 'running',
+	effective: {
+		dns_mode: 'singbox',
+		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] }
+	},
+	warnings: [ 'keep-existing-core-warning' ],
+	last_error: null
+}, state_file), 'seed state.json with active Fake-IP');
+
+let rel_fip_add = lu.reload_access_control(null, list_opts);
+let st_fip_add = common.read_state(state_file);
+check(rel_fip_add.ok === true &&
+	length(filter(rel_fip_add.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1 &&
+	length(filter(st_fip_add.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1 &&
+	index(st_fip_add.warnings || [], 'keep-existing-core-warning') >= 0,
+	'reload_access_control emits and persists Fake-IP + bypass LAN device warning while preserving unrelated warnings');
+
+let fip_uci_no_dev = replace(fip_uci_with_dev,
+	"config lan_device 'dev_tv'\n\toption name 'Apple TV'\n\toption enabled '1'\n\toption ip '192.168.1.88'\n\toption policy 'bypass'\n",
+	'');
+check(common.atomic_write(conf_dir + '/nimbus', fip_uci_no_dev, 0644), 'remove bypass lan_device');
+let rel_fip_del = lu.reload_access_control(null, list_opts);
+let st_fip_del = common.read_state(state_file);
+check(rel_fip_del.ok === true &&
+	length(filter(rel_fip_del.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 0 &&
+	length(filter(st_fip_del.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 0 &&
+	index(st_fip_del.warnings || [], 'keep-existing-core-warning') >= 0,
+	'deleting bypass lan_device clears stale Fake-IP warning from state.json without touching unrelated warnings');
+
+// 15. access_cache.json metadata caching & lazy unreferenced source skip
+check(common.atomic_write(local_dir + '/unused_big.txt', '1.0.1.0/24\n1.0.2.0/23\n223.5.5.5\n', 0644), 'seed unused_big.txt');
+let cache_uci = uci_text +
+	"\nconfig list_source 'unused_big'\n\toption name 'Unused Big'\n\toption type 'local'\n\toption format 'ip'\n\toption enabled '1'\n\toption filename 'unused_big.txt'\n";
+check(common.atomic_write(conf_dir + '/nimbus', cache_uci, 0644), 'seed cache_uci with unreferenced unused_big');
+let m_first = lu.collect_access_model(null, list_opts);
+let access_cache_file = work_dir + '/access_cache.json';
+check(fs.stat(access_cache_file) != null && (fs.stat(access_cache_file).mode & 0777) == 0600 &&
+	m_first.source_entries.custom_direct.trusted === true,
+	'collect_access_model writes 0600 access_cache.json and marks parsed active source_entries as trusted');
+let m_second = lu.collect_access_model(null, list_opts);
+let unused_src_meta = filter(m_second.sources, (s) => s.id == 'unused_big')[0];
+check(m_second.source_entries.unused_big.lazy === true && unused_src_meta?.v4_count == 3,
+	'subsequent collect_access_model lazily skips parsing unreferenced list_source while preserving cached v4_count');
+let st_fast = lu.get_access_status(null, list_opts);
+check(st_fast.ok === true && filter(st_fast.sources, (s) => s.id == 'unused_big')[0]?.v4_count == 3,
+	'get_access_status(need_entries=false) serves cached source counts without re-parsing files');
+
 printf('test_list_updater.uc: %d assertions passed\n', passed);

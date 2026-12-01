@@ -450,6 +450,17 @@ function parent_domains(dom) {
 	return out;
 }
 
+function hash_dom_scope(s) {
+	let h1 = 0x811c9dc5;
+	let h2 = 5381;
+	for (let i = 0; i < length(s); i++) {
+		let c = ord(s, i);
+		h1 = ((h1 ^ c) * 16777619) & 0xffffffff;
+		h2 = (((h2 * 33) ^ c) & 0xffffffff);
+	}
+	return sprintf('%08x%08x', h1 & 0xffffffff, h2 & 0xffffffff);
+}
+
 function append_batched_lines(out, prefix, domains, suffix) {
 	if (type(domains) != 'array' || length(domains) == 0)
 		return;
@@ -492,6 +503,7 @@ function compile_acl_dns(uci_cfg, opts) {
 			has_nftset_rules: false,
 			uses_direct_dns: false,
 			direct_dns: null,
+			dom_rule_sigs: {},
 			warnings: warnings
 		};
 	}
@@ -598,8 +610,18 @@ function compile_acl_dns(uci_cfg, opts) {
 		}
 	}
 
-	if (length(dom_rules) == 0)
-		return { ok: true, content: '', domain_count: 0, has_nftset_rules: false, warnings: warnings };
+	if (length(dom_rules) == 0) {
+		return {
+			ok: true,
+			content: '',
+			domain_count: 0,
+			has_nftset_rules: false,
+			uses_direct_dns: false,
+			direct_dns: null,
+			dom_rule_sigs: {},
+			warnings: warnings
+		};
+	}
 
 	// Step 2: Top-down suffix shadowing across rules (First-Match Wins)
 	let max_domains = options.max_domains ?? common.MAX_ACL_DOMAINS;
@@ -640,6 +662,33 @@ function compile_acl_dns(uci_cfg, opts) {
 		}
 		if (capped)
 			break;
+	}
+
+	// Compute effective scope signature per active bypass/proxy domain rule
+	// (includes both own effective_domains and subdomains carved out by higher-priority rules)
+	let carved_by_idx = {};
+	for (let dm in keys(claimed)) {
+		let c_dm = claimed[dm];
+		for (let pdom in parent_domains(dm)) {
+			let pc = claimed[pdom];
+			if (pc && pc.idx > c_dm.idx) {
+				if (!carved_by_idx[pc.idx])
+					carved_by_idx[pc.idx] = [];
+				push(carved_by_idx[pc.idx], dm);
+			}
+		}
+	}
+
+	let dom_rule_sigs = {};
+	for (let r_idx = 0; r_idx < length(dom_rules); r_idx++) {
+		let r = dom_rules[r_idx];
+		if (r.policy == 'block' || length(r.effective_domains) == 0)
+			continue;
+		let eff_sorted = sort([ ...r.effective_domains ]);
+		let carved = carved_by_idx[r_idx] ? sort([ ...carved_by_idx[r_idx] ]) : [];
+		let sig_input = r.policy + '\0' + join('\n', eff_sorted) + '\0' + join('\n', carved);
+		dom_rule_sigs[r.id] = sprintf('%s:%d:%d:%s',
+			r.policy, length(eff_sorted), length(carved), hash_dom_scope(sig_input));
 	}
 
 	if (capped) {
@@ -747,6 +796,7 @@ function compile_acl_dns(uci_cfg, opts) {
 			dnsmasq_nftset: can_nftset,
 			uses_direct_dns: false,
 			direct_dns: null,
+			dom_rule_sigs: dom_rule_sigs,
 			warnings: warnings
 		};
 	}
@@ -759,6 +809,7 @@ function compile_acl_dns(uci_cfg, opts) {
 		dnsmasq_nftset: can_nftset,
 		uses_direct_dns: uses_direct_dns,
 		direct_dns: direct_dns,
+		dom_rule_sigs: dom_rule_sigs,
 		warnings: warnings
 	};
 }
@@ -938,7 +989,9 @@ function sync_acl_dns(uci_cfg, opts) {
 	if (cur)
 		cur.unload('dhcp');
 
-	let compiled = compile_acl_dns(uci_data, options);
+	let compiled = (type(options.precompiled) == 'object')
+		? options.precompiled
+		: compile_acl_dns(uci_data, options);
 	if (!compiled.ok)
 		return compiled;
 
@@ -968,6 +1021,7 @@ function sync_acl_dns(uci_cfg, opts) {
 		domain_count: compiled.domain_count,
 		uses_direct_dns: compiled.uses_direct_dns === true,
 		direct_dns: compiled.direct_dns || null,
+		dom_rule_sigs: compiled.dom_rule_sigs || {},
 		dnsmasq_nftset: compiled.dnsmasq_nftset ?? probe_dnsmasq_capabilities(options).nftset,
 		warnings: compiled.warnings
 	};
@@ -1080,6 +1134,7 @@ function apply_dns(arg1, arg2) {
 			domain_count: compiled.domain_count,
 			uses_direct_dns: false,
 			direct_dns: null,
+			dom_rule_sigs: compiled.dom_rule_sigs || {},
 			warnings: compiled.warnings
 		};
 	}
@@ -1209,6 +1264,7 @@ function apply_dns(arg1, arg2) {
 		domain_count: compiled.domain_count,
 		uses_direct_dns: compiled.uses_direct_dns === true,
 		direct_dns: compiled.direct_dns || null,
+		dom_rule_sigs: compiled.dom_rule_sigs || {},
 		warnings: compiled.warnings
 	};
 }

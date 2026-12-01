@@ -849,6 +849,75 @@ function has_domain_server_target(cfg) {
 	return false;
 }
 
+function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
+	let options = opts || {};
+	let out = [];
+	if (type(fakeip) != 'object')
+		return out;
+
+	let g = uci_cfg?.global || {};
+	let d = uci_cfg?.dns || {};
+	let acc = uci_cfg?.access || {};
+
+	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
+	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
+	if (!ipv4_enable && !ipv6_enable)
+		ipv4_enable = true;
+
+	let fip4 = (type(fakeip.ipv4) == 'array') ? fakeip.ipv4 : [];
+	let fip6 = (type(fakeip.ipv6) == 'array') ? fakeip.ipv6 : [];
+	let has_active_fakeip = (ipv4_enable && length(fip4) > 0) || (ipv6_enable && length(fip6) > 0);
+	if (!has_active_fakeip)
+		return out;
+
+	let acc_enabled = (acc.enabled != '0' && acc.enabled !== false);
+	let def_pol = lc(trim('' + (acc.default_policy || 'proxy')));
+	let has_port_rule = false;
+	if (acc_enabled && type(uci_cfg) == 'object') {
+		for (let k, sec in uci_cfg) {
+			if (type(sec) != 'object' || sec['.type'] != 'access_rule')
+				continue;
+			if (sec.enabled == '0' || sec.enabled === false)
+				continue;
+			if (sec.match_type == 'port' || sec.match_type == 'ip_port') {
+				has_port_rule = true;
+				break;
+			}
+		}
+	}
+	if (acc_enabled && (has_port_rule || def_pol != 'proxy')) {
+		push(out,
+			'Fake-IP is enabled alongside kernel port rules or non-proxy default policy: Fake-IP connections always enter sing-box to resolve virtual IPs; kernel port/default rules apply to real-IP traffic'
+		);
+	}
+
+	let dns_mode = trim('' + (options.dns_mode ?? d.mode ?? 'none'));
+	if (dns_mode == 'singbox') {
+		let raw_lm = lc(trim('' + (acc.lan_device_mode || 'default_proxy')));
+		let has_bypass_dev = (raw_lm == 'default_bypass');
+		if (!has_bypass_dev && type(uci_cfg) == 'object') {
+			for (let k, sec in uci_cfg) {
+				if (type(sec) != 'object' || sec['.type'] != 'lan_device')
+					continue;
+				if (sec.enabled == '0' || sec.enabled === false)
+					continue;
+				let pol = lc(trim('' + (sec.policy ?? 'bypass')));
+				if (pol == '' || pol == 'bypass') {
+					has_bypass_dev = true;
+					break;
+				}
+			}
+		}
+		if (has_bypass_dev) {
+			push(out,
+				'Fake-IP is active with dns.mode="singbox" and direct-bypass LAN device policy: bypassed devices querying router DNS will receive non-routable Fake-IPs unless assigned a real upstream DNS or excluded via sing-box dns.rules'
+			);
+		}
+	}
+
+	return out;
+}
+
 function transform_config(raw_cfg, uci_cfg, opts) {
 	if (type(raw_cfg) != 'object')
 		return fail(common.ERR_VALIDATE_FAILED, 'source configuration top-level must be a JSON object');
@@ -1326,49 +1395,12 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 				'Fake-IP is active with dns.mode="singbox" while global.proxy_local="0": direct router connections to Fake-IP domains will blackhole unless routed through a local mixed/http/socks inbound or enabling proxy_local'
 			);
 		}
-		let acc = uci_cfg?.access || {};
-		let acc_enabled = (acc.enabled != '0' && acc.enabled !== false);
-		let def_pol = lc(trim('' + (acc.default_policy || 'proxy')));
-		let has_port_rule = false;
-		if (acc_enabled) {
-			for (let k, sec in uci_cfg) {
-				if (type(sec) != 'object' || sec['.type'] != 'access_rule')
-					continue;
-				if (sec.enabled == '0' || sec.enabled === false)
-					continue;
-				if (sec.match_type == 'port' || sec.match_type == 'ip_port') {
-					has_port_rule = true;
-					break;
-				}
-			}
-		}
-		if (acc_enabled && (has_port_rule || def_pol != 'proxy')) {
-			push(warnings,
-				'Fake-IP is enabled alongside kernel port rules or non-proxy default policy: Fake-IP connections always enter sing-box to resolve virtual IPs; kernel port/default rules apply to real-IP traffic'
-			);
-		}
-
-		if (dns_mode == 'singbox') {
-			let raw_lm = lc(trim('' + (acc.lan_device_mode || 'default_proxy')));
-			let has_bypass_dev = (raw_lm == 'default_bypass');
-			if (!has_bypass_dev) {
-				for (let k, sec in uci_cfg) {
-					if (type(sec) != 'object' || sec['.type'] != 'lan_device')
-						continue;
-					if (sec.enabled == '0' || sec.enabled === false)
-						continue;
-					let pol = lc(trim('' + (sec.policy ?? 'bypass')));
-					if (pol == '' || pol == 'bypass') {
-						has_bypass_dev = true;
-						break;
-					}
-				}
-			}
-			if (has_bypass_dev) {
-				push(warnings,
-					'Fake-IP is active with dns.mode="singbox" and direct-bypass LAN device policy: bypassed devices querying router DNS will receive non-routable Fake-IPs unless assigned a real upstream DNS or excluded via sing-box dns.rules'
-				);
-			}
+		for (let w in compute_fakeip_acl_warnings(uci_cfg, fakeip_res, {
+			ipv4_enable: ipv4_enable,
+			ipv6_enable: ipv6_enable,
+			dns_mode: dns_mode
+		})) {
+			push(warnings, w);
 		}
 	}
 
@@ -1585,6 +1617,7 @@ export {
 	probe_core_version,
 	resolve_wan_upstream_dns,
 	extract_fakeip,
+	compute_fakeip_acl_warnings,
 	probe_apis,
 	extract_api_secrets,
 	transform_config,

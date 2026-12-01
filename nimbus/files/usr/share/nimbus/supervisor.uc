@@ -253,6 +253,10 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 		updated_at: time()
 	};
 
+	if (type(bctx.dom_rule_sigs) == 'object')
+		payload.dom_rule_sigs = bctx.dom_rule_sigs;
+	else if (type(prev.dom_rule_sigs) == 'object')
+		payload.dom_rule_sigs = prev.dom_rule_sigs;
 	if (type(prev.list_meta) == 'object')
 		payload.list_meta = prev.list_meta;
 	if (type(prev.sub_meta) == 'object')
@@ -277,7 +281,8 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			local_dir: paths.local_lists_dir,
-			cache_dir: paths.cache_lists_dir
+			cache_dir: paths.cache_lists_dir,
+			state_file: paths.state_file
 		});
 
 		let lock_res = nft.apply_lockdown({
@@ -335,9 +340,12 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			return dres;
 		};
 
+		let lock_dom_sigs = {};
 		if (lockdown_ok) {
 			fs.unlink(paths.list_sets_file);
 			let dres = sync_dns_in_lockdown(true);
+			if (type(dres?.dom_rule_sigs) == 'object')
+				lock_dom_sigs = dres.dom_rule_sigs;
 			if (type(dres?.dnsmasq_nftset) == 'bool')
 				nftset_cap = dres.dnsmasq_nftset;
 			if (type(dres?.warnings) == 'array') {
@@ -417,6 +425,7 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
 			fail_open: false,
 			access: lock_summary,
+			dom_rule_sigs: (lockdown_ok && !used_emergency) ? lock_dom_sigs : {},
 			warnings: warnings,
 			last_error: final_error,
 			updated_at: time()
@@ -466,6 +475,7 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
 			fail_open: true,
 			access: default_access_summary(uci_cfg, old_state.access),
+			dom_rule_sigs: {},
 			warnings: warnings,
 			last_error: reason,
 			updated_at: time()
@@ -546,7 +556,8 @@ function cmd_prepare_start(paths, is_reload) {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		local_dir: paths.local_lists_dir,
-		cache_dir: paths.cache_lists_dir
+		cache_dir: paths.cache_lists_dir,
+		state_file: paths.state_file
 	});
 
 	// Always set up policy routes BEFORE applying nftables rules so marked UDP has zero leak window
@@ -573,12 +584,37 @@ function cmd_prepare_start(paths, is_reload) {
 		})
 		: null;
 
+	let reload_exclude_dom = [];
+	if (is_reload && type(old_state?.dom_rule_sigs) == 'object' && length(keys(old_state.dom_rule_sigs)) > 0) {
+		let pre_dns_comp = dns.compile_acl_dns(uci_cfg, {
+			uci_confdir: paths.uci_confdir,
+			uci_savedir: paths.uci_savedir,
+			source_entries: acc_model.source_entries,
+			dnsmasq_bin: paths.dnsmasq_bin,
+			dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
+			resolv_auto_path: paths.resolv_auto_path,
+			ubus_dump: paths.ubus_dump,
+			wan_dns_servers: paths.wan_dns_servers
+		});
+		if (pre_dns_comp.ok) {
+			let next_sigs = pre_dns_comp.dom_rule_sigs || {};
+			for (let rid in keys(old_state.dom_rule_sigs)) {
+				if (old_state.dom_rule_sigs[rid] != next_sigs[rid]) {
+					let dn = nft.make_dom_set_names(rid);
+					push(reload_exclude_dom, dn.v4);
+					push(reload_exclude_dom, dn.v6);
+				}
+			}
+		}
+	}
+
 	let nft_res = nft.apply_rules({
 		uci: uci_cfg,
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		context: bres.context,
 		acl_direct_dns: pre_acl_direct_dns,
+		exclude_dom_sets: reload_exclude_dom,
 		source_entries: acc_model.source_entries,
 		mode: 'tproxy_redirect',
 		reset_counters: !is_reload,
@@ -639,6 +675,7 @@ function cmd_prepare_start(paths, is_reload) {
 		effective_gomemlimit: effective_gomemlimit,
 		acl_uses_direct_dns: (dns_res?.uses_direct_dns === true),
 		acl_direct_dns: dns_res?.direct_dns ?? null,
+		dom_rule_sigs: dns_res?.dom_rule_sigs || {},
 		core_bin: core_bin,
 		core_version: ver_str,
 		bin_sha256: new_bin_sha
@@ -735,6 +772,7 @@ function cmd_stop(paths) {
 		active_name: active_target.ok ? active_target.name : '',
 		composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
 		access: default_access_summary(uci_cfg, old_state.access),
+		dom_rule_sigs: {},
 		warnings: stop_warnings,
 		last_error: null,
 		updated_at: time()

@@ -11,7 +11,7 @@
 - **非阻塞与并发安全**：
   - `rpcd-mod-ucode` 运行在 `rpcd` 单线程 `uloop` 主循环内，**严禁阻塞等锁或同步执行长耗时外部命令**。
   - 所有写方法均须先以非阻塞 `f.lock('xn')` 获取 `/var/run/nimbus/nimbus.lock`；若锁被占用，立即返回 `code: "E_LOCKED"`。
-  - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()` 异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`service_action`、`profile_preview`、`profile_save`、`profile_update`、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
+  - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()` 异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`core_switch`、`core_settings_save`（变更目录重载时）、`service_action`、`profile_preview`、`profile_save`、`profile_update`、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
 - **文件名安全校验**：
   - Profile / Composer 文件名必须匹配 `^[A-Za-z0-9._-]+\.json$`，分别固定映射至 `/etc/nimbus/profiles/` 与 `/etc/nimbus/composers/`。
   - 本地列表源文件名必须匹配 `^[A-Za-z0-9._-]+\.txt$`，固定映射至 `/etc/nimbus/lists/local/`。
@@ -72,8 +72,9 @@
     "rss_kb": 42180
   },
   "core": {
+    "channel": "stable",
     "installed": true,
-    "bin_path": "/etc/nimbus/bin/sing-box",
+    "bin_path": "/etc/nimbus/bin/sing-box-stable",
     "version": "1.14.4"
   },
   "effective": {
@@ -811,18 +812,25 @@
 
 ---
 
-## 5. `sing-box` 内核管理接口
+## 5. `sing-box` 双槽位内核管理接口（纯 RPC 驱动，无 `form.Map` 脏状态）
 
-因跨网络下载大体积二进制可能超过 `uhttpd`/`ubus` 单次请求超时，`core_install` 采用**后台异步任务 + 轮询状态文件（`/var/run/nimbus/core_task.json`）**模式。
+在 `core.bin_dir` 下独立维护 `stable`（`sing-box-stable`）与 `prerelease`（`sing-box-prerelease`）双版本槽位。因跨网络下载大体积二进制可能超过 `uhttpd`/`ubus` 单次请求超时，`core_install` 采用**后台异步任务 + 轮询状态文件（`/var/run/nimbus/core_task.json`）**模式。
 
 ### 5.1 `core_info`（只读，异步非阻塞派发）
-通过 `uloop.process` 派发 `rpc_worker.uc` 异步探测并返回本机架构映射、已安装内核信息与关键挂载点可用空间。
+通过 `uloop.process` 派发 `rpc_worker.uc` 异步探测本机架构映射、下载与存储设置、正式版与预发布版双槽位状态（调用 `<bin> version` 精确解析完整版本号与构建环境）与关键挂载点可用空间。
 
 - **请求**：`{}`
 - **响应**：
 ```json
 {
   "ok": true,
+  "active_channel": "stable",
+  "settings": {
+    "bin_dir": "/etc/nimbus/bin",
+    "repo": "SagerNet/sing-box",
+    "mirror_prefix": "",
+    "download_via_proxy": false
+  },
   "arch": {
     "openwrt_arch": "aarch64_cortex-a53",
     "target": "arm64",
@@ -830,13 +838,31 @@
     "abi": "musl",
     "preferred_suffix": "linux-arm64-musl.tar.gz"
   },
-  "installed": {
-    "exists": true,
-    "executable": true,
-    "bin_path": "/etc/nimbus/bin/sing-box",
-    "version": "1.14.4",
-    "size_bytes": 24812032,
-    "mtime": 1795100000
+  "slots": {
+    "stable": {
+      "channel": "stable",
+      "active": true,
+      "exists": true,
+      "executable": true,
+      "bin_path": "/etc/nimbus/bin/sing-box-stable",
+      "version": "1.14.4",
+      "environment": "go1.23.4 linux/arm64",
+      "revision": "0a1b2c3d",
+      "size_bytes": 24812032,
+      "mtime": 1795100000
+    },
+    "prerelease": {
+      "channel": "prerelease",
+      "active": false,
+      "exists": true,
+      "executable": true,
+      "bin_path": "/etc/nimbus/bin/sing-box-prerelease",
+      "version": "1.15.0-alpha.12",
+      "environment": "go1.24.0 linux/arm64",
+      "revision": "8f3a1c2e",
+      "size_bytes": 25690112,
+      "mtime": 1795180000
+    }
   },
   "disk": {
     "tmp_free_kb": 198400,
@@ -846,14 +872,18 @@
 ```
 
 ### 5.2 `core_check_update`（只读，异步非阻塞派发）
-通过 `uloop.process` 异步按 UCI `core.repo`、`core.channel`、`core.mirror_prefix`、`core.download_via_proxy` 查询 GitHub Release 并匹配本机架构资产，完成后延迟 `req.reply()` 返回。
+通过 `uloop.process` 异步按 UCI `core.repo`、`core.mirror_prefix`、`core.download_via_proxy` 查询 GitHub Release 并匹配本机架构资产：
+- `channel` 省略或传 `"all"` 时同时查询双槽位并返回 `channels.stable` 与 `channels.prerelease`；
+- `channel` 传 `"stable"` 或 `"prerelease"` 时查询单槽位；其中 `"prerelease"` 严格筛选 `draft == false && prerelease == true` 的最新预发布版本。
 
-- **请求**：`{}`
-- **响应**：
+- **请求**：`{ "channel": "all" }`（可选：`"all"`（默认）| `"stable"` | `"prerelease"`）
+- **单槽位响应**：
 ```json
 {
   "ok": true,
+  "channel": "stable",
   "latest_version": "1.14.5",
+  "installed_version": "1.14.4",
   "prerelease": false,
   "published_at": "2026-11-18T10:00:00Z",
   "release_url": "https://github.com/SagerNet/sing-box/releases/tag/v1.14.5",
@@ -866,22 +896,24 @@
   "update_available": true
 }
 ```
+- **双槽位（`channel: "all"`）响应**：`{ "ok": true, "channels": { "stable": { ... }, "prerelease": { ... } } }`（单侧无匹配或查询失败时对应子对象携带 `ok: false, code, error`；双侧均因网络失败时顶层返回 `ok: false`）。
 
 ### 5.3 `core_install`（写，异步触发）
-触发后台内核安装/升级任务（通过 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 脱离主请求，不残留僵尸进程），立即返回，进度由 `core_task_status` 轮询。
+向指定版本槽位（`channel`: `"stable"` | `"prerelease"`，省略时默认当前激活槽位）触发后台内核安装/升级任务（脱离主请求不残留僵尸进程），立即返回，进度由 `core_task_status` 轮询。仅当目标槽位为当前激活槽位且更新前服务处于 `running` 态时自动重载服务；更新非激活槽位不触发重载。
 
-- **请求**（v1.0 支持二选一来源模式；`"custom_url"` 与 `"rollback"` 留待 v1.1+ 扩展）：
+- **请求**：
 ```json
 {
+  "channel": "prerelease",
   "source": "github",
   "download_url": "",
   "digest": ""
 }
 ```
 > `source` 枚举值（v1.0）：
-> - `"github"`：自动按 `core_check_update` 规则拉取最新匹配资产（若显式传入 `download_url` 与可选 `digest` 则直接下载该资产）
-> - `"upload"`：安装已通过 LuCI 上传至 `/tmp/nimbus-upload.bin` 的压缩包或裸二进制（校验目标为普通文件、非符号链接）
-- **响应**：`{ "ok": true, "started": true }`（若已有任务在执行返回 `E_LOCKED`）。
+> - `"github"`：自动按目标 `channel` 的 `core_check_update` 规则拉取最新匹配资产（若显式传入 `download_url` 与可选 `digest` 则直接下载该资产）
+> - `"upload"`：将已通过 LuCI 上传至 `/tmp/nimbus-upload.bin` 的 `.tar.gz` 压缩包或裸二进制（校验为普通文件、非符号链接，并通过 `<bin> version` 可执行校验）安装至目标 `channel` 槽位
+- **响应**：`{ "ok": true, "started": true, "channel": "prerelease" }`（若已有任务在执行返回 `E_LOCKED`）。
 
 ### 5.4 `core_task_status`（只读）
 轮询后台内核安装任务状态。
@@ -891,15 +923,54 @@
 ```json
 {
   "ok": true,
+  "channel": "prerelease",
   "state": "downloading",
   "progress": 64,
-  "message": "Downloading sing-box-1.14.5-linux-arm64-musl.tar.gz",
+  "message": "Downloading sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz",
   "installed_version": null,
   "error": null,
   "updated_at": 1795190512
 }
 ```
 > `state` 枚举值：`"idle"` | `"checking_space"` | `"downloading"` | `"verifying"` | `"installing"` | `"reloading"` | `"done"` | `"failed"`。
+
+### 5.5 `core_switch`（写，异步预检与平滑切换）
+切换当前启用的内核版本槽位（`"stable"` | `"prerelease"`）：
+1. 校验目标槽位二进制存在且可执行（未安装返回 `E_NOT_FOUND`）；
+2. 若服务处于 `running` 或 `lockdown` 态且已配置活动配置，先通过 `uloop.process` 以目标槽位二进制在隔离目录执行完整配置合成与 `sing-box check` 预校验——不兼容时直接拒绝并返回 `E_VALIDATE_FAILED` 及详细报错，保持原内核继续运行；
+3. 预检通过后提交 UCI `core.channel` 并在服务活动时平滑重载生效。
+
+- **请求**：`{ "channel": "prerelease" }`
+- **响应**：
+```json
+{
+  "ok": true,
+  "channel": "prerelease",
+  "bin_path": "/etc/nimbus/bin/sing-box-prerelease",
+  "version": "1.15.0-alpha.12",
+  "reloaded": true
+}
+```
+
+### 5.6 `core_remove`（写）
+删除非激活槽位的已安装内核二进制以释放存储空间（若目标 `channel` 正是当前 `core.channel` 激活槽位，返回 `E_CONFLICT` 拒绝删除）。
+
+- **请求**：`{ "channel": "prerelease" }`
+- **响应**：`{ "ok": true, "channel": "prerelease" }`
+
+### 5.7 `core_settings_save`（写）
+校验并保存内核下载与存储配置（`bin_dir`、`repo`、`mirror_prefix`、`download_via_proxy`）。若修改了 `bin_dir` 且服务处于运行态：当新目录下已存在对应激活槽位可执行内核时自动重载服务；若新目录尚无对应内核，返回 `core_missing: true` 提示先安装内核，不中断当前内存运行中的进程。
+
+- **请求**：
+```json
+{
+  "bin_dir": "/etc/nimbus/bin",
+  "repo": "SagerNet/sing-box",
+  "mirror_prefix": "",
+  "download_via_proxy": false
+}
+```
+- **响应**：`{ "ok": true, "reloaded": false, "core_missing": false }`
 
 ---
 
@@ -959,6 +1030,9 @@
 					"list_delete",
 					"list_update",
 					"core_install",
+					"core_switch",
+					"core_remove",
+					"core_settings_save",
 					"composer_create",
 					"composer_save",
 					"composer_delete"

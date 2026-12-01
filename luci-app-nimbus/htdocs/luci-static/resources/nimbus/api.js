@@ -199,18 +199,37 @@ var callCoreInfo = rpc.declare({
 
 var callCoreCheckUpdate = rpc.declare({
 	object: 'luci.nimbus',
-	method: 'core_check_update'
+	method: 'core_check_update',
+	params: [ 'channel' ]
 });
 
 var callCoreInstall = rpc.declare({
 	object: 'luci.nimbus',
 	method: 'core_install',
-	params: [ 'source', 'download_url', 'digest' ]
+	params: [ 'channel', 'source', 'download_url', 'digest' ]
 });
 
 var callCoreTaskStatus = rpc.declare({
 	object: 'luci.nimbus',
 	method: 'core_task_status'
+});
+
+var callCoreSwitch = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'core_switch',
+	params: [ 'channel' ]
+});
+
+var callCoreRemove = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'core_remove',
+	params: [ 'channel' ]
+});
+
+var callCoreSettingsSave = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'core_settings_save',
+	params: [ 'bin_dir', 'repo', 'mirror_prefix', 'download_via_proxy' ]
 });
 
 var callComposerList = rpc.declare({
@@ -468,16 +487,40 @@ return baseclass.extend({
 		return callCoreInfo();
 	},
 
-	coreCheckUpdate: function() {
-		return callCoreCheckUpdate();
+	coreCheckUpdate: function(channel) {
+		return callCoreCheckUpdate(channel ? String(channel) : 'all');
 	},
 
-	coreInstall: function(source, downloadUrl, digest) {
-		return callCoreInstall(source || 'github', downloadUrl || '', digest || '');
+	coreInstall: function(opts) {
+		var o = opts || {};
+		return callCoreInstall(
+			o.channel ? String(o.channel) : 'stable',
+			o.source || 'github',
+			o.download_url || '',
+			o.digest || ''
+		);
 	},
 
 	coreTaskStatus: function() {
 		return callCoreTaskStatus();
+	},
+
+	coreSwitch: function(channel) {
+		return callCoreSwitch(channel || 'stable');
+	},
+
+	coreRemove: function(channel) {
+		return callCoreRemove(channel || '');
+	},
+
+	coreSettingsSave: function(settings) {
+		var s = settings || {};
+		return callCoreSettingsSave(
+			s.bin_dir != null ? String(s.bin_dir).trim() : '/etc/nimbus/bin',
+			s.repo != null ? String(s.repo).trim() : 'SagerNet/sing-box',
+			s.mirror_prefix != null ? String(s.mirror_prefix).trim() : '',
+			s.download_via_proxy === true
+		);
 	},
 
 	composerList: function() {

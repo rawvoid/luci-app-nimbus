@@ -670,13 +670,14 @@ let uci_sb_dom =
 	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
 	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
 	"config dns 'dns'\n\toption mode 'singbox'\n\toption singbox_dns_port '5353'\n\toption local_dns_policy 'auto'\n\n" +
-	"config core 'core'\n\toption bin_path '" + singbox_bin + "'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
 	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 	"config access_rule 'r_ad'\n\toption name 'Ads'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";
 check(common.atomic_write(conf_dir + '/nimbus', uci_sb_dom, 0644), 'write uci_sb_dom');
 
 let hp_dns_env = {
+	NIMBUS_BIN_PATH: singbox_bin,
 	NIMBUS_DNS_BACKUP_FILE: hp_dhcp_backup,
 	NIMBUS_ACL_CONF_DIR: hp_acl_dir,
 	NIMBUS_RESOLV_AUTO_PATH: hp_resolv,
@@ -719,7 +720,7 @@ function write_dom_flush_uci(r_keep_dom, r_mut_doms, dns_mode_val) {
 		"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
 		"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
 		"config dns 'dns'\n\toption mode '" + dns_mode_val + "'\n\toption singbox_dns_port '5353'\n\n" +
-		"config core 'core'\n\toption bin_path '" + singbox_bin + "'\n\n" +
+		"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
 		"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
 		"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 		"config access_rule 'r_keep'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains '" + r_keep_dom + "'\n\toption policy 'bypass'\n\n" +

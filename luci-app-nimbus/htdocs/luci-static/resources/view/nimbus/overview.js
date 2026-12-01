@@ -279,9 +279,10 @@ return view.extend({
 				])
 			]);
 
+			var coreChannelLabel = (core.channel === 'prerelease') ? _('Prerelease') : _('Stable');
 			var coreText = core.installed
-				? '%s (%s)'.format(core.version || _('unknown'), core.bin_path || '-')
-				: '%s (%s)'.format(_('Not installed'), core.bin_path || '-');
+				? '%s [%s] (%s)'.format(core.version || _('unknown'), coreChannelLabel, core.bin_path || '-')
+				: '%s [%s] (%s)'.format(_('Not installed'), coreChannelLabel, core.bin_path || '-');
 
 			var procText = proc.running
 				? _('Running (PID %d)').format(proc.pid)

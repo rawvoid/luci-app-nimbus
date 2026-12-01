@@ -47,6 +47,9 @@
 					"list_delete",
 					"list_update",
 					"core_install",
+					"core_switch",
+					"core_remove",
+					"core_settings_save",
 					"composer_create",
 					"composer_save",
 					"composer_delete"

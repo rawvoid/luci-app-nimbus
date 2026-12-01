@@ -148,7 +148,7 @@ function update_profiles(section_id, opts) {
 
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
-	let bin_path = options.bin_path || uci_data?.core?.bin_path || '/etc/nimbus/bin/sing-box';
+	let bin_path = common.resolve_active_core_bin(uci_data, options);
 	let check_dir = options.check_dir || common.CHECK_DIR;
 	let sections = get_profile_sections(uci_data);
 	let targets = [];

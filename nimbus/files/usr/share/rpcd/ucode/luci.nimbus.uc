@@ -62,11 +62,14 @@ function get_cfg() {
 		ucode_bin: ov.ucode_bin ?? getenv('NIMBUS_UCODE_BIN') ?? '/usr/bin/ucode',
 		lib_dir: ov.lib_dir ?? getenv('NIMBUS_LIB_DIR') ?? default_lib,
 		ubus_socket: ov.ubus_socket ?? getenv('UBUS_SOCKET') ?? null,
+		bin_dir: ov.bin_dir ?? getenv('NIMBUS_BIN_DIR') ?? null,
 		bin_path: ov.bin_path ?? getenv('NIMBUS_BIN_PATH') ?? null,
 		curl_bin: ov.curl_bin ?? getenv('NIMBUS_CURL_BIN') ?? null,
 		openwrt_arch: ov.openwrt_arch ?? getenv('NIMBUS_OPENWRT_ARCH') ?? null,
 		openwrt_release_path: ov.openwrt_release_path ?? getenv('NIMBUS_OPENWRT_RELEASE') ?? null,
 		release_json: ov.release_json ?? null,
+		stable_release_json: ov.stable_release_json ?? null,
+		prerelease_release_json: ov.prerelease_release_json ?? null,
 		tmp_free_bytes: ov.tmp_free_bytes ?? null,
 		target_free_bytes: ov.target_free_bytes ?? null,
 		tmp_free_kb: ov.tmp_free_kb ?? null,
@@ -200,10 +203,10 @@ function build_worker_opts(cfg) {
 		opts.skip_dns_reload = true;
 	if (cfg.skip_dns_test)
 		opts.skip_dns_test = true;
-	if (cfg.bin_path) {
+	if (cfg.bin_dir)
+		opts.bin_dir = cfg.bin_dir;
+	if (cfg.bin_path)
 		opts.bin_path = cfg.bin_path;
-		opts.core_path = cfg.bin_path;
-	}
 	if (cfg.upload_bin_path)
 		opts.upload_path = cfg.upload_bin_path;
 	if (cfg.curl_bin)
@@ -214,6 +217,10 @@ function build_worker_opts(cfg) {
 		opts.openwrt_release_path = cfg.openwrt_release_path;
 	if (cfg.release_json != null)
 		opts.release_json = cfg.release_json;
+	if (cfg.stable_release_json != null)
+		opts.stable_release_json = cfg.stable_release_json;
+	if (cfg.prerelease_release_json != null)
+		opts.prerelease_release_json = cfg.prerelease_release_json;
 	if (cfg.tmp_free_bytes != null)
 		opts.tmp_free_bytes = cfg.tmp_free_bytes;
 	if (cfg.target_free_bytes != null)
@@ -256,6 +263,8 @@ function build_child_env(cfg) {
 		env.NIMBUS_COMPOSERS_DIR = cfg.composers_dir;
 	if (cfg.profiles_dir)
 		env.NIMBUS_PROFILES_DIR = cfg.profiles_dir;
+	if (cfg.bin_dir)
+		env.NIMBUS_BIN_DIR = cfg.bin_dir;
 	if (cfg.bin_path)
 		env.NIMBUS_BIN_PATH = cfg.bin_path;
 	if (cfg.check_dir)
@@ -505,6 +514,47 @@ function run_ucode_worker(req, cfg, op, worker_args, on_result, on_cleanup) {
 	}, on_cleanup);
 }
 
+function normalize_state_name(raw) {
+	if (raw == 'preparing' || raw == 'running' || raw == 'lockdown' || raw == 'stopped')
+		return raw;
+	return 'stopped';
+}
+
+function spawn_init_reload_reply(cfg, reply_once, ok_payload, make_err_extra) {
+	let jid = ++job_seq;
+	let job = { proc: null };
+	active_jobs[jid] = job;
+	job.proc = uloop.process(cfg.init_script, [ 'reload' ], build_child_env(cfg), (rc) => {
+		delete active_jobs[jid];
+		in_flight_write = false;
+		try {
+			let st_after = common.read_state(cfg.state_file) || {};
+			let next_state = normalize_state_name(st_after.state);
+			let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
+			if (rc == 11) {
+				reply_once(fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress', extra));
+				return;
+			}
+			if (rc != 0 || next_state == 'lockdown' || st_after.state == 'error') {
+				reply_once(fail(
+					common.ERR_VALIDATE_FAILED,
+					st_after.last_error || sprintf('service reload failed (exit %d)', rc),
+					extra
+				));
+				return;
+			}
+			reply_once(ok_payload);
+		} catch (e) {
+			reply_once(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
+		}
+	});
+	if (!job.proc) {
+		delete active_jobs[jid];
+		in_flight_write = false;
+		reply_once(fail(common.ERR_INTERNAL, 'failed to spawn service reload'));
+	}
+}
+
 function is_core_task_installing(cfg) {
 	let t = common.read_json(cfg.core_task_file);
 	if (type(t) != 'object')
@@ -601,12 +651,6 @@ function cleanup_upload(is_upload, upload_path) {
 	let lst = fs.lstat(upload_path);
 	if (lst && lst.type == 'file')
 		fs.unlink(upload_path);
-}
-
-function normalize_state_name(raw) {
-	if (raw == 'preparing' || raw == 'running' || raw == 'lockdown' || raw == 'stopped')
-		return raw;
-	return 'stopped';
 }
 
 function read_process_status(pid_file) {
@@ -770,6 +814,7 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 		composer: (active_kind == 'composer') ? (composer_summary ?? null) : null,
 		process: proc_info,
 		core: {
+			channel: common.normalize_core_channel(uci_cfg?.core?.channel),
 			installed: core_installed,
 			bin_path: bin_path,
 			version: core_installed ? (core_ver ?? null) : null
@@ -997,10 +1042,13 @@ const methods = {
 			let st = common.read_state(cfg.state_file) || {};
 			let proc_info = read_process_status(cfg.pid_file);
 
-			let bin_path = cfg.bin_path || uci_cfg?.core?.bin_path || common.DEFAULT_CORE_PATH;
+			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let st_bin = fs.stat(bin_path);
 			let core_installed = (st_bin != null && st_bin.type == 'file' && fs.access(bin_path, 'x'));
-			let core_ver = core_installed ? (st?.core?.version ?? null) : null;
+			let core_cache_valid = (st?.core?.bin_path == null || st.core.bin_path == bin_path) &&
+				(st?.core?.bin_mtime == null || st.core.bin_mtime == st_bin?.mtime) &&
+				(st?.core?.bin_size == null || st.core.bin_size == st_bin?.size);
+			let core_ver = (core_installed && core_cache_valid) ? (st?.core?.version ?? null) : null;
 
 			let st_name = normalize_state_name(st?.state);
 			let cached_nftset = resolve_cached_nftset(cfg);
@@ -1271,7 +1319,7 @@ const methods = {
 				return fail(common.ERR_NOT_FOUND, sprintf('profile file not found: %s', sec.filename));
 
 			let want_validate = (a.validate !== false);
-			let bin_path = cfg.bin_path || uci_cfg?.core?.bin_path || common.DEFAULT_CORE_PATH;
+			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let bin_ok = (fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 			return dispatch_async_read(req, cfg, 'profile_preview', {
@@ -1369,7 +1417,7 @@ const methods = {
 				}
 				let used_by_active_composer = (length(enabled_in_active_comp) > 0);
 
-				let bin_path = cfg.bin_path || uci_cfg?.core?.bin_path || common.DEFAULT_CORE_PATH;
+				let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 				let bin_ok = (fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 				function finish_save(checked_flag) {
@@ -2400,14 +2448,22 @@ const methods = {
 	},
 
 	core_check_update: {
-		args: {},
+		args: { channel: '' },
 		call: function(req) {
 			let cfg = get_cfg();
+			let raw_ch = (type(req.args?.channel) == 'string') ? lc(trim(req.args.channel)) : '';
+			if (length(raw_ch) > 0 && raw_ch != 'stable' && raw_ch != 'prerelease' && raw_ch != 'all')
+				return fail(common.ERR_INVALID_ARG, 'channel must be "stable", "prerelease", or "all"');
+
 			if (type(cfg.mock_core_check) == 'function')
-				return cfg.mock_core_check(cfg);
+				return cfg.mock_core_check(cfg, raw_ch);
+
+			let wopts = build_worker_opts(cfg);
+			if (length(raw_ch) > 0)
+				wopts.channel = raw_ch;
 
 			return dispatch_async_read(req, cfg, 'core_check_update', {
-				opts: build_worker_opts(cfg)
+				opts: wopts
 			}, (res) => {
 				return res || fail(common.ERR_NETWORK, 'failed to check core updates');
 			});
@@ -2415,10 +2471,14 @@ const methods = {
 	},
 
 	core_install: {
-		args: { source: '', download_url: '', digest: '' },
+		args: { channel: '', source: '', download_url: '', digest: '' },
 		call: function(req) {
 			let cfg = get_cfg();
 			let a = req.args || {};
+			let raw_ch = (type(a.channel) == 'string') ? lc(trim(a.channel)) : '';
+			if (length(raw_ch) > 0 && raw_ch != 'stable' && raw_ch != 'prerelease')
+				return fail(common.ERR_INVALID_ARG, 'channel must be "stable" or "prerelease"');
+
 			let source = trim('' + (a.source || 'github'));
 			if (source != 'github' && source != 'upload')
 				return fail(common.ERR_INVALID_ARG, sprintf('unsupported core installation source "%s"', source));
@@ -2443,8 +2503,14 @@ const methods = {
 				return fail(common.ERR_LOCKED, 'a core installation task is already in progress');
 
 			return with_write_lock(cfg, () => {
+				let uci_cfg = read_uci(cfg);
+				let target_channel = (length(raw_ch) > 0)
+					? raw_ch
+					: common.normalize_core_channel(uci_cfg?.core?.channel);
+
 				let opts = {
 					...build_worker_opts(cfg),
+					channel: target_channel,
 					source: source
 				};
 				if (length(dl_url) > 0)
@@ -2460,6 +2526,7 @@ const methods = {
 
 				common.write_json_atomic(cfg.core_task_file, {
 					ok: true,
+					channel: target_channel,
 					state: 'checking_space',
 					progress: 5,
 					message: 'Starting core installation',
@@ -2482,6 +2549,7 @@ const methods = {
 							let err_msg = sprintf('core install worker exited with code %d', rc);
 							common.write_json_atomic(cfg.core_task_file, {
 								ok: false,
+								channel: target_channel,
 								state: 'failed',
 								code: common.ERR_INTERNAL,
 								progress: 0,
@@ -2499,6 +2567,7 @@ const methods = {
 					fs.unlink(args_path);
 					common.write_json_atomic(cfg.core_task_file, {
 						ok: false,
+						channel: target_channel,
 						state: 'failed',
 						progress: 0,
 						message: 'failed to spawn core installer',
@@ -2509,7 +2578,7 @@ const methods = {
 					return fail(common.ERR_INTERNAL, 'failed to start core installation worker');
 				}
 
-				return { ok: true, started: true };
+				return { ok: true, started: true, channel: target_channel };
 			});
 		}
 	},
@@ -2519,6 +2588,243 @@ const methods = {
 		call: function(req) {
 			let cfg = get_cfg();
 			return cm.get_task_status({ task_file: cfg.core_task_file });
+		}
+	},
+
+	core_switch: {
+		args: { channel: '' },
+		call: function(req) {
+			let cfg = get_cfg();
+			let raw_ch = (type(req.args?.channel) == 'string') ? lc(trim(req.args.channel)) : '';
+			if (raw_ch != 'stable' && raw_ch != 'prerelease')
+				return fail(common.ERR_INVALID_ARG, 'channel must be "stable" or "prerelease"');
+
+			if (is_core_task_active(cfg))
+				return fail(common.ERR_LOCKED, 'a core installation task is currently in progress');
+
+			return with_write_lock(cfg, (release_once) => {
+				let uci_cfg = read_uci(cfg);
+				let target_bin = (cfg.bin_path)
+					? cfg.bin_path
+					: common.resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: cfg.bin_dir });
+				let st = fs.stat(target_bin);
+				if (!st || st.type != 'file' || !fs.access(target_bin, 'x'))
+					return fail(common.ERR_NOT_FOUND, sprintf('sing-box %s binary is not installed', raw_ch));
+
+				in_flight_write = true;
+				let ar = run_ucode_worker_manual(req, cfg, 'core_switch_precheck', {
+					channel: raw_ch,
+					opts: {
+						...build_worker_opts(cfg),
+						skip_lock: true
+					}
+				}, (res, rc, reply_once) => {
+					if (!res || res.ok !== true) {
+						in_flight_write = false;
+						release_once();
+						reply_once(res || fail(common.ERR_VALIDATE_FAILED, 'core switch pre-validation failed'));
+						return;
+					}
+
+					let cur = open_uci(cfg);
+					if (!cur) {
+						in_flight_write = false;
+						release_once();
+						reply_once(fail(common.ERR_INTERNAL, 'failed to open UCI cursor'));
+						return;
+					}
+
+					let cur_uci = read_uci(cfg);
+					if (!cur_uci?.core)
+						cur.set('nimbus', 'core', 'core');
+					if (!cur_uci?.core?.bin_dir)
+						cur.set('nimbus', 'core', 'bin_dir', common.resolve_core_dir(cur_uci, { bin_dir: cfg.bin_dir }));
+					cur.set('nimbus', 'core', 'channel', raw_ch);
+					let committed = cur.commit('nimbus');
+					cur.unload('nimbus');
+					if (!committed) {
+						in_flight_write = false;
+						release_once();
+						reply_once(fail(common.ERR_INTERNAL, 'failed to commit core channel to UCI'));
+						return;
+					}
+
+					let st_before = common.read_state(cfg.state_file) || {};
+					let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown');
+					let svc_enabled = (cur_uci?.global?.enabled == '1');
+					let need_reload = (!cfg.skip_reload && svc_active && svc_enabled);
+
+					if (!need_reload) {
+						if (type(st_before) == 'object' && exists(st_before, 'state')) {
+							let prev_core = (type(st_before.core) == 'object') ? st_before.core : {};
+							st_before.core = {
+								...prev_core,
+								channel: raw_ch,
+								bin_path: res.bin_path,
+								version: res.version,
+								bin_sha256: null,
+								bin_size: res.bin_size,
+								bin_mtime: res.bin_mtime
+							};
+							common.write_state(st_before, cfg.state_file);
+						}
+						in_flight_write = false;
+						release_once();
+						reply_once({
+							ok: true,
+							channel: raw_ch,
+							bin_path: res.bin_path,
+							version: res.version,
+							reloaded: false
+						});
+						return;
+					}
+
+					release_once();
+					spawn_init_reload_reply(cfg, reply_once, {
+						ok: true,
+						channel: raw_ch,
+						bin_path: res.bin_path,
+						version: res.version,
+						reloaded: true
+					}, (next_state) => ({ state: next_state }));
+				}, () => {
+					in_flight_write = false;
+					release_once();
+				});
+				return { __async_result: ar };
+			});
+		}
+	},
+
+	core_remove: {
+		args: { channel: '' },
+		call: function(req) {
+			let cfg = get_cfg();
+			let raw_ch = (type(req.args?.channel) == 'string') ? lc(trim(req.args.channel)) : '';
+			if (raw_ch != 'stable' && raw_ch != 'prerelease')
+				return fail(common.ERR_INVALID_ARG, 'channel must be "stable" or "prerelease"');
+
+			if (is_core_task_active(cfg))
+				return fail(common.ERR_LOCKED, 'a core installation task is currently in progress');
+
+			return with_write_lock(cfg, () => {
+				let uci_cfg = read_uci(cfg);
+				let active_ch = common.normalize_core_channel(uci_cfg?.core?.channel);
+				if (raw_ch == active_ch)
+					return fail(common.ERR_CONFLICT, 'cannot remove the currently active core channel; switch to the other channel first');
+
+				let target_bin = common.resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: cfg.bin_dir });
+				let lst = fs.lstat(target_bin);
+				if (lst) {
+					if (lst.type == 'directory')
+						return fail(common.ERR_INVALID_ARG, 'target binary path is a directory');
+					if (!fs.unlink(target_bin))
+						return fail(common.ERR_INTERNAL, sprintf('failed to remove %s', target_bin));
+				}
+
+				return {
+					ok: true,
+					channel: raw_ch
+				};
+			});
+		}
+	},
+
+	core_settings_save: {
+		args: { bin_dir: '', repo: '', mirror_prefix: '', download_via_proxy: false },
+		call: function(req) {
+			let cfg = get_cfg();
+			let a = req.args || {};
+
+			let bin_dir = common.normalize_abs_dir((type(a.bin_dir) == 'string') ? a.bin_dir : '');
+			if (!bin_dir)
+				return fail(common.ERR_INVALID_ARG, 'bin_dir must be a valid absolute directory path');
+
+			let dst_st = fs.stat(bin_dir);
+			if (dst_st && dst_st.type != 'directory')
+				return fail(common.ERR_INVALID_ARG, 'bin_dir points to a file instead of a directory');
+
+			let repo = (type(a.repo) == 'string') ? trim(a.repo) : '';
+			if (!match(repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/))
+				return fail(common.ERR_INVALID_ARG, 'repo must match owner/repo format (e.g. SagerNet/sing-box)');
+
+			let mirror_prefix = (type(a.mirror_prefix) == 'string') ? trim(a.mirror_prefix) : '';
+			if (length(mirror_prefix) > 0 && !is_http_url(mirror_prefix))
+				return fail(common.ERR_INVALID_ARG, 'mirror_prefix must be empty or start with http:// or https://');
+
+			let via_proxy = to_uci_bool(a.download_via_proxy, false);
+
+			if (is_core_task_active(cfg))
+				return fail(common.ERR_LOCKED, 'a core installation task is currently in progress');
+
+			return with_write_lock(cfg, (release_once) => {
+				let uci_cfg = read_uci(cfg);
+				let old_dir = common.resolve_core_dir(uci_cfg, {});
+				let active_ch = common.normalize_core_channel(uci_cfg?.core?.channel);
+
+				if (!common.ensure_dir(bin_dir, 0755))
+					return fail(common.ERR_INTERNAL, sprintf('failed to create core directory: %s', bin_dir));
+
+				let cur = open_uci(cfg);
+				if (!cur)
+					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
+
+				if (!uci_cfg?.core)
+					cur.set('nimbus', 'core', 'core');
+				cur.set('nimbus', 'core', 'bin_dir', bin_dir);
+				cur.set('nimbus', 'core', 'repo', repo);
+				if (length(mirror_prefix) > 0)
+					cur.set('nimbus', 'core', 'mirror_prefix', mirror_prefix);
+				else
+					cur.delete('nimbus', 'core', 'mirror_prefix');
+				cur.set('nimbus', 'core', 'download_via_proxy', via_proxy);
+
+				let committed = cur.commit('nimbus');
+				cur.unload('nimbus');
+				if (!committed)
+					return fail(common.ERR_INTERNAL, 'failed to commit core settings');
+
+				let dir_changed = (old_dir != bin_dir);
+				let new_slot_bin = common.resolve_slot_bin_path(active_ch, null, { bin_dir: bin_dir });
+				let new_bin_ok = (fs.stat(new_slot_bin)?.type == 'file' && fs.access(new_slot_bin, 'x'));
+				let st_before = common.read_state(cfg.state_file) || {};
+				let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown');
+				let svc_enabled = (uci_cfg?.global?.enabled == '1');
+
+				if (!dir_changed || !svc_active || !svc_enabled || !new_bin_ok || cfg.skip_reload) {
+					return {
+						ok: true,
+						reloaded: false,
+						core_missing: (dir_changed && !new_bin_ok)
+					};
+				}
+
+				in_flight_write = true;
+				release_once();
+				let ar = run_async(req, cfg, cfg.init_script, [ 'reload' ], (rc) => {
+					in_flight_write = false;
+					if (rc == 11)
+						return fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress');
+					let st_after = common.read_state(cfg.state_file) || {};
+					let next_state = normalize_state_name(st_after.state);
+					if (rc != 0 || next_state == 'lockdown' || st_after.state == 'error') {
+						return fail(
+							common.ERR_VALIDATE_FAILED,
+							st_after.last_error || sprintf('service reload failed (exit %d)', rc)
+						);
+					}
+					return {
+						ok: true,
+						reloaded: true,
+						core_missing: false
+					};
+				}, () => {
+					in_flight_write = false;
+					release_once();
+				});
+				return { __async_result: ar };
+			});
 		}
 	},
 
@@ -2771,7 +3077,7 @@ const methods = {
 			}
 
 			let want_validate = (a.validate !== false);
-			let bin_path = cfg.bin_path || uci_cfg?.core?.bin_path || common.DEFAULT_CORE_PATH;
+			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let bin_ok = (fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 			return dispatch_async_read(req, cfg, 'composer_preview', {
@@ -2828,7 +3134,7 @@ const methods = {
 					return resolved;
 
 				let is_active = (uci_cfg?.global?.active_profile == section_id);
-				let bin_path = cfg.bin_path || uci_cfg?.core?.bin_path || common.DEFAULT_CORE_PATH;
+				let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 				let bin_ok = (fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 				let final_name = (want_name != null) ? want_name : resolved.name;
 
@@ -2894,87 +3200,31 @@ const methods = {
 					}
 
 					release_once();
-
-					let jid2 = ++job_seq;
-					let job2 = { proc: null };
-					active_jobs[jid2] = job2;
-					job2.proc = uloop.process(cfg.init_script, [ 'reload' ], build_child_env(cfg), (rc2) => {
-						delete active_jobs[jid2];
-						in_flight_write = false;
-						try {
-							let st_after = common.read_state(cfg.state_file) || {};
-							let next_state = normalize_state_name(st_after.state);
-							if (rc2 == 11) {
-								reply_once(fail(
-									common.ERR_LOCKED,
-									'another nimbus operation is currently in progress',
-									{
-										section_id: section_id,
-										name: final_name,
-										checked: res.checked === true,
-										changed: res.changed === true,
-										mtime: res.mtime ?? null,
-										reload_required: true,
-										reloaded: false,
-										state: next_state,
-										composer: res.composer,
-										composer_json: res.composer_json,
-										warnings: res.warnings || []
-									}
-								));
-								return;
-							}
-							if (rc2 != 0 || next_state == 'lockdown' || st_after.state == 'error') {
-								reply_once(fail(
-									common.ERR_VALIDATE_FAILED,
-									st_after.last_error || sprintf('service reload failed (exit %d)', rc2),
-									{
-										section_id: section_id,
-										name: final_name,
-										checked: res.checked === true,
-										changed: res.changed === true,
-										mtime: res.mtime ?? null,
-										reload_required: true,
-										reloaded: false,
-										state: next_state,
-										composer: res.composer,
-										composer_json: res.composer_json,
-										warnings: res.warnings || []
-									}
-								));
-								return;
-							}
-							reply_once({
-								ok: true,
-								section_id: section_id,
-								name: final_name,
-								checked: res.checked === true,
-								changed: res.changed === true,
-								mtime: res.mtime ?? null,
-								reload_required: true,
-								reloaded: true,
-								composer: res.composer,
-								composer_json: res.composer_json,
-								warnings: res.warnings || []
-							});
-						} catch (e) {
-							reply_once(fail(common.ERR_INTERNAL, '' + e));
-						}
-					});
-
-					if (!job2.proc) {
-						delete active_jobs[jid2];
-						in_flight_write = false;
-						reply_once(fail(common.ERR_INTERNAL, 'failed to spawn service reload process', {
-							section_id: section_id,
-							name: final_name,
-							checked: res.checked === true,
-							changed: res.changed === true,
-							mtime: res.mtime ?? null,
-							reload_required: true,
-							reloaded: false
-						}));
-					}
+					spawn_init_reload_reply(cfg, reply_once, {
+						ok: true,
+						section_id: section_id,
+						name: final_name,
+						checked: res.checked === true,
+						changed: res.changed === true,
+						mtime: res.mtime ?? null,
+						reload_required: true,
+						reloaded: true,
+						composer: res.composer,
+						composer_json: res.composer_json,
+						warnings: res.warnings || []
+					}, (next_state) => ({
+						section_id: section_id,
+						name: final_name,
+						checked: res.checked === true,
+						changed: res.changed === true,
+						mtime: res.mtime ?? null,
+						reload_required: true,
+						reloaded: false,
+						state: next_state,
+						composer: res.composer,
+						composer_json: res.composer_json,
+						warnings: res.warnings || []
+					}));
 				}, () => {
 					in_flight_write = false;
 					release_once();

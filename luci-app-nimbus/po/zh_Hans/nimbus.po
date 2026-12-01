@@ -1558,9 +1558,6 @@ msgstr "管理多套 sing-box 编排配置并预览可独立生效的订阅/本�
 msgid "Idle"
 msgstr "空闲"
 
-msgid "Queued"
-msgstr "排队中"
-
 msgid "Checking Disk Space"
 msgstr "正在检查磁盘空间"
 
@@ -1569,9 +1566,6 @@ msgstr "正在下载"
 
 msgid "Verifying"
 msgstr "正在校验"
-
-msgid "Extracting"
-msgstr "正在解压"
 
 msgid "Installing Binary"
 msgstr "正在安装二进制文件"
@@ -1597,9 +1591,6 @@ msgstr "内核安装失败。"
 msgid "Starting core installation..."
 msgstr "正在启动内核安装任务..."
 
-msgid "Installed: v%s"
-msgstr "已安装: v%s"
-
 msgid "unknown"
 msgstr "未知"
 
@@ -1608,36 +1599,6 @@ msgstr "不可执行"
 
 msgid "Not Installed"
 msgstr "未安装"
-
-msgid "Core Status & Architecture"
-msgstr "内核状态与系统架构"
-
-msgid "Installation Status"
-msgstr "安装状态"
-
-msgid "Binary Path"
-msgstr "二进制文件路径"
-
-msgid "Binary Size"
-msgstr "二进制文件大小"
-
-msgid "Last Modified"
-msgstr "最后修改时间"
-
-msgid "OpenWrt Architecture"
-msgstr "OpenWrt 架构"
-
-msgid "sing-box Target / ABI"
-msgstr "sing-box 目标平台 / ABI"
-
-msgid "Preferred Release Asset"
-msgstr "首选发行包后缀"
-
-msgid "Free Space (/tmp)"
-msgstr "可用空间 (/tmp)"
-
-msgid "Free Space (Target Dir)"
-msgstr "可用空间（目标目录）"
 
 msgid "Update Available"
 msgstr "有可用更新"
@@ -1651,32 +1612,8 @@ msgstr "最新发布版本"
 msgid "Prerelease"
 msgstr "预发布版"
 
-msgid "Published At"
-msgstr "发布时间"
-
-msgid "Matched Asset"
-msgstr "匹配的发行资产"
-
-msgid "Asset Size"
-msgstr "资产大小"
-
-msgid "SHA256 Digest"
-msgstr "SHA256 摘要"
-
-msgid "Not provided in release metadata"
-msgstr "发行元数据中未提供"
-
 msgid "Release Notes"
 msgstr "发行说明"
-
-msgid "Install v%s from GitHub"
-msgstr "从 GitHub 安装 v%s"
-
-msgid "Install & Upgrade sing-box Core"
-msgstr "安装与升级 sing-box 内核"
-
-msgid "Download verified musl releases from GitHub or upload a local .tar.gz archive or sing-box binary."
-msgstr "从 GitHub 拉取并校验 musl 发行包，或上传本地 .tar.gz 压缩包 / sing-box 二进制文件。"
 
 msgid "Checking..."
 msgstr "检查中..."
@@ -1684,20 +1621,8 @@ msgstr "检查中..."
 msgid "Check for Updates"
 msgstr "检查更新"
 
-msgid "Install Latest from GitHub"
-msgstr "从 GitHub 安装最新版"
-
-msgid "Upload Package (.tar.gz / Binary)"
-msgstr "上传内核包 (.tar.gz / 二进制)"
-
 msgid "Core Download & Path Settings"
 msgstr "内核下载与路径设置"
-
-msgid "Absolute path where the sing-box binary is stored (may point to external storage or /tmp)."
-msgstr "sing-box 二进制文件存放的绝对路径（可指向外挂存储或 /tmp）。"
-
-msgid "Binary path must be an absolute path starting with \"/\"."
-msgstr "二进制路径必须是以 \"/\" 开头的绝对路径。"
 
 msgid "GitHub Repository"
 msgstr "GitHub 仓库"
@@ -1705,11 +1630,8 @@ msgstr "GitHub 仓库"
 msgid "Repository must match owner/repo format (e.g. SagerNet/sing-box)."
 msgstr "仓库名称必须符合 owner/repo 格式（例如 SagerNet/sing-box）。"
 
-msgid "Release Channel"
-msgstr "版本通道"
-
 msgid "Stable"
-msgstr "稳定版 (Stable)"
+msgstr "正式版"
 
 msgid "GitHub Mirror Prefix"
 msgstr "GitHub 下载镜像前缀"
@@ -2412,3 +2334,96 @@ msgstr "Nimbus 订阅管理"
 
 msgid "Manage remote sing-box subscriptions and local JSON files stored read-only under /etc/nimbus/profiles/. Enable \"Allow as Active Config\" to select a complete file directly in Settings, or use any item as a node source in Composer."
 msgstr "统一管理存放在 /etc/nimbus/profiles/ 下的远程 sing-box 订阅与本地 JSON 文件。勾选“允许作为活动配置”后可在“设置”中直接启用，也可在任意编排配置中作为节点来源引用。"
+
+msgid "Save Settings"
+msgstr "保存设置"
+
+msgid "Core directory must be a valid absolute directory path (e.g. /etc/nimbus/bin)."
+msgstr "存储目录必须是合法的绝对目录路径（例如 /etc/nimbus/bin）。"
+
+msgid "Saving..."
+msgstr "保存中..."
+
+msgid "sing-box %s (%s) installed successfully."
+msgstr "sing-box %s（%s）安装成功。"
+
+msgid "Core settings saved and service reloaded."
+msgstr "内核设置已保存并重载服务。"
+
+msgid "Core directory updated. Install a sing-box binary into the new directory before reloading the service."
+msgstr "存储目录已更新。请先在新目录中安装 sing-box 内核后再重载服务。"
+
+msgid "Core settings saved."
+msgstr "内核设置已保存。"
+
+msgid "Switched active core to %s (%s) and reloaded service."
+msgstr "已切换为%s（%s）并平滑重载服务。"
+
+msgid "Switched active core to %s (%s)."
+msgstr "已切换使用%s（%s）。"
+
+msgid "Delete Core Binary"
+msgstr "删除内核文件"
+
+msgid "Delete %s core binary (%s) to free disk space?"
+msgstr "确认删除%s内核文件（%s）以释放存储空间吗？"
+
+msgid "%s core binary deleted."
+msgstr "%s内核文件已删除。"
+
+msgid "No matching release"
+msgstr "暂无匹配发行包"
+
+msgid "Check failed"
+msgstr "检查失败"
+
+msgid "Install this channel first before switching."
+msgstr "请先安装该版本后再切换启用。"
+
+msgid "Switching..."
+msgstr "切换中..."
+
+msgid "Use This Version"
+msgstr "切换使用"
+
+msgid "Install from GitHub"
+msgstr "从 GitHub 安装"
+
+msgid "Update to %s"
+msgstr "更新至 %s"
+
+msgid "Update from GitHub"
+msgstr "从 GitHub 更新"
+
+msgid "Upload a local .tar.gz archive or sing-box binary into this slot"
+msgstr "上传本地 .tar.gz 压缩包或 sing-box 二进制文件到此槽位"
+
+msgid "Upload"
+msgstr "本地上传"
+
+msgid "Channel"
+msgstr "版本通道"
+
+msgid "Installed Version"
+msgstr "已安装版本"
+
+msgid "Arch: "
+msgstr "架构: "
+
+msgid "Free Space: %s (/tmp: %s)"
+msgstr "可用空间: %s（/tmp: %s）"
+
+msgid "Core Channels"
+msgstr "内核版本管理"
+
+msgid "Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service."
+msgstr "独立管理正式版与预发布版 sing-box 内核。更新非当前使用的版本不会中断正在运行的服务。"
+
+msgid "Core Directory"
+msgstr "内核存储目录"
+
+msgid "Directory storing sing-box-stable and sing-box-prerelease (may point to external storage or /tmp)."
+msgstr "同时存放 sing-box-stable 与 sing-box-prerelease 的绝对目录（可指向外挂盘或 /tmp）。"
+
+msgid "Maintain Stable and Prerelease sing-box cores side-by-side, switch the active version safely, or install via GitHub and local .tar.gz / binary uploads."
+msgstr "同时管理正式版与预发布版 sing-box 内核，支持一键安全切换、GitHub 分开更新及本地 .tar.gz / 二进制上传。"

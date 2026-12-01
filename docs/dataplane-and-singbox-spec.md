@@ -408,7 +408,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 ### 4.2 确定性合成流水线（按序执行）
 
 #### Step 1：探测内核版本与解析源 JSON
-执行 `<bin_path> version`，正则提取主次版本号 `major.minor.patch`；读取源 JSON 并校验顶层为合法对象。
+执行 `<bin_path> version`，解析首行 `sing-box version <version>` 完整提取真实版本号（原样保留 `-alpha.N` / `-beta.N` / `-rc.N` 等预发布及构建后缀，仅规范化可选前导 `v`，严禁仅截断 `major.minor.patch`），并提取可选 `Environment` / `Revision` 信息；读取源 JSON 并校验顶层为合法对象。
 
 #### Step 2：日志与防环路标记
 - **日志覆写**：设置 `cfg.log = { ...(cfg.log || {}), disabled: false, level: uci.global.log_level, output: "/var/log/nimbus.log", timestamp: true }`（显式确保 `disabled: false`）。
@@ -553,22 +553,25 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 | `riscv64_*` | `riscv64` |
 | `loongarch64*` | `loong64` |
 
-### 7.2 GitHub Release 查询与下载安全流水线
+### 7.2 双槽位存储、GitHub Release 查询与安全切换流水线
 
-1. **版本查询**：
-   - `channel == 'stable'`：`GET https://api.github.com/repos/<repo>/releases/latest`
-   - `channel == 'prerelease'`：`GET https://api.github.com/repos/<repo>/releases?per_page=10`，选取首条 `draft == false` 的 Release。
+1. **双槽位二进制管理**：
+   - 统一以 `core.bin_dir`（默认 `/etc/nimbus/bin`）为存储目录，独立维护 `<bin_dir>/sing-box-stable`（正式版）与 `<bin_dir>/sing-box-prerelease`（预发布版），由 `core.channel`（`'stable'` | `'prerelease'`）指定当前激活槽位。
+2. **版本查询**：
+   - `channel == 'stable'`：`GET https://api.github.com/repos/<repo>/releases/latest`（且要求 `draft == false && prerelease == false`）。
+   - `channel == 'prerelease'`：`GET https://api.github.com/repos/<repo>/releases?per_page=20`，严格选取首条 `draft == false && prerelease == true` 的预发布版本（专职追踪 `alpha`/`beta`/`rc`，不被旧分支正式版补丁覆盖）。
    - 若 `core.download_via_proxy == '1'` 且本地代理入站可用，版本查询与资产下载均附加 `--proxy`；若配置了 `core.mirror_prefix`，对资产下载 URL 拼接镜像前缀。API 失败时直接返回明确 `E_NETWORK` 错误。
-2. **两阶段空间检查**：
-   - **下载前预检**：检查 `/tmp` 可用空间 `>= max(asset_size * 3.5, 55MB)`，且 `dirname(core.bin_path)` 可用空间 `>= max(asset_size * 3.0, 40MB)`（若 `/tmp` 与目标目录位于同一文件系统，则合并按总量校验；不足则中止下载并报 `E_DISK_SPACE`）。
-   - **解压后复检**：解压出 `sing-box` 裸二进制后，获取实际解压体积 `bin_size`，再次校验 `dirname(core.bin_path)` 可用空间 `>= bin_size * 1.2`（避免 `.tar.gz` 高压缩比导致误判 `ENOSPC`）。
-3. **下载、校验与可执行验证**：
-   - 下载至独立临时目录 `/tmp/nimbus-core-dl/`。
+3. **两阶段空间检查**：
+   - **下载前预检**：检查 `/tmp` 可用空间 `>= max(asset_size * 3.5, 55MB)`，且 `core.bin_dir` 可用空间 `>= max(asset_size * 3.0, 40MB)`（若 `/tmp` 与目标目录位于同一文件系统，则合并按总量校验；不足则中止下载并报 `E_DISK_SPACE`）。
+   - **解压后复检**：解压出 `sing-box` 裸二进制后，获取实际解压体积 `bin_size`，再次校验 `core.bin_dir` 可用空间 `>= bin_size * 1.2`（避免 `.tar.gz` 高压缩比导致误判 `ENOSPC`）。
+4. **下载、校验与可执行验证**：
+   - 下载至独立临时目录 `/tmp/nimbus-core-dl/`（本地上传同样支持 `.tar.gz` 压缩包或裸二进制，不限制上传包本身是否带预发布后缀）。
    - 若 Release 资产包含校验文件（如 `SHA256SUMS` / `checksums.txt` / `.sha256`）或 GitHub API 资产对象提供 `digest`（`sha256:...`），强制校验压缩包 `SHA256`，不匹配立即中止。
-   - 解压提取 `sing-box` 可执行文件，赋予 `0755` 权限，执行 `<tmp_bin> version` 验证退出码为 `0` 且输出包含 `sing-box version`。
-4. **原子替换**：
-   - 确保目标父目录存在；将新二进制写入同目录临时文件 `<bin_path>.new` 并 `rename()` 原子替换 `<bin_path>`，清理 `/tmp/nimbus-core-dl/`。
-   - 若更新前服务处于 `running` 态，立即触发服务重载。
+   - 解压提取 `sing-box` 可执行文件，赋予 `0755` 权限，执行 `<tmp_bin> version` 验证退出码为 `0` 且输出首行包含 `sing-box version <version>`。
+5. **原子替换、按需重载与安全切换**：
+   - 确保 `core.bin_dir` 存在；将新二进制写入同目录临时文件 `<slot_bin>.new` 并 `rename()` 原子替换 `<slot_bin>`，清理 `/tmp/nimbus-core-dl/`。
+   - **分开更新互不干扰**：仅当被更新/安装的槽位正是当前激活槽位（`channel == core.channel`）且服务处于 `running` 态时，自动触发服务平滑重载；更新非激活槽位时不触发服务重载、不断流。
+   - **防断网切换预检（`core_switch`）**：切换激活槽位时，若服务处于 `running` 或 `lockdown` 态且已配置活动 Profile/Composer，先使用目标槽位二进制在隔离目录 `/tmp/nimbus-check-dir` 执行完整合成与 `sing-box check` 预校验；校验不通过立即返回 `E_VALIDATE_FAILED` 并保持原槽位继续在线运行，防止不兼容配置触发 Lockdown。
 
 ---
 

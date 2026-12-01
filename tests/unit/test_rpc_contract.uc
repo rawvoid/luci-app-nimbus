@@ -71,7 +71,7 @@ let uci_seed =
 	"\toption mode 'none'\n" +
 	"\toption singbox_dns_port '5353'\n\n" +
 	"config core 'core'\n" +
-	"\toption bin_path '" + singbox_bin + "'\n" +
+	"\toption bin_dir '/etc/nimbus/bin'\n" +
 	"\toption repo 'SagerNet/sing-box'\n" +
 	"\toption channel 'stable'\n\n" +
 	"config access 'access'\n" +
@@ -177,7 +177,7 @@ function call_rpc(name, args) {
 	return out;
 }
 
-// 1. Verify exact 36 methods (15 read + 21 write) and 100% parity with acl.d & menu.d
+// 1. Verify exact 39 methods (15 read + 24 write) and 100% parity with acl.d & menu.d
 let expected_read = [
 	'status', 'log_read', 'profile_list', 'profile_read', 'profile_preview',
 	'access_status', 'list_read', 'core_info', 'core_check_update', 'core_task_status',
@@ -189,7 +189,8 @@ let expected_write = [
 	'access_policy_save', 'access_rule_save', 'access_rule_delete',
 	'access_device_save', 'access_device_delete', 'access_reorder',
 	'list_source_save', 'list_save', 'list_delete',
-	'list_update', 'core_install', 'composer_create', 'composer_save', 'composer_delete'
+	'list_update', 'core_install', 'core_switch', 'core_remove', 'core_settings_save',
+	'composer_create', 'composer_save', 'composer_delete'
 ];
 
 let acl_doc = common.read_json(acl_path);
@@ -199,8 +200,8 @@ check(type(menu_doc?.['admin/services/nimbus']) == 'object', 'menu.d JSON is val
 
 let acl_read = acl_doc['luci-app-nimbus']?.read?.ubus?.['luci.nimbus'] || [];
 let acl_write = acl_doc['luci-app-nimbus']?.write?.ubus?.['luci.nimbus'] || [];
-check(length(acl_read) == 15 && length(acl_write) == 21, 'acl.d splits 15 read + 21 write methods');
-check(length(keys(rpc)) == 36, 'luci.nimbus exposes exact 36 methods');
+check(length(acl_read) == 15 && length(acl_write) == 24, 'acl.d splits 15 read + 24 write methods');
+check(length(keys(rpc)) == 39, 'luci.nimbus exposes exact 39 methods');
 
 for (let m in expected_read) {
 	check(index(acl_read, m) >= 0 && index(acl_write, m) < 0, sprintf('acl.d places "%s" strictly in read', m));
@@ -333,6 +334,9 @@ let locked_calls = [
 	[ 'list_delete', { section_id: 'x' } ],
 	[ 'list_update', {} ],
 	[ 'core_install', { source: 'upload' } ],
+	[ 'core_switch', { channel: 'prerelease' } ],
+	[ 'core_remove', { channel: 'prerelease' } ],
+	[ 'core_settings_save', { bin_dir: '/etc/nimbus/bin', repo: 'SagerNet/sing-box', mirror_prefix: '', download_via_proxy: false } ],
 	[ 'composer_create', { name: 'X', init_mode: 'blank' } ],
 	[ 'composer_save', { section_id: 'x', composer_json: '{}', validate: false, reload: false } ],
 	[ 'composer_delete', { section_id: 'x' } ]
@@ -346,7 +350,7 @@ for (let c in locked_calls) {
 }
 let t_lock1 = clock(true);
 let lock_elapsed_ms = ((t_lock1[0] - t_lock0[0]) * 1000) + int((t_lock1[1] - t_lock0[1]) / 1000000);
-check(lock_elapsed_ms < 500, sprintf('all 21 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
+check(lock_elapsed_ms < 500, sprintf('all 24 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
 common.release_lock(held_lock);
 fs.unlink(upload_bin_path);
 
@@ -795,11 +799,11 @@ let installed_target = work_dir + '/bin_installed/sing-box';
 rpc_cfg.bin_path = installed_target;
 
 let cinfo = call_rpc('core_info', {});
-check(cinfo.ok === true && cinfo.arch.target == 'arm64' && cinfo.installed.exists === false,
-	'core_info runs asynchronously via worker and reports arch + install state');
+check(cinfo.ok === true && cinfo.arch.target == 'arm64' && cinfo.slots?.stable?.exists === false,
+	'core_info runs asynchronously via worker and reports arch + slot state');
 
 rpc_cfg.release_json = fs.readfile(repo_root + '/tests/fixtures/github_release.json');
-let cchk = call_rpc('core_check_update', {});
+let cchk = call_rpc('core_check_update', { channel: 'stable' });
 check(cchk.ok === true && cchk.latest_version == '1.14.4' && cchk.update_available === true &&
 	cchk.asset.name == 'sing-box-1.14.4-linux-arm64-musl.tar.gz',
 	'core_check_update asynchronously parses GitHub release for target architecture');
@@ -807,10 +811,10 @@ check(cchk.ok === true && cchk.latest_version == '1.14.4' && cchk.update_availab
 let cinst_bad = call_rpc('core_install', { source: 'custom_url' });
 check(cinst_bad.ok === false && cinst_bad.code == common.ERR_INVALID_ARG, 'core_install rejects unsupported source');
 
-let cinst = call_rpc('core_install', { source: 'upload' });
+let cinst = call_rpc('core_install', { channel: 'stable', source: 'upload' });
 check(cinst.ok === true && cinst.started === true, 'core_install returns { ok: true, started: true } immediately');
 
-let cinst_dup = call_rpc('core_install', { source: 'upload' });
+let cinst_dup = call_rpc('core_install', { channel: 'stable', source: 'upload' });
 check(cinst_dup.ok === false && cinst_dup.code == common.ERR_LOCKED,
 	'concurrent core_install immediately returns E_LOCKED while background task is active');
 
@@ -836,7 +840,7 @@ check(final_task != null && final_task.state == 'done' && final_task.progress ==
 	'detached core_install completes, updates core_task.json to done (100%), installs binary, and cleans upload file');
 
 let cinfo2 = call_rpc('core_info', {});
-check(cinfo2.ok === true && cinfo2.installed.exists === true && cinfo2.installed.version == '1.14.4',
+check(cinfo2.ok === true && cinfo2.slots?.stable?.exists === true && cinfo2.slots?.stable?.version == '1.14.4',
 	'core_info reflects newly installed sing-box binary');
 
 // 11. Test valid from_upload on profile_save & list_save, stale PID, and async status_probe
@@ -1799,5 +1803,69 @@ check(crashed_task != null &&
 let write_after_crash = call_rpc('log_clear', {});
 check(write_after_crash.ok === true,
 	'write RPCs are immediately unlocked after core_install worker crash without 120s lockout');
+
+// 16. Dual-slot RPC contract: core_settings_save, core_switch pre-flight check, and core_remove
+rpc_cfg.bin_path = null;
+let rpc_dual_dir = work_dir + '/rpc_dual_bin';
+
+let bad_dir_save = call_rpc('core_settings_save', {
+	bin_dir: '../bad',
+	repo: 'SagerNet/sing-box',
+	mirror_prefix: '',
+	download_via_proxy: false
+});
+check(bad_dir_save.ok === false && bad_dir_save.code == common.ERR_INVALID_ARG,
+	'core_settings_save rejects non-absolute or traversal bin_dir');
+
+let ok_dir_save = call_rpc('core_settings_save', {
+	bin_dir: rpc_dual_dir,
+	repo: 'SagerNet/sing-box',
+	mirror_prefix: 'https://mirror.example.com',
+	download_via_proxy: true
+});
+check(ok_dir_save.ok === true && fs.stat(rpc_dual_dir)?.type == 'directory',
+	'core_settings_save creates bin_dir and commits settings');
+
+let sw_missing = call_rpc('core_switch', { channel: 'prerelease' });
+check(sw_missing.ok === false && sw_missing.code == common.ERR_NOT_FOUND,
+	'core_switch rejects switching to an uninstalled slot');
+
+check(common.atomic_write(rpc_dual_dir + '/sing-box-stable',
+	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version 1.14.4\\n"\n\texit 0\nfi\nexit 0\n',
+	0755), 'write mock stable slot binary');
+check(common.atomic_write(rpc_dual_dir + '/sing-box-prerelease',
+	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version 1.15.0-alpha.12\\n"\n\texit 0\nfi\nif [ "$1" = "check" ]; then\n\tprintf "FATAL: unsupported field in 1.15\\n" >&2\n\texit 1\nfi\nexit 0\n',
+	0755), 'write mock prerelease slot binary that fails check');
+
+// When service is running, core_switch precheck catches check failure without switching UCI or triggering lockdown
+check(common.write_state({
+	state: 'running',
+	core: { channel: 'stable', bin_path: rpc_dual_dir + '/sing-box-stable', version: '1.14.4' }
+}, state_file), 'seed running state for core_switch precheck test');
+
+let sw_incompat = call_rpc('core_switch', { channel: 'prerelease' });
+check(sw_incompat.ok === false && sw_incompat.code == common.ERR_VALIDATE_FAILED &&
+	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.channel == 'stable',
+	'core_switch aborts with E_VALIDATE_FAILED when active config fails target sing-box check');
+
+// Fix prerelease binary to pass check, then switch succeeds via real init reload
+check(common.atomic_write(rpc_dual_dir + '/sing-box-prerelease',
+	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version 1.15.0-alpha.12\\n"\n\texit 0\nfi\nexit 0\n',
+	0755), 'write mock compatible prerelease slot binary');
+rpc_cfg.skip_reload = false;
+fs.unlink(lock_probe_flag);
+let sw_ok = call_rpc('core_switch', { channel: 'prerelease' });
+check(sw_ok.ok === true && sw_ok.channel == 'prerelease' && sw_ok.version == '1.15.0-alpha.12' &&
+	sw_ok.reloaded === true && trim(fs.readfile(lock_probe_flag) || '') == '0' &&
+	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.channel == 'prerelease',
+	'core_switch switches active channel to prerelease, releases nimbus.lock, and reloads active service');
+
+let rm_active = call_rpc('core_remove', { channel: 'prerelease' });
+check(rm_active.ok === false && rm_active.code == common.ERR_CONFLICT,
+	'core_remove refuses to delete the currently active slot');
+
+let rm_inactive = call_rpc('core_remove', { channel: 'stable' });
+check(rm_inactive.ok === true && fs.stat(rpc_dual_dir + '/sing-box-stable') == null,
+	'core_remove deletes inactive slot binary');
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as common from 'common';
 import * as cb from 'config_builder';
 
-const DEFAULT_BIN_PATH = '/etc/nimbus/bin/sing-box';
+const DEFAULT_BIN_DIR = common.BIN_DIR;
 const DEFAULT_REPO = 'SagerNet/sing-box';
 const DEFAULT_WORK_DIR = '/tmp/nimbus-core-dl';
 
@@ -58,13 +58,14 @@ function run_cmd_capture(argv, timeout_ms) {
 	return { rc: rc, output: trim(output) };
 }
 
-function resolve_bin_path(uci_cfg, opts) {
-	let options = opts || {};
-	return options.bin_path ||
-		options.core_path ||
-		uci_cfg?.core?.bin_path ||
-		uci_cfg?.core?.core_path ||
-		DEFAULT_BIN_PATH;
+function has_explicit_bin_override(opts) {
+	return (type(opts?.bin_path) == 'string' && length(trim(opts.bin_path)) > 0);
+}
+
+function resolve_channel_bin_path(channel, uci_cfg, opts) {
+	if (has_explicit_bin_override(opts))
+		return trim(opts.bin_path);
+	return common.resolve_slot_bin_path(channel, uci_cfg, opts);
 }
 
 function read_openwrt_arch(opts) {
@@ -237,7 +238,7 @@ function apply_mirror_prefix(url, mirror_prefix) {
 
 function parse_release_info(release_input, arch_info, opts) {
 	let options = opts || {};
-	let channel = options.channel || 'stable';
+	let channel = common.normalize_core_channel(options.channel);
 	let mirror_prefix = options.mirror_prefix || '';
 
 	let arch = arch_info || detect_arch(options);
@@ -262,28 +263,34 @@ function parse_release_info(release_input, arch_info, opts) {
 		for (let item in rel_data) {
 			if (type(item) != 'object' || item.draft === true)
 				continue;
-			if (channel == 'stable' && item.prerelease === true)
-				continue;
+			if (channel == 'prerelease') {
+				if (item.prerelease !== true)
+					continue;
+			} else {
+				if (item.prerelease === true)
+					continue;
+			}
 			rel = item;
 			break;
 		}
-		if (!rel) {
-			for (let item in rel_data) {
-				if (type(item) == 'object' && item.draft !== true) {
-					rel = item;
-					break;
-				}
-			}
-		}
 	} else if (type(rel_data) == 'object') {
-		rel = rel_data;
+		if (rel_data.draft !== true) {
+			if (channel == 'prerelease' && rel_data.prerelease !== true)
+				rel = null;
+			else if (channel == 'stable' && rel_data.prerelease === true)
+				rel = null;
+			else
+				rel = rel_data;
+		}
 	}
 
 	if (type(rel) != 'object' || type(rel.assets) != 'array') {
 		return {
 			ok: false,
 			code: common.ERR_NOT_FOUND,
-			error: 'no valid GitHub release found'
+			error: (channel == 'prerelease')
+				? 'no prerelease version found in GitHub releases'
+				: 'no valid stable GitHub release found'
 		};
 	}
 
@@ -411,7 +418,12 @@ function query_df_kb(dir_path) {
 function get_disk_info(bin_path, opts) {
 	let options = opts || {};
 	let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
-	let target_dir = fs.dirname(bin_path || DEFAULT_BIN_PATH);
+	let target_dir = options.target_dir || null;
+	if (!target_dir) {
+		let p = bin_path || DEFAULT_BIN_DIR;
+		let pst = fs.stat(p);
+		target_dir = (pst && pst.type == 'directory') ? p : fs.dirname(p);
+	}
 
 	let tmp_df = (options.tmp_free_kb != null)
 		? { free_kb: options.tmp_free_kb, dev: 'mock_tmp' }
@@ -506,6 +518,26 @@ function check_post_extract_space(bin_size, bin_path, opts) {
 	return { ok: true, disk: disk };
 }
 
+function probe_slot_info(slot_channel, bin_path, is_active) {
+	let st = fs.stat(bin_path);
+	let exists_bin = (st != null && st.type == 'file');
+	let is_exec = (exists_bin && fs.access(bin_path, 'x'));
+	let ver_res = is_exec ? cb.probe_core_version(bin_path) : { ok: false };
+
+	return {
+		channel: slot_channel,
+		active: (is_active === true),
+		exists: exists_bin,
+		executable: is_exec,
+		bin_path: bin_path,
+		version: ver_res.ok ? ver_res.version : null,
+		environment: ver_res.ok ? (ver_res.environment || null) : null,
+		revision: ver_res.ok ? (ver_res.revision || null) : null,
+		size_bytes: exists_bin ? st.size : 0,
+		mtime: exists_bin ? st.mtime : null
+	};
+}
+
 function get_core_info(uci_cfg, opts) {
 	let options = opts || {};
 	if (type(uci_cfg) == 'object' && opts == null &&
@@ -515,17 +547,36 @@ function get_core_info(uci_cfg, opts) {
 	}
 
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let bin_path = resolve_bin_path(uci_data, options);
+	let c = uci_data?.core || {};
+	let active_channel = common.normalize_core_channel(options.channel ?? c.channel);
+	let bin_dir = common.resolve_core_dir(uci_data, options);
 	let arch = detect_arch(options);
-	let disk = get_disk_info(bin_path, options);
+	let has_override = has_explicit_bin_override(options);
 
-	let st = fs.stat(bin_path);
-	let exists_bin = (st != null && st.type == 'file');
-	let is_exec = (exists_bin && fs.access(bin_path, 'x'));
-	let ver_res = is_exec ? cb.probe_core_version(bin_path) : { ok: false };
+	let stable_path = (has_override && active_channel == 'stable')
+		? trim(options.bin_path)
+		: common.resolve_slot_bin_path('stable', uci_data, options);
+	let prerelease_path = (has_override && active_channel == 'prerelease')
+		? trim(options.bin_path)
+		: common.resolve_slot_bin_path('prerelease', uci_data, options);
+
+	let stable_slot = probe_slot_info('stable', stable_path, active_channel == 'stable');
+	let prerelease_slot = probe_slot_info('prerelease', prerelease_path, active_channel == 'prerelease');
+	let active_slot = (active_channel == 'prerelease') ? prerelease_slot : stable_slot;
+	let disk = get_disk_info(
+		active_slot.bin_path,
+		has_override ? options : { ...options, target_dir: bin_dir }
+	);
 
 	return {
 		ok: true,
+		active_channel: active_channel,
+		settings: {
+			bin_dir: bin_dir,
+			repo: trim('' + (c.repo || DEFAULT_REPO)),
+			mirror_prefix: trim('' + (c.mirror_prefix || '')),
+			download_via_proxy: (c.download_via_proxy == '1' || c.download_via_proxy === true)
+		},
 		arch: {
 			openwrt_arch: arch.openwrt_arch,
 			target: arch.target,
@@ -533,13 +584,9 @@ function get_core_info(uci_cfg, opts) {
 			abi: arch.abi || 'musl',
 			preferred_suffix: arch.preferred_suffix
 		},
-		installed: {
-			exists: exists_bin,
-			executable: is_exec,
-			bin_path: bin_path,
-			version: ver_res.ok ? ver_res.version : null,
-			size_bytes: exists_bin ? st.size : 0,
-			mtime: exists_bin ? st.mtime : null
+		slots: {
+			stable: stable_slot,
+			prerelease: prerelease_slot
 		},
 		disk: {
 			tmp_free_kb: disk.tmp_free_kb,
@@ -583,6 +630,67 @@ function curl_download(url, out_path, via_proxy, opts) {
 	return { ok: (rc == 0), rc: rc, argv: argv };
 }
 
+function check_single_channel_update(channel, uci_data, repo, mirror_prefix, via_proxy, arch, options) {
+	let release_raw = null;
+	if (channel == 'stable' && options.stable_release_json != null)
+		release_raw = options.stable_release_json;
+	else if (channel == 'prerelease' && options.prerelease_release_json != null)
+		release_raw = options.prerelease_release_json;
+	else if (options.release_json != null)
+		release_raw = options.release_json;
+
+	if (release_raw == null) {
+		let api_url = (channel == 'prerelease')
+			? sprintf('https://api.github.com/repos/%s/releases?per_page=20', repo)
+			: sprintf('https://api.github.com/repos/%s/releases/latest', repo);
+
+		let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
+		common.ensure_dir(tmp_dir, 0755);
+		let tmp_api = common.next_tmp_path(tmp_dir + '/nimbus-gh-release');
+		let dl = curl_download(api_url, tmp_api, via_proxy, options);
+		release_raw = fs.readfile(tmp_api);
+		fs.unlink(tmp_api);
+
+		if (!dl.ok || release_raw == null || length(trim(release_raw)) == 0) {
+			return {
+				ok: false,
+				channel: channel,
+				code: common.ERR_NETWORK,
+				error: 'failed to fetch GitHub release information'
+			};
+		}
+	}
+
+	let parsed = parse_release_info(release_raw, arch, {
+		...options,
+		channel: channel,
+		mirror_prefix: mirror_prefix
+	});
+	if (!parsed.ok) {
+		return {
+			...parsed,
+			channel: channel
+		};
+	}
+
+	let bin_path = resolve_channel_bin_path(channel, uci_data, options);
+	let cur_ver = cb.probe_core_version(bin_path);
+	let installed_version = cur_ver.ok ? cur_ver.version : null;
+
+	return {
+		ok: true,
+		channel: channel,
+		latest_version: parsed.latest_version,
+		installed_version: installed_version,
+		prerelease: parsed.prerelease,
+		published_at: parsed.published_at,
+		release_url: parsed.release_url,
+		asset: parsed.asset,
+		checksum_asset: parsed.checksum_asset,
+		update_available: (installed_version == null || installed_version != parsed.latest_version)
+	};
+}
+
 function check_update(uci_cfg, opts) {
 	let options = opts || {};
 	if (type(uci_cfg) == 'object' && opts == null &&
@@ -602,7 +710,6 @@ function check_update(uci_cfg, opts) {
 		};
 	}
 
-	let channel = (options.channel ?? c.channel ?? 'stable') == 'prerelease' ? 'prerelease' : 'stable';
 	let mirror_prefix = options.mirror_prefix ?? c.mirror_prefix ?? '';
 	let via_proxy = (options.download_via_proxy ?? c.download_via_proxy) == '1' ||
 		options.download_via_proxy === true;
@@ -611,50 +718,29 @@ function check_update(uci_cfg, opts) {
 	if (!arch.ok)
 		return arch;
 
-	let release_raw = options.release_json ?? null;
-	if (release_raw == null) {
-		let api_url = (channel == 'prerelease')
-			? sprintf('https://api.github.com/repos/%s/releases?per_page=10', repo)
-			: sprintf('https://api.github.com/repos/%s/releases/latest', repo);
+	let req_ch = lc(trim('' + (options.channel || 'all')));
+	if (req_ch == 'stable' || req_ch == 'prerelease')
+		return check_single_channel_update(req_ch, uci_data, repo, mirror_prefix, via_proxy, arch, options);
 
-		let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
-		common.ensure_dir(tmp_dir, 0755);
-		let tmp_api = common.next_tmp_path(tmp_dir + '/nimbus-gh-release');
-		let dl = curl_download(api_url, tmp_api, via_proxy, options);
-		release_raw = fs.readfile(tmp_api);
-		fs.unlink(tmp_api);
-
-		if (!dl.ok || release_raw == null || length(trim(release_raw)) == 0) {
-			return {
-				ok: false,
-				code: common.ERR_NETWORK,
-				error: 'failed to fetch GitHub release information'
-			};
-		}
+	let st_res = check_single_channel_update('stable', uci_data, repo, mirror_prefix, via_proxy, arch, options);
+	let pre_res = check_single_channel_update('prerelease', uci_data, repo, mirror_prefix, via_proxy, arch, options);
+	if (!st_res.ok && !pre_res.ok) {
+		return {
+			ok: false,
+			code: st_res.code || pre_res.code || common.ERR_NETWORK,
+			error: st_res.error || pre_res.error || 'failed to fetch GitHub release information',
+			channels: {
+				stable: st_res,
+				prerelease: pre_res
+			}
+		};
 	}
-
-	let parsed = parse_release_info(release_raw, arch, {
-		...options,
-		channel: channel,
-		mirror_prefix: mirror_prefix
-	});
-	if (!parsed.ok)
-		return parsed;
-
-	let bin_path = resolve_bin_path(uci_data, options);
-	let cur_ver = cb.probe_core_version(bin_path);
-	let installed_version = cur_ver.ok ? cur_ver.version : null;
-
 	return {
 		ok: true,
-		latest_version: parsed.latest_version,
-		installed_version: installed_version,
-		prerelease: parsed.prerelease,
-		published_at: parsed.published_at,
-		release_url: parsed.release_url,
-		asset: parsed.asset,
-		checksum_asset: parsed.checksum_asset,
-		update_available: (installed_version == null || installed_version != parsed.latest_version)
+		channels: {
+			stable: st_res,
+			prerelease: pre_res
+		}
 	};
 }
 
@@ -663,6 +749,7 @@ function write_task_state(state, progress, message, installed_version, error, op
 	let task_file = options.task_file || common.CORE_TASK_FILE;
 	let payload = {
 		ok: (state != 'failed'),
+		channel: options.task_channel || null,
 		state: state,
 		progress: progress,
 		message: message,
@@ -681,6 +768,7 @@ function get_task_status(opts) {
 	if (type(data) != 'object') {
 		return {
 			ok: true,
+			channel: null,
 			state: 'idle',
 			progress: 0,
 			message: null,
@@ -691,6 +779,7 @@ function get_task_status(opts) {
 	}
 	return {
 		ok: true,
+		channel: data.channel ?? null,
 		state: data.state || 'idle',
 		progress: (type(data.progress) == 'int') ? data.progress : 0,
 		message: data.message ?? null,
@@ -809,8 +898,16 @@ function install_core(opts) {
 	let options = opts || {};
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let source = trim('' + (options.source || 'github'));
-	let bin_path = resolve_bin_path(uci_data, options);
+	let active_channel = common.normalize_core_channel(uci_data?.core?.channel);
+	let target_channel = common.normalize_core_channel(options.channel ?? active_channel);
+	let has_override = has_explicit_bin_override(options);
+	let bin_path = resolve_channel_bin_path(target_channel, uci_data, options);
+	let is_active_target = has_override || (target_channel == active_channel);
 	let work_dir = options.work_dir || DEFAULT_WORK_DIR;
+	let task_opts = {
+		...options,
+		task_channel: target_channel
+	};
 
 	if (source != 'github' && source != 'upload') {
 		return {
@@ -844,9 +941,10 @@ function install_core(opts) {
 
 	function fail_install(code, err_msg) {
 		cleanup_all();
-		write_task_state('failed', 0, err_msg, null, err_msg, options);
+		write_task_state('failed', 0, err_msg, null, err_msg, task_opts);
 		return {
 			ok: false,
+			channel: target_channel,
 			code: code,
 			error: err_msg
 		};
@@ -855,7 +953,7 @@ function install_core(opts) {
 	let candidate_archive_or_bin = null;
 
 	if (source == 'github') {
-		write_task_state('checking_space', 10, 'Checking release and available disk space', null, null, options);
+		write_task_state('checking_space', 10, 'Checking release and available disk space', null, null, task_opts);
 
 		let dl_url = trim('' + (options.download_url || ''));
 		let asset_name = options.asset_name || 'sing-box.tar.gz';
@@ -870,7 +968,10 @@ function install_core(opts) {
 		}
 
 		if (length(dl_url) == 0) {
-			let upd = check_update(uci_data, options);
+			let upd = check_update(uci_data, {
+				...options,
+				channel: target_channel
+			});
 			if (!upd.ok)
 				return fail_install(upd.code || common.ERR_NETWORK, upd.error || 'failed to query GitHub release');
 
@@ -890,7 +991,7 @@ function install_core(opts) {
 		if (!sp1.ok)
 			return fail_install(sp1.code, sp1.error);
 
-		write_task_state('downloading', 40, sprintf('Downloading %s', asset_name), null, null, options);
+		write_task_state('downloading', 40, sprintf('Downloading %s', asset_name), null, null, task_opts);
 		let via_proxy = (options.download_via_proxy ?? uci_data?.core?.download_via_proxy) == '1' ||
 			options.download_via_proxy === true;
 
@@ -899,7 +1000,7 @@ function install_core(opts) {
 		if (!dl_res.ok || !fs.stat(archive_path))
 			return fail_install(common.ERR_NETWORK, sprintf('failed to download %s', asset_name));
 
-		write_task_state('verifying', 65, 'Verifying archive SHA256 checksum', null, null, options);
+		write_task_state('verifying', 65, 'Verifying archive SHA256 checksum', null, null, task_opts);
 
 		if (!expected_sha256 && type(options.sha256sums_text) == 'string')
 			expected_sha256 = parse_sha256sums(options.sha256sums_text, asset_name);
@@ -930,7 +1031,7 @@ function install_core(opts) {
 		candidate_archive_or_bin = archive_path;
 	} else {
 		// source == 'upload'
-		write_task_state('checking_space', 10, 'Validating uploaded core package', null, null, options);
+		write_task_state('checking_space', 10, 'Validating uploaded core package', null, null, task_opts);
 
 		let found_upload = null;
 		for (let up in upload_candidates) {
@@ -953,7 +1054,7 @@ function install_core(opts) {
 		candidate_archive_or_bin = found_upload;
 	}
 
-	write_task_state('verifying', 75, 'Extracting and verifying sing-box binary', null, null, options);
+	write_task_state('verifying', 75, 'Extracting and verifying sing-box binary', null, null, task_opts);
 	let extract_dir = work_dir + '/extract';
 	let ext = extract_or_stage_binary(candidate_archive_or_bin, extract_dir);
 	if (!ext.ok)
@@ -975,7 +1076,7 @@ function install_core(opts) {
 	if (!ver.ok)
 		return fail_install(common.ERR_VALIDATE_FAILED, ver.error || 'extracted sing-box binary failed version check');
 
-	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, options);
+	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, task_opts);
 	let install_lock = null;
 	if (options.skip_lock !== true)
 		install_lock = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
@@ -993,9 +1094,11 @@ function install_core(opts) {
 	let initial_st = common.read_state(state_path);
 	let was_running = (options.service_running === true) || (initial_st?.state == 'running');
 	let reloaded = false;
+	let reload_attempted = false;
 
-	if (was_running && options.skip_reload !== true) {
-		write_task_state('reloading', 95, 'Reloading nimbus service', ver.version, null, options);
+	if (is_active_target && was_running && options.skip_reload !== true) {
+		reload_attempted = true;
+		write_task_state('reloading', 95, 'Reloading nimbus service', ver.version, null, task_opts);
 		let init_bin = options.init_script || '/etc/init.d/nimbus';
 		if (type(options.on_reload) == 'function') {
 			reloaded = (options.on_reload() !== false);
@@ -1004,30 +1107,38 @@ function install_core(opts) {
 		}
 	}
 
-	let lock_fh = null;
-	if (options.skip_lock !== true) {
-		lock_fh = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
-	}
-
-	if (options.skip_lock === true || lock_fh) {
-		let latest_st = common.read_state(state_path);
-		if (type(latest_st) == 'object') {
-			let prev_core = (type(latest_st.core) == 'object') ? latest_st.core : {};
-			latest_st.core = {
-				...prev_core,
-				bin_path: bin_path,
-				version: ver.version
-			};
-			common.write_state(latest_st, state_path);
+	if (is_active_target) {
+		let lock_fh = null;
+		if (options.skip_lock !== true) {
+			lock_fh = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
 		}
-		if (lock_fh)
-			common.release_lock(lock_fh);
+
+		if (options.skip_lock === true || lock_fh) {
+			let latest_st = common.read_state(state_path);
+			let final_st = fs.stat(bin_path);
+			if (type(latest_st) == 'object') {
+				let prev_core = (type(latest_st.core) == 'object') ? latest_st.core : {};
+				latest_st.core = {
+					...prev_core,
+					channel: target_channel,
+					bin_path: bin_path,
+					version: ver.version,
+					bin_sha256: reload_attempted ? (prev_core.bin_sha256 ?? null) : null,
+					bin_size: final_st?.size ?? null,
+					bin_mtime: final_st?.mtime ?? null
+				};
+				common.write_state(latest_st, state_path);
+			}
+			if (lock_fh)
+				common.release_lock(lock_fh);
+		}
 	}
 
-	write_task_state('done', 100, sprintf('Installed sing-box %s', ver.version), ver.version, null, options);
+	write_task_state('done', 100, sprintf('Installed sing-box %s', ver.version), ver.version, null, task_opts);
 
 	return {
 		ok: true,
+		channel: target_channel,
 		source: source,
 		bin_path: bin_path,
 		installed_version: ver.version,
@@ -1035,8 +1146,70 @@ function install_core(opts) {
 	};
 }
 
+function precheck_switch_core(channel, opts) {
+	let options = opts || {};
+	let raw_ch = lc(trim('' + (channel || '')));
+	if (raw_ch != 'stable' && raw_ch != 'prerelease') {
+		return {
+			ok: false,
+			code: common.ERR_INVALID_ARG,
+			error: 'channel must be "stable" or "prerelease"'
+		};
+	}
+
+	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let target_bin = resolve_channel_bin_path(raw_ch, uci_data, options);
+	let st = fs.stat(target_bin);
+	if (!st || st.type != 'file' || !fs.access(target_bin, 'x')) {
+		return {
+			ok: false,
+			code: common.ERR_NOT_FOUND,
+			error: sprintf('sing-box %s binary is not installed (%s)', raw_ch, target_bin)
+		};
+	}
+
+	let ver = cb.probe_core_version(target_bin);
+	if (!ver.ok)
+		return ver;
+
+	let state_path = options.state_file || common.STATE_FILE;
+	let cur_state = common.read_state(state_path) || {};
+	let svc_active = (cur_state.state == 'running' || cur_state.state == 'lockdown');
+
+	if (svc_active) {
+		let bres = cb.build_config({
+			uci: uci_data,
+			uci_confdir: options.uci_confdir,
+			uci_savedir: options.uci_savedir,
+			bin_path: target_bin,
+			composers_dir: options.composers_dir,
+			profiles_dir: options.profiles_dir,
+			check_dir: options.check_dir,
+			validate_only: true
+		});
+		if (!bres.ok) {
+			return {
+				ok: false,
+				code: bres.code || common.ERR_VALIDATE_FAILED,
+				error: sprintf('active configuration failed sing-box %s check: %s',
+					ver.version, bres.error || 'validation failed')
+			};
+		}
+	}
+
+	return {
+		ok: true,
+		channel: raw_ch,
+		bin_path: target_bin,
+		version: ver.version,
+		bin_size: st.size,
+		bin_mtime: st.mtime,
+		svc_active: svc_active
+	};
+}
+
 export {
-	DEFAULT_BIN_PATH,
+	DEFAULT_BIN_DIR,
 	DEFAULT_REPO,
 	detect_arch,
 	map_arch_to_target,
@@ -1048,5 +1221,6 @@ export {
 	get_core_info,
 	check_update,
 	get_task_status,
-	install_core
+	install_core,
+	precheck_switch_core
 };

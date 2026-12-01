@@ -24,7 +24,8 @@ const LISTS_DIR = '/etc/nimbus/lists';
 const LOCAL_LISTS_DIR = '/etc/nimbus/lists/local';
 const CACHE_LISTS_DIR = '/etc/nimbus/lists/cache';
 const BIN_DIR = '/etc/nimbus/bin';
-const DEFAULT_CORE_PATH = '/etc/nimbus/bin/sing-box';
+const CORE_STABLE_NAME = 'sing-box-stable';
+const CORE_PRERELEASE_NAME = 'sing-box-prerelease';
 const DNS_BACKUP_FILE = '/etc/nimbus/dns_backup.json';
 const DNSMASQ_ACL_FILENAME = '99-nimbus-acl.conf';
 const CRONTABS_ROOT = '/etc/crontabs/root';
@@ -1160,6 +1161,55 @@ function read_pid_gid(pid_path) {
 	return null;
 }
 
+function normalize_core_channel(val) {
+	return (lc(trim('' + (val ?? ''))) == 'prerelease') ? 'prerelease' : 'stable';
+}
+
+function normalize_abs_dir(raw_path) {
+	if (type(raw_path) != 'string')
+		return null;
+	let s = trim(raw_path);
+	if (length(s) == 0 || substr(s, 0, 1) != '/' || match(s, /[\r\n\t]/))
+		return null;
+
+	s = replace(s, /\/+/g, '/');
+	if (length(s) > 1)
+		s = replace(s, /\/+$/, '');
+	if (s == '/' || length(s) == 0)
+		return null;
+
+	for (let seg in split(substr(s, 1), '/')) {
+		if (length(seg) == 0 || seg == '.' || seg == '..')
+			return null;
+	}
+	return s;
+}
+
+function resolve_core_dir(uci_cfg, opts) {
+	let options = opts || {};
+	let cand = options.bin_dir || uci_cfg?.core?.bin_dir || null;
+	if (type(cand) == 'string' && length(trim(cand)) > 0) {
+		let norm = normalize_abs_dir(cand);
+		if (norm)
+			return norm;
+	}
+	return BIN_DIR;
+}
+
+function resolve_slot_bin_path(channel, uci_cfg, opts) {
+	let ch = normalize_core_channel(channel);
+	let dir = resolve_core_dir(uci_cfg, opts);
+	let fname = (ch == 'prerelease') ? CORE_PRERELEASE_NAME : CORE_STABLE_NAME;
+	return dir + '/' + fname;
+}
+
+function resolve_active_core_bin(uci_cfg, opts) {
+	let options = opts || {};
+	if (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
+		return trim(options.bin_path);
+	return resolve_slot_bin_path(options.channel ?? uci_cfg?.core?.channel, uci_cfg, options);
+}
+
 function log_msg(level, msg, log_path) {
 	let path = log_path || LOG_FILE;
 	let parent = fs.dirname(path);
@@ -1207,7 +1257,8 @@ export {
 	LOCAL_LISTS_DIR,
 	CACHE_LISTS_DIR,
 	BIN_DIR,
-	DEFAULT_CORE_PATH,
+	CORE_STABLE_NAME,
+	CORE_PRERELEASE_NAME,
 	DNS_BACKUP_FILE,
 	DNSMASQ_ACL_FILENAME,
 	CRONTABS_ROOT,
@@ -1297,5 +1348,10 @@ export {
 	cidr_overlaps_table,
 	resolve_group_gid,
 	read_pid_gid,
+	normalize_core_channel,
+	normalize_abs_dir,
+	resolve_core_dir,
+	resolve_slot_bin_path,
+	resolve_active_core_bin,
 	log_msg
 };

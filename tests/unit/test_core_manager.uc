@@ -145,7 +145,7 @@ check(common.write_state({ state: 'running', warnings: [], last_error: null }, s
 // 4a. Test SHA256 mismatch aborts installation without creating target_bin
 let bad_sha_res = cm.install_core({
 	source: 'github',
-	core_path: target_bin,
+	bin_path: target_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
 	state_file: state_file,
@@ -170,7 +170,7 @@ check(cm.get_task_status({ task_file: task_file }).state == 'failed',
 let reloaded = false;
 let gh_ok_res = cm.install_core({
 	source: 'github',
-	core_path: target_bin,
+	bin_path: target_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
 	state_file: state_file,
@@ -205,7 +205,7 @@ check(system([ '/bin/cp', '-f', built_tgz, upload_tgz ]) == 0 && fs.stat(upload_
 let target_bin_upload = work_dir + '/etc_nimbus_bin/sing-box-uploaded';
 let up_ok = cm.install_core({
 	source: 'upload',
-	core_path: target_bin_upload,
+	bin_path: target_bin_upload,
 	work_dir: dl_work_dir,
 	task_file: task_file,
 	state_file: state_file,
@@ -222,7 +222,7 @@ check(fs.stat(upload_tgz) == null && fs.stat(dl_work_dir) == null,
 check(common.atomic_write(upload_tgz, '#!/bin/sh\nexit 1\n', 0755), 'stage broken uploaded binary');
 let up_fail = cm.install_core({
 	source: 'upload',
-	core_path: target_bin_upload,
+	bin_path: target_bin_upload,
 	work_dir: dl_work_dir,
 	task_file: task_file,
 	state_file: state_file,
@@ -249,11 +249,11 @@ let info = cm.get_core_info(null, {
 });
 check(info.ok === true &&
 	info.arch.target == 'amd64' &&
-	info.installed.exists === true &&
-	info.installed.executable === true &&
-	info.installed.version == '1.14.4' &&
+	info.slots?.stable?.exists === true &&
+	info.slots?.stable?.executable === true &&
+	info.slots?.stable?.version == '1.14.4' &&
 	info.disk.tmp_free_kb == 120000,
-	'get_core_info returns architecture, installed binary version, and disk free space');
+	'get_core_info returns architecture, slot binary version, and disk free space');
 
 // 8. Regression test: post-reload state.json preservation (no stale clobber & no lock held across reload)
 let lock_file = work_dir + '/nimbus.lock';
@@ -272,7 +272,7 @@ check(common.write_state({
 let lock_free_during_reload_fail = false;
 let reg_fail_reload = cm.install_core({
 	source: 'github',
-	core_path: reg_bin,
+	bin_path: reg_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
 	state_file: reg_state_file,
@@ -332,7 +332,7 @@ check(common.write_state({
 
 let reg_ok_reload = cm.install_core({
 	source: 'github',
-	core_path: reg_bin,
+	bin_path: reg_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
 	state_file: reg_state_file,
@@ -369,5 +369,156 @@ check(st_after_ok_reload.state == 'running' &&
 	st_after_ok_reload.core?.version == '1.14.4' &&
 	st_after_ok_reload.core?.bin_sha256 == 'new_bin_sha_from_reload',
 	'install_core preserves config_hash, warnings, apis, and core.bin_sha256 written by successful reload');
+
+// 9. Dual-slot core management: strict prerelease selection, inactive-slot install without reload, and dual-slot update checks
+let mixed_releases_json = sprintf('%.2J', [
+	{
+		tag_name: 'v1.14.5',
+		prerelease: false,
+		draft: false,
+		published_at: '2026-11-30T10:00:00Z',
+		assets: [
+			{
+				name: 'sing-box-1.14.5-linux-arm64-musl.tar.gz',
+				size: 1024,
+				browser_download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-arm64-musl.tar.gz'
+			}
+		]
+	},
+	{
+		tag_name: 'v1.15.0-alpha.14',
+		prerelease: true,
+		draft: false,
+		published_at: '2026-11-28T10:00:00Z',
+		assets: [
+			{
+				name: 'sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz',
+				size: 1024,
+				browser_download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.15.0-alpha.14/sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz'
+			}
+		]
+	}
+]);
+
+let strict_pre = cm.parse_release_info(mixed_releases_json, det_from_file, { channel: 'prerelease' });
+check(strict_pre.ok === true && strict_pre.latest_version == '1.15.0-alpha.14' && strict_pre.prerelease === true,
+	'prerelease channel strictly selects prerelease=true even when a newer stable patch is first in GitHub releases');
+
+let strict_stable = cm.parse_release_info(mixed_releases_json, det_from_file, { channel: 'stable' });
+check(strict_stable.ok === true && strict_stable.latest_version == '1.14.5' && strict_stable.prerelease === false,
+	'stable channel strictly selects prerelease=false');
+
+let no_pre_err = cm.parse_release_info(rel_fixture_raw, det_from_file, { channel: 'prerelease' });
+check(no_pre_err.ok === false && no_pre_err.code == common.ERR_NOT_FOUND,
+	'prerelease channel returns E_NOT_FOUND instead of falling back to stable when no prerelease exists');
+
+let dual_dir = work_dir + '/dual_bin';
+let dual_uci = {
+	core: {
+		'.type': 'core',
+		'.name': 'core',
+		bin_dir: dual_dir,
+		channel: 'stable',
+		repo: 'SagerNet/sing-box'
+	}
+};
+
+// Build a prerelease tar.gz archive with version 1.15.0-alpha.14
+let pre_pkg_dir = work_dir + '/pkg_pre/sing-box-1.15.0-alpha.14-linux-arm64-musl';
+check(common.ensure_dir(pre_pkg_dir, 0755), 'create pre_pkg_dir');
+check(common.atomic_write(pre_pkg_dir + '/sing-box',
+	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version 1.15.0-alpha.14\\n"\n\texit 0\nfi\nexit 0\n',
+	0755), 'create mock prerelease sing-box binary');
+let pre_tgz = work_dir + '/sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz';
+check(system([ '/bin/tar', '-czf', pre_tgz, '-C', work_dir + '/pkg_pre', 'sing-box-1.15.0-alpha.14-linux-arm64-musl' ]) == 0,
+	'build prerelease tar.gz');
+let pre_sha = common.sha256_file(pre_tgz);
+
+let dual_state = work_dir + '/dual_state.json';
+check(common.write_state({
+	state: 'running',
+	core: { channel: 'stable', bin_path: dual_dir + '/sing-box-stable', version: '1.14.4' }
+}, dual_state), 'seed running state on stable slot');
+
+let inactive_reload_called = false;
+let inst_pre_inactive = cm.install_core({
+	uci: dual_uci,
+	channel: 'prerelease',
+	source: 'github',
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file,
+	download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.15.0-alpha.14/sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz',
+	asset_name: 'sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz',
+	digest: 'sha256:' + pre_sha,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	fetcher: (url, out_path) => {
+		system([ '/bin/cp', '-f', pre_tgz, out_path ]);
+		return { ok: true, rc: 0 };
+	},
+	on_reload: () => {
+		inactive_reload_called = true;
+		return true;
+	}
+});
+check(inst_pre_inactive.ok === true &&
+	inst_pre_inactive.channel == 'prerelease' &&
+	inst_pre_inactive.installed_version == '1.15.0-alpha.14' &&
+	inst_pre_inactive.reloaded === false &&
+	inactive_reload_called === false &&
+	fs.stat(dual_dir + '/sing-box-prerelease') != null,
+	'installing inactive prerelease slot does NOT reload running service on stable slot');
+check(common.read_state(dual_state)?.core?.version == '1.14.4',
+	'installing inactive slot leaves running state.json.core untouched');
+
+let inst_stable_active = cm.install_core({
+	uci: dual_uci,
+	channel: 'stable',
+	source: 'github',
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file,
+	download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_name: 'sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	digest: 'sha256:' + built_sha256,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	fetcher: (url, out_path) => {
+		system([ '/bin/cp', '-f', built_tgz, out_path ]);
+		return { ok: true, rc: 0 };
+	},
+	on_reload: () => true
+});
+check(inst_stable_active.ok === true && inst_stable_active.reloaded === true &&
+	fs.stat(dual_dir + '/sing-box-stable') != null,
+	'installing active stable slot reloads running service');
+
+let dual_info = cm.get_core_info(dual_uci, {
+	openwrt_arch: 'aarch64_cortex-a53',
+	tmp_free_kb: 100000,
+	target_free_kb: 90000
+});
+check(dual_info.ok === true &&
+	dual_info.active_channel == 'stable' &&
+	dual_info.slots?.stable?.version == '1.14.4' &&
+	dual_info.slots?.stable?.active === true &&
+	dual_info.slots?.prerelease?.version == '1.15.0-alpha.14' &&
+	dual_info.slots?.prerelease?.active === false,
+	'get_core_info reports both stable and prerelease slots with exact versions');
+
+let chk_all = cm.check_update(dual_uci, {
+	channel: 'all',
+	openwrt_arch: 'aarch64_cortex-a53',
+	release_json: mixed_releases_json
+});
+check(chk_all.ok === true &&
+	chk_all.channels?.stable?.latest_version == '1.14.5' &&
+	chk_all.channels?.stable?.update_available === true &&
+	chk_all.channels?.prerelease?.latest_version == '1.15.0-alpha.14' &&
+	chk_all.channels?.prerelease?.update_available === false,
+	'check_update(channel="all") compares each slot against its own installed version');
 
 printf('test_core_manager.uc: %d assertions passed\n', passed);

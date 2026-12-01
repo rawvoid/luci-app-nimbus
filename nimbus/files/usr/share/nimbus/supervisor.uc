@@ -37,6 +37,7 @@ function get_runtime_paths() {
 	return {
 		uci_confdir: getenv('NIMBUS_UCI_CONFDIR') || null,
 		uci_savedir: getenv('NIMBUS_UCI_SAVEDIR') || null,
+		bin_dir: getenv('NIMBUS_BIN_DIR') || null,
 		bin_path: getenv('NIMBUS_BIN_PATH') || null,
 		profile_path: getenv('NIMBUS_PROFILE_PATH') || null,
 		composers_dir: getenv('NIMBUS_COMPOSERS_DIR') || common.COMPOSERS_DIR,
@@ -125,9 +126,7 @@ function cmd_wait_exit(paths) {
 }
 
 function resolve_core_bin(paths, uci_cfg) {
-	return paths.bin_path ||
-		uci_cfg?.core?.bin_path ||
-		common.DEFAULT_CORE_PATH;
+	return common.resolve_active_core_bin(uci_cfg, { bin_path: paths.bin_path, bin_dir: paths.bin_dir });
 }
 
 function compute_core_stamp(core_bin, version_str, bin_sha256) {
@@ -223,9 +222,12 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 		composer: (active_kind == 'composer') ? (bctx.composer ?? prev?.composer ?? null) : null,
 		config_hash: config_hash || null,
 		core: {
-			bin_path: bctx.core_bin || c.bin_path || common.DEFAULT_CORE_PATH,
+			channel: common.normalize_core_channel(c.channel),
+			bin_path: bctx.core_bin || common.resolve_active_core_bin(uci_cfg),
 			version: bctx.core_version || null,
-			bin_sha256: bctx.bin_sha256 ?? null
+			bin_sha256: bctx.bin_sha256 ?? null,
+			bin_size: bctx.bin_size ?? null,
+			bin_mtime: bctx.bin_mtime ?? null
 		},
 		effective: {
 			outbound_mark: out_mark,
@@ -687,6 +689,7 @@ function cmd_prepare_start(paths, is_reload) {
 		dnsmasq_has_nftset: paths.dnsmasq_has_nftset
 	}).nftset;
 
+	let st_core_bin = fs.stat(core_bin);
 	let state_ctx = {
 		...(bres.context || {}),
 		proxy_local: proxy_local,
@@ -697,7 +700,9 @@ function cmd_prepare_start(paths, is_reload) {
 		dom_rule_sigs: dns_res?.dom_rule_sigs || {},
 		core_bin: core_bin,
 		core_version: ver_str,
-		bin_sha256: new_bin_sha
+		bin_sha256: new_bin_sha,
+		bin_size: st_core_bin?.size ?? null,
+		bin_mtime: st_core_bin?.mtime ?? null
 	};
 	let acc_for_state = {
 		...acc_model.summary,

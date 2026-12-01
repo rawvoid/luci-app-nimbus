@@ -306,6 +306,8 @@ try {
 		res = cm.check_update(null, a.opts);
 	} else if (op == 'core_install') {
 		res = cm.install_core(a.opts);
+	} else if (op == 'core_switch_precheck') {
+		res = cm.precheck_switch_core(a.channel, a.opts);
 	} else {
 		res = { ok: false, code: common.ERR_INTERNAL, error: 'unknown worker op' };
 	}

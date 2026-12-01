@@ -472,12 +472,23 @@ function probe_core_version(bin_path) {
 	if (res.rc != 0)
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('sing-box version failed (rc=%d): %s', res.rc, res.output));
 
-	let m = match(res.output, /sing-box\s+version\s+([0-9]+\.[0-9]+\.[0-9]+)/) ||
-		match(res.output, /([0-9]+\.[0-9]+\.[0-9]+)/);
-	if (!m)
+	let m = match(res.output, /sing-box[ \t]+version[ \t]+([^\r\n\t ]+)/);
+	if (!m || length(m[1]) == 0)
 		return fail(common.ERR_VALIDATE_FAILED, 'unable to parse sing-box version output');
 
-	return { ok: true, version: m[1] };
+	let ver = m[1];
+	if ((substr(ver, 0, 1) == 'v' || substr(ver, 0, 1) == 'V') && match(substr(ver, 1), /^[0-9]/))
+		ver = substr(ver, 1);
+
+	let m_env = match(res.output, /Environment:[ \t]*([^\r\n]+)/);
+	let m_rev = match(res.output, /Revision:[ \t]*([^\r\n]+)/);
+
+	return {
+		ok: true,
+		version: ver,
+		environment: m_env ? trim(m_env[1]) : null,
+		revision: m_rev ? trim(m_rev[1]) : null
+	};
 }
 
 function extract_fakeip(cfg) {
@@ -1454,7 +1465,7 @@ function run_singbox_check(bin_path, config_path, check_dir) {
 function build_config(opts) {
 	let options = opts || {};
 	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let bin_path = options.bin_path || uci_cfg?.core?.bin_path || '/etc/nimbus/bin/sing-box';
+	let bin_path = common.resolve_active_core_bin(uci_cfg, options);
 	let validate_only = (options.validate_only === true);
 	let skip_check = (options.skip_check === true);
 

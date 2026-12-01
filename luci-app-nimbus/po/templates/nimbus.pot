@@ -1553,9 +1553,6 @@ msgstr ""
 msgid "Idle"
 msgstr ""
 
-msgid "Queued"
-msgstr ""
-
 msgid "Checking Disk Space"
 msgstr ""
 
@@ -1563,9 +1560,6 @@ msgid "Downloading"
 msgstr ""
 
 msgid "Verifying"
-msgstr ""
-
-msgid "Extracting"
 msgstr ""
 
 msgid "Installing Binary"
@@ -1592,9 +1586,6 @@ msgstr ""
 msgid "Starting core installation..."
 msgstr ""
 
-msgid "Installed: v%s"
-msgstr ""
-
 msgid "unknown"
 msgstr ""
 
@@ -1602,36 +1593,6 @@ msgid "Not Executable"
 msgstr ""
 
 msgid "Not Installed"
-msgstr ""
-
-msgid "Core Status & Architecture"
-msgstr ""
-
-msgid "Installation Status"
-msgstr ""
-
-msgid "Binary Path"
-msgstr ""
-
-msgid "Binary Size"
-msgstr ""
-
-msgid "Last Modified"
-msgstr ""
-
-msgid "OpenWrt Architecture"
-msgstr ""
-
-msgid "sing-box Target / ABI"
-msgstr ""
-
-msgid "Preferred Release Asset"
-msgstr ""
-
-msgid "Free Space (/tmp)"
-msgstr ""
-
-msgid "Free Space (Target Dir)"
 msgstr ""
 
 msgid "Update Available"
@@ -1646,31 +1607,7 @@ msgstr ""
 msgid "Prerelease"
 msgstr ""
 
-msgid "Published At"
-msgstr ""
-
-msgid "Matched Asset"
-msgstr ""
-
-msgid "Asset Size"
-msgstr ""
-
-msgid "SHA256 Digest"
-msgstr ""
-
-msgid "Not provided in release metadata"
-msgstr ""
-
 msgid "Release Notes"
-msgstr ""
-
-msgid "Install v%s from GitHub"
-msgstr ""
-
-msgid "Install & Upgrade sing-box Core"
-msgstr ""
-
-msgid "Download verified musl releases from GitHub or upload a local .tar.gz archive or sing-box binary."
 msgstr ""
 
 msgid "Checking..."
@@ -1679,28 +1616,13 @@ msgstr ""
 msgid "Check for Updates"
 msgstr ""
 
-msgid "Install Latest from GitHub"
-msgstr ""
-
-msgid "Upload Package (.tar.gz / Binary)"
-msgstr ""
-
 msgid "Core Download & Path Settings"
-msgstr ""
-
-msgid "Absolute path where the sing-box binary is stored (may point to external storage or /tmp)."
-msgstr ""
-
-msgid "Binary path must be an absolute path starting with \"/\"."
 msgstr ""
 
 msgid "GitHub Repository"
 msgstr ""
 
 msgid "Repository must match owner/repo format (e.g. SagerNet/sing-box)."
-msgstr ""
-
-msgid "Release Channel"
 msgstr ""
 
 msgid "Stable"
@@ -2406,4 +2328,97 @@ msgid "Nimbus Subscriptions"
 msgstr ""
 
 msgid "Manage remote sing-box subscriptions and local JSON files stored read-only under /etc/nimbus/profiles/. Enable \"Allow as Active Config\" to select a complete file directly in Settings, or use any item as a node source in Composer."
+msgstr ""
+
+msgid "Save Settings"
+msgstr ""
+
+msgid "Core directory must be a valid absolute directory path (e.g. /etc/nimbus/bin)."
+msgstr ""
+
+msgid "Saving..."
+msgstr ""
+
+msgid "sing-box %s (%s) installed successfully."
+msgstr ""
+
+msgid "Core settings saved and service reloaded."
+msgstr ""
+
+msgid "Core directory updated. Install a sing-box binary into the new directory before reloading the service."
+msgstr ""
+
+msgid "Core settings saved."
+msgstr ""
+
+msgid "Switched active core to %s (%s) and reloaded service."
+msgstr ""
+
+msgid "Switched active core to %s (%s)."
+msgstr ""
+
+msgid "Delete Core Binary"
+msgstr ""
+
+msgid "Delete %s core binary (%s) to free disk space?"
+msgstr ""
+
+msgid "%s core binary deleted."
+msgstr ""
+
+msgid "No matching release"
+msgstr ""
+
+msgid "Check failed"
+msgstr ""
+
+msgid "Install this channel first before switching."
+msgstr ""
+
+msgid "Switching..."
+msgstr ""
+
+msgid "Use This Version"
+msgstr ""
+
+msgid "Install from GitHub"
+msgstr ""
+
+msgid "Update to %s"
+msgstr ""
+
+msgid "Update from GitHub"
+msgstr ""
+
+msgid "Upload a local .tar.gz archive or sing-box binary into this slot"
+msgstr ""
+
+msgid "Upload"
+msgstr ""
+
+msgid "Channel"
+msgstr ""
+
+msgid "Installed Version"
+msgstr ""
+
+msgid "Arch: "
+msgstr ""
+
+msgid "Free Space: %s (/tmp: %s)"
+msgstr ""
+
+msgid "Core Channels"
+msgstr ""
+
+msgid "Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service."
+msgstr ""
+
+msgid "Core Directory"
+msgstr ""
+
+msgid "Directory storing sing-box-stable and sing-box-prerelease (may point to external storage or /tmp)."
+msgstr ""
+
+msgid "Maintain Stable and Prerelease sing-box cores side-by-side, switch the active version safely, or install via GitHub and local .tar.gz / binary uploads."
 msgstr ""

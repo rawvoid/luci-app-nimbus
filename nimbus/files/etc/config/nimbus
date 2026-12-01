@@ -30,7 +30,7 @@ config dns 'dns'
 	option hijack_lan_dns '0'
 
 config core 'core'
-	option bin_path '/etc/nimbus/bin/sing-box'
+	option bin_dir '/etc/nimbus/bin'
 	option repo 'SagerNet/sing-box'
 	option channel 'stable'
 	option mirror_prefix ''

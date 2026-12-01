@@ -114,9 +114,9 @@
 | `enabled` | `bool` | `'1'` | `'0'`, `'1'` | 是否生效 |
 | `match_type` | `enum` | 必填 | `'ip'`, `'port'`, `'ip_port'`, `'domain'`, `'list'` | 匹配维度：`ip`=目标 IP/CIDR；`port`=目标端口；`ip_port`=目标 IP+端口同时满足；`domain`=域名及子域名；`list`=引用 `config list_source` |
 | `proto` | `enum` | `'all'` | `'all'`, `'tcp'`, `'udp'`, `'tcp_udp'` | 协议限定：`port`/`ip_port` 须为 `'tcp'`/`'udp'`/`'tcp_udp'`；`domain` 及 `format='domain'` 的 `list` 固定为 `'all'`；`ip` 及 `format='ip'` 的 `list` 支持全部四种枚举 |
-| `ips` | `list(ip/cidr)` | `[]` | 合法 IPv4/IPv6 地址或 CIDR（严禁 `/0`） | `match_type` 为 `'ip'` 或 `'ip_port'` 时必填至少 1 项 |
+| `ips` | `list(ip/cidr)` | `[]` | 合法 IPv4/IPv6 地址或 CIDR（严禁 `/0`，主机位自动清零，`/32` 与 `/128` 规范化为单主机 IP） | `match_type` 为 `'ip'` 或 `'ip_port'` 时必填至少 1 项 |
 | `ports` | `list(portrange)` | `[]` | `1`–`65535` 单端口或 `start-end`（`start <= end`） | `match_type` 为 `'port'` 或 `'ip_port'` 时必填至少 1 项 |
-| `domains` | `list(domain)` | `[]` | 合法域名（剥离前导 `*.`/`.`，按后缀匹配含全部子域） | `match_type == 'domain'` 时必填至少 1 项 |
+| `domains` | `list(domain)` | `[]` | 合法多级域名（总长 `1–253`，自动转小写并剥离前导 `+.`、`*.`、`.`、`domain:`、`full:` 及尾部 `.`；标签长 `1–63` 支持下划线 `^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`，顶级域长 `2–63` 支持纯字母 `[a-z]+` 或 Punycode `xn--[a-z0-9-]+` 且总长 `>= 6`；按后缀匹配域名及全部子域） | `match_type == 'domain'` 时必填至少 1 项 |
 | `list_id` | `string` | `''` | 已存在的 `config list_source` Section 名 | `match_type == 'list'` 时必填 |
 | `policy` | `enum` | `'bypass'` | `'bypass'`, `'proxy'`, `'block'` | `'bypass'`=内核直连；`'proxy'`=送入透明代理；`'block'`=阻断拒绝 |
 

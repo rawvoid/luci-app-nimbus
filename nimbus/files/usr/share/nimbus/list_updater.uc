@@ -11,23 +11,26 @@ const CRON_CMD = '/usr/bin/ucode -S -L /usr/share/nimbus -e \'import * as l from
 const DEFAULT_CRON_EXPR = '30 4 * * *';
 const CURL_CONNECT_TIMEOUT = '10';
 const CURL_MAX_TIME = '30';
+const MAX_UPLOAD_LIST_BYTES = 10 * 1024 * 1024;
+const DEFAULT_DNSMASQ_BIN = '/usr/sbin/dnsmasq';
 
 const RE_DIGITS = /^[0-9]+$/;
-const RE_SLASH_COMMENT = /^(.*?)([ \t]|^)\/\/.*$/;
 const RE_BRACKET_V6 = /^\[([^\]]+)\](:([0-9]+))?$/;
 const RE_ENDPOINT_V4 = /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):([0-9]+)$/;
-const RE_TRAILING_CR = /\r+$/;
 const RE_HTML_TAG = /<\s*(!doctype|html|head|body|script)\b/;
-const RE_HOSTS_LINE = /^(0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.255|::1|::|fe80:[^ \t]*|ff0[02]:[^ \t]*)[ \t]+([^ \t]+)$/;
-const RE_ABP_CARET = /^\|\|([A-Za-z0-9._-]+)\^(\$[A-Za-z0-9_,=-]+)?$/;
+const RE_HOSTS_LINE = /^(0\.0\.0\.0|127\.0\.0\.1|255\.255\.255\.255|::1|::|fe80:[^ \t]*|ff0[02]:[^ \t]*)[ \t]+(.+)$/;
+const RE_ABP_CARET = /^\|\|([A-Za-z0-9._-]+)\^(\$(important|third-party|3p|all|doc|document)(,(important|third-party|3p|all|doc|document))*)?$/i;
 const RE_ABP_PLAIN = /^\|\|([A-Za-z0-9._-]+)$/;
 const RE_INLINE_WS = /[ \t]/;
+const RE_WS_SPLIT = /[ \t]+/;
 const RE_HTTP_URL = /^https?:\/\/.+/;
 
 const IGNORED_HOSTS_NAMES = {
 	'0.0.0.0': true,
 	'127.0.0.1': true,
 	'255.255.255.255': true,
+	'::': true,
+	'::1': true,
 	'localhost': true,
 	'localhost.localdomain': true,
 	'local': true,
@@ -40,6 +43,18 @@ const IGNORED_HOSTS_NAMES = {
 	'ip6-allrouters': true,
 	'ip6-allhosts': true
 };
+
+function normalize_list_format(raw) {
+	let fmt = lc(trim('' + (raw || 'ip')));
+	return (fmt == 'domain') ? 'domain' : 'ip';
+}
+
+function normalize_list_family(fmt, raw) {
+	if (fmt == 'domain')
+		return 'auto';
+	let fam = lc(trim('' + (raw || 'auto')));
+	return (fam == 'ipv4' || fam == 'ipv6') ? fam : 'auto';
+}
 
 function push_unique(arr, seen, val) {
 	if (!exists(seen, val)) {
@@ -61,20 +76,41 @@ function is_valid_port_str(s) {
 	return (!common.isnan(p) && p >= 1 && p <= 65535);
 }
 
-function strip_line_comment(line) {
-	let out = line;
+function strip_ws_prefixed_comment(str, marker) {
+	let first = index(str, marker);
+	if (first < 0)
+		return str;
+	if (first == 0)
+		return '';
+	let prev0 = substr(str, first - 1, 1);
+	if (prev0 == ' ' || prev0 == '\t')
+		return substr(str, 0, first);
 
-	let hash_idx = index(out, '#');
-	if (hash_idx >= 0)
-		out = substr(out, 0, hash_idx);
+	let mlen = length(marker);
+	let offset = first + mlen;
+	let slen = length(str);
+	while (offset < slen) {
+		let rel = index(substr(str, offset), marker);
+		if (rel < 0)
+			return str;
+		let pos = offset + rel;
+		let prev = substr(str, pos - 1, 1);
+		if (prev == ' ' || prev == '\t')
+			return substr(str, 0, pos);
+		offset = pos + mlen;
+	}
+	return str;
+}
 
-	let semi_idx = index(out, ';');
-	if (semi_idx >= 0)
-		out = substr(out, 0, semi_idx);
+function strip_line_comment(raw) {
+	let out = raw;
 
-	let m_slash = match(out, RE_SLASH_COMMENT);
-	if (m_slash)
-		out = m_slash[1];
+	let idx_hash = index(out, '#');
+	if (idx_hash >= 0)
+		out = substr(out, 0, idx_hash);
+
+	out = strip_ws_prefixed_comment(out, ';');
+	out = strip_ws_prefixed_comment(out, '//');
 
 	return trim(out);
 }
@@ -101,14 +137,122 @@ function strip_endpoint_port(token) {
 	return { ok: true, value: token, had_port: false };
 }
 
+function clean_domain_line(token, strict) {
+	let first_ch = substr(token, 0, 1);
+	if (first_ch == '!' || first_ch == '[' || substr(token, 0, 2) == '@@')
+		return { status: 'ignore' };
+
+	let m_hosts = match(token, RE_HOSTS_LINE);
+	if (m_hosts) {
+		let aliases = split(m_hosts[2], RE_WS_SPLIT);
+		let out_doms = [];
+		let had_non_ignored = false;
+		for (let alias in aliases) {
+			if (length(alias) == 0)
+				continue;
+			if (exists(IGNORED_HOSTS_NAMES, lc(alias)))
+				continue;
+			had_non_ignored = true;
+			let nd = common.normalize_domain_token(alias);
+			if (!nd) {
+				if (strict)
+					return { status: 'invalid', reason: 'invalid domain name' };
+				continue;
+			}
+			push(out_doms, nd);
+		}
+		if (!had_non_ignored)
+			return { status: 'ignore' };
+		if (length(out_doms) == 0)
+			return { status: 'invalid', reason: 'invalid domain name' };
+		return { status: 'ok', domains: out_doms };
+	}
+
+	let cand = token;
+	let m_abp = match(cand, RE_ABP_CARET);
+	if (m_abp) {
+		cand = m_abp[1];
+	} else if (substr(cand, 0, 2) == '||' && index(cand, '^$') > 2 && !match(cand, RE_INLINE_WS)) {
+		return { status: 'ignore' };
+	} else {
+		let m_abp_plain = match(cand, RE_ABP_PLAIN);
+		if (m_abp_plain)
+			cand = m_abp_plain[1];
+	}
+
+	if (match(cand, RE_INLINE_WS))
+		return { status: 'invalid', reason: 'unexpected whitespace in domain entry' };
+
+	let norm_dom = common.normalize_domain_token(cand);
+	if (!norm_dom)
+		return { status: 'invalid', reason: 'invalid domain name' };
+
+	return { status: 'ok', domains: [ norm_dom ] };
+}
+
+function classify_ip_token(token, fam_mode, ignore_other_family) {
+	if (match(token, RE_INLINE_WS))
+		return { status: 'invalid', reason: 'unexpected whitespace in IP/CIDR entry' };
+
+	let ep = strip_endpoint_port(token);
+	if (!ep.ok)
+		return { status: 'invalid', reason: ep.reason };
+
+	let clean_tok = ep.value;
+	let parts = split(clean_tok, '/');
+	if (length(parts) > 2 || length(parts[0]) == 0)
+		return { status: 'invalid', reason: 'invalid IP/CIDR syntax' };
+
+	let ip_bytes = iptoarr(parts[0]);
+	if (!ip_bytes)
+		return { status: 'invalid', reason: 'invalid IPv4/IPv6/CIDR entry' };
+
+	let entry_fam = (length(ip_bytes) == 4) ? 4 : ((length(ip_bytes) == 16) ? 6 : 0);
+	if (entry_fam == 0)
+		return { status: 'invalid', reason: 'unsupported IP family' };
+
+	let max_p = (entry_fam == 4) ? 32 : 128;
+	let prefix = max_p;
+	let has_prefix = (length(parts) == 2);
+	if (has_prefix) {
+		if (!match(parts[1], RE_DIGITS))
+			return { status: 'invalid', reason: 'invalid CIDR prefix length' };
+		prefix = int(parts[1], 10);
+		if (common.isnan(prefix) || prefix < 0 || prefix > max_p)
+			return { status: 'invalid', reason: 'CIDR prefix out of range' };
+		if (prefix == 0)
+			return { status: 'invalid', reason: 'default route /0 is not allowed' };
+	}
+
+	let min_p = (entry_fam == 4) ? common.LIST_MIN_PREFIX_V4 : common.LIST_MIN_PREFIX_V6;
+	if (prefix < min_p) {
+		return {
+			status: 'invalid',
+			reason: sprintf('CIDR prefix /%d is too broad (minimum /%d for IPv%d list)', prefix, min_p, entry_fam)
+		};
+	}
+
+	let masked_bytes = has_prefix ? common.mask_cidr_bytes(ip_bytes, prefix) : ip_bytes;
+	if (is_reserved_ip(masked_bytes, entry_fam, prefix))
+		return { status: 'invalid', reason: 'loopback, private, or reserved IP range is not allowed' };
+
+	if (fam_mode == 'ipv4' && entry_fam != 4)
+		return ignore_other_family ? { status: 'ignore' } : { status: 'invalid', reason: 'IPv6 entry not allowed in ipv4 list' };
+
+	if (fam_mode == 'ipv6' && entry_fam != 6)
+		return ignore_other_family ? { status: 'ignore' } : { status: 'invalid', reason: 'IPv4 entry not allowed in ipv6 list' };
+
+	let canon_ip = arrtoip(masked_bytes) || lc(parts[0]);
+	let norm_entry = (has_prefix && prefix < max_p) ? sprintf('%s/%d', canon_ip, prefix) : canon_ip;
+	return { status: 'ok', family: entry_fam, value: norm_entry };
+}
+
 function parse_list_content(content, opts) {
 	let options = (type(opts) == 'object') ? opts : {};
-	let fmt = lc(trim('' + (options.format || 'ip')));
-	if (fmt != 'ip' && fmt != 'domain')
-		fmt = 'ip';
-
+	let fmt = normalize_list_format(options.format);
 	let fam_mode = lc(trim('' + (options.family || 'auto')));
 	let strict = (options.strict !== false);
+	let ignore_other_family = (options.ignore_other_family === true);
 
 	let v4 = [];
 	let v6 = [];
@@ -117,6 +261,8 @@ function parse_list_content(content, opts) {
 	let seen_v6 = {};
 	let seen_dom = {};
 	let invalid_lines = [];
+	let invalid_count = 0;
+	let ignored_count = 0;
 	let is_html = false;
 
 	if (type(content) != 'string') {
@@ -129,231 +275,97 @@ function parse_list_content(content, opts) {
 			v4: v4,
 			v6: v6,
 			domains: domains,
+			total_lines: 0,
+			valid_count: 0,
 			v4_count: 0,
 			v6_count: 0,
 			domain_count: 0,
+			ignored_count: 0,
 			invalid_lines: [],
-			invalid_count: 0,
-			cleaned_text: ''
+			invalid_count: 0
 		};
 	}
 
 	let lines = split(content, '\n');
-	for (let i = 0; i < length(lines); i++) {
+	let total_lines = length(lines);
+	if (total_lines > 0 && lines[total_lines - 1] == '')
+		total_lines--;
+
+	for (let i = 0; i < total_lines; i++) {
 		let line_no = i + 1;
-		let raw_line = replace(lines[i], RE_TRAILING_CR, '');
-		let trimmed_raw = trim(raw_line);
+		let trimmed_raw = trim(lines[i]);
 		if (length(trimmed_raw) == 0)
 			continue;
 
-		if (match(lc(trimmed_raw), RE_HTML_TAG)) {
+		if (index(trimmed_raw, '<') >= 0 && match(lc(trimmed_raw), RE_HTML_TAG)) {
 			is_html = true;
-			push(invalid_lines, {
-				line: line_no,
-				text: trimmed_raw,
-				reason: 'HTML content detected'
-			});
+			invalid_count++;
+			if (length(invalid_lines) < 10) {
+				push(invalid_lines, {
+					line: line_no,
+					text: trimmed_raw,
+					reason: 'HTML content detected'
+				});
+			}
 			continue;
 		}
 
 		let token = strip_line_comment(trimmed_raw);
-		if (length(token) == 0)
+		if (length(token) == 0) {
+			ignored_count++;
 			continue;
+		}
 
 		if (fmt == 'domain') {
-			// Skip Adblock metadata headers, comment lines (! ...), and exception rules (@@||...)
-			let first_ch = substr(token, 0, 1);
-			if (first_ch == '!' || first_ch == '[' || substr(token, 0, 2) == '@@')
-				continue;
-
-			// Support both plain domain lines and standard hosts-format lines (0.0.0.0/127.0.0.1/255.255.255.255/fe80::/ff02:: domain)
-			let m_hosts = match(token, RE_HOSTS_LINE);
-			let cand = m_hosts ? m_hosts[2] : token;
-			if (m_hosts && exists(IGNORED_HOSTS_NAMES, lc(cand)))
-				continue;
-
-			// Support Adblock ||example.com^ and ||example.com^$important syntax
-			let m_abp = match(cand, RE_ABP_CARET);
-			if (m_abp) {
-				cand = m_abp[1];
+			let dres = clean_domain_line(token, strict);
+			if (dres.status == 'ignore') {
+				ignored_count++;
+			} else if (dres.status == 'invalid') {
+				invalid_count++;
+				if (length(invalid_lines) < 10) {
+					push(invalid_lines, {
+						line: line_no,
+						text: token,
+						reason: dres.reason
+					});
+				}
 			} else {
-				let m_abp_plain = match(cand, RE_ABP_PLAIN);
-				if (m_abp_plain)
-					cand = m_abp_plain[1];
+				for (let dm in dres.domains)
+					push_unique(domains, seen_dom, dm);
 			}
+			continue;
+		}
 
-			if (match(cand, RE_INLINE_WS)) {
+		let ipres = classify_ip_token(token, fam_mode, ignore_other_family);
+		if (ipres.status == 'ignore') {
+			ignored_count++;
+		} else if (ipres.status == 'invalid') {
+			invalid_count++;
+			if (length(invalid_lines) < 10) {
 				push(invalid_lines, {
 					line: line_no,
 					text: token,
-					reason: 'unexpected whitespace in domain entry'
-				});
-				continue;
-			}
-
-			let norm_dom = common.normalize_domain_token(cand);
-			if (!norm_dom) {
-				push(invalid_lines, {
-					line: line_no,
-					text: token,
-					reason: 'invalid domain name'
-				});
-				continue;
-			}
-
-			push_unique(domains, seen_dom, norm_dom);
-			continue;
-		}
-
-		// format == 'ip'
-		if (match(token, RE_INLINE_WS)) {
-			push(invalid_lines, {
-				line: line_no,
-				text: token,
-				reason: 'unexpected whitespace in IP/CIDR entry'
-			});
-			continue;
-		}
-
-		let ep = strip_endpoint_port(token);
-		if (!ep.ok) {
-			push(invalid_lines, {
-				line: line_no,
-				text: token,
-				reason: ep.reason
-			});
-			continue;
-		}
-
-		let clean_tok = ep.value;
-		let parts = split(clean_tok, '/');
-		if (length(parts) > 2 || length(parts[0]) == 0) {
-			push(invalid_lines, {
-				line: line_no,
-				text: token,
-				reason: 'invalid IP/CIDR syntax'
-			});
-			continue;
-		}
-
-		let ip_bytes = iptoarr(parts[0]);
-		if (!ip_bytes) {
-			push(invalid_lines, {
-				line: line_no,
-				text: token,
-				reason: 'invalid IPv4/IPv6/CIDR entry'
-			});
-			continue;
-		}
-
-		let entry_fam = (length(ip_bytes) == 4) ? 4 : ((length(ip_bytes) == 16) ? 6 : 0);
-		if (entry_fam == 0) {
-			push(invalid_lines, {
-				line: line_no,
-				text: token,
-				reason: 'unsupported IP family'
-			});
-			continue;
-		}
-
-		let max_p = (entry_fam == 4) ? 32 : 128;
-		let prefix = max_p;
-		let has_prefix = (length(parts) == 2);
-		if (has_prefix) {
-			if (!match(parts[1], RE_DIGITS)) {
-				push(invalid_lines, {
-					line: line_no,
-					text: token,
-					reason: 'invalid CIDR prefix length'
-				});
-				continue;
-			}
-			prefix = int(parts[1], 10);
-			if (common.isnan(prefix) || prefix < 0 || prefix > max_p) {
-				push(invalid_lines, {
-					line: line_no,
-					text: token,
-					reason: 'CIDR prefix out of range'
-				});
-				continue;
-			}
-			if (prefix == 0) {
-				push(invalid_lines, {
-					line: line_no,
-					text: token,
-					reason: 'default route /0 is not allowed'
-				});
-				continue;
-			}
-		}
-
-		let min_p = (entry_fam == 4) ? common.LIST_MIN_PREFIX_V4 : common.LIST_MIN_PREFIX_V6;
-		if (prefix < min_p) {
-			push(invalid_lines, {
-				line: line_no,
-				text: token,
-				reason: sprintf('CIDR prefix /%d is too broad (minimum /%d for IPv%d list)', prefix, min_p, entry_fam)
-			});
-			continue;
-		}
-
-		let masked_bytes = has_prefix ? common.mask_cidr_bytes(ip_bytes, prefix) : ip_bytes;
-		if (is_reserved_ip(masked_bytes, entry_fam, prefix)) {
-			push(invalid_lines, {
-				line: line_no,
-				text: token,
-				reason: 'loopback, private, or reserved IP range is not allowed'
-			});
-			continue;
-		}
-
-		if (fam_mode == 'ipv4' && entry_fam != 4) {
-			if (options.ignore_other_family !== true) {
-				push(invalid_lines, {
-					line: line_no,
-					text: token,
-					reason: 'IPv6 entry not allowed in ipv4 list'
+					reason: ipres.reason
 				});
 			}
-			continue;
+		} else if (ipres.family == 4) {
+			push_unique(v4, seen_v4, ipres.value);
+		} else {
+			push_unique(v6, seen_v6, ipres.value);
 		}
-
-		if (fam_mode == 'ipv6' && entry_fam != 6) {
-			if (options.ignore_other_family !== true) {
-				push(invalid_lines, {
-					line: line_no,
-					text: token,
-					reason: 'IPv4 entry not allowed in ipv6 list'
-				});
-			}
-			continue;
-		}
-
-		let canon_ip = arrtoip(masked_bytes) || lc(parts[0]);
-		let norm_entry = has_prefix ? sprintf('%s/%d', canon_ip, prefix) : canon_ip;
-		if (entry_fam == 4)
-			push_unique(v4, seen_v4, norm_entry);
-		else
-			push_unique(v6, seen_v6, norm_entry);
 	}
 
-	let capped_invalid = [];
-	for (let i = 0; i < length(invalid_lines) && i < 10; i++)
-		push(capped_invalid, invalid_lines[i]);
-
-	let cleaned_all = (fmt == 'domain') ? domains : [ ...v4, ...v6 ];
-	let cleaned_text = (length(cleaned_all) > 0) ? (join('\n', cleaned_all) + '\n') : '';
-
+	let valid_count = (fmt == 'domain') ? length(domains) : (length(v4) + length(v6));
 	let ok = strict
-		? (!is_html && length(invalid_lines) == 0)
-		: (!is_html && (length(cleaned_all) > 0 || length(invalid_lines) == 0));
+		? (!is_html && invalid_count == 0)
+		: (!is_html && (valid_count > 0 || invalid_count == 0));
 
 	let err_msg = null;
 	if (!ok) {
 		if (is_html)
 			err_msg = 'HTML content is not a valid rule list';
-		else if (length(capped_invalid) > 0)
-			err_msg = sprintf('line %d: %s (%s)', capped_invalid[0].line, capped_invalid[0].reason, capped_invalid[0].text);
+		else if (length(invalid_lines) > 0)
+			err_msg = sprintf('line %d: %s (%s)', invalid_lines[0].line, invalid_lines[0].reason, invalid_lines[0].text);
 		else
 			err_msg = 'invalid entries found';
 	}
@@ -367,13 +379,14 @@ function parse_list_content(content, opts) {
 		v4: v4,
 		v6: v6,
 		domains: domains,
+		total_lines: total_lines,
+		valid_count: valid_count,
 		v4_count: length(v4),
 		v6_count: length(v6),
 		domain_count: length(domains),
-		invalid_lines: capped_invalid,
-		all_invalid_lines: invalid_lines,
-		invalid_count: length(invalid_lines),
-		cleaned_text: cleaned_text
+		ignored_count: ignored_count,
+		invalid_lines: invalid_lines,
+		invalid_count: invalid_count
 	};
 }
 
@@ -416,31 +429,94 @@ function find_rules_using_list(uci_cfg, list_id) {
 	return refs;
 }
 
-function hash_cache_key(s) {
-	let h1 = 0x811c9dc5;
-	let h2 = 5381;
-	for (let i = 0; i < length(s); i++) {
-		let c = ord(s, i);
-		h1 = ((h1 ^ c) * 16777619) & 0xffffffff;
-		h2 = (((h2 * 33) ^ c) & 0xffffffff);
+function resolve_access_cache_path(opts) {
+	let options = opts || {};
+	return options.access_cache_file ||
+		(options.state_file ? (fs.dirname(options.state_file) + '/access_cache.json') : (common.RUN_DIR + '/access_cache.json'));
+}
+
+function compute_dnsmasq_bin_sig(opts) {
+	let bin_path = (type(opts?.dnsmasq_bin) == 'string' && length(opts.dnsmasq_bin) > 0)
+		? opts.dnsmasq_bin
+		: DEFAULT_DNSMASQ_BIN;
+	let st = fs.stat(bin_path);
+	if (!st || st.type != 'file' || !fs.access(bin_path, 'x'))
+		return null;
+	return sprintf('%d:%d:%d', st.mtime, st.size, st.inode ?? 0);
+}
+
+function persist_dnsmasq_cache(sig, nftset_bool, opts) {
+	let options = opts || {};
+	let cache_path = resolve_access_cache_path(options);
+	let cache_parent = fs.dirname(cache_path);
+	if (options.write_cache !== true && (!cache_parent || fs.stat(cache_parent)?.type != 'directory'))
+		return false;
+	let raw_cache = common.read_json(cache_path);
+	let base = (type(raw_cache) == 'object') ? raw_cache : {};
+	let want_bool = (nftset_bool === true);
+	if (exists(base, 'dnsmasq_sig') && base.dnsmasq_sig === sig && base.dnsmasq_nftset === want_bool)
+		return true;
+	return common.write_json_atomic(cache_path, {
+		...base,
+		dnsmasq_sig: sig,
+		dnsmasq_nftset: want_bool
+	}, 0600);
+}
+
+function try_get_cached_dnsmasq_nftset(opts) {
+	let options = opts || {};
+	if (type(options.dnsmasq_has_nftset) == 'bool')
+		return { hit: true, nftset: options.dnsmasq_has_nftset };
+
+	let cur_sig = compute_dnsmasq_bin_sig(options);
+	let raw_cache = common.read_json(resolve_access_cache_path(options));
+
+	if (cur_sig == null) {
+		if (type(raw_cache) == 'object' && (!exists(raw_cache, 'dnsmasq_sig') || raw_cache.dnsmasq_sig !== null || raw_cache.dnsmasq_nftset !== false))
+			persist_dnsmasq_cache(null, false, options);
+		return { hit: true, nftset: false };
 	}
-	return sprintf('%08x%08x', h1 & 0xffffffff, h2 & 0xffffffff);
+
+	if (type(raw_cache) != 'object' ||
+		!exists(raw_cache, 'dnsmasq_sig') ||
+		raw_cache.dnsmasq_sig !== cur_sig ||
+		type(raw_cache.dnsmasq_nftset) != 'bool') {
+		return { hit: false };
+	}
+
+	return { hit: true, nftset: raw_cache.dnsmasq_nftset };
+}
+
+function resolve_dnsmasq_nftset(opts) {
+	let options = opts || {};
+	if (type(options.dnsmasq_has_nftset) == 'bool')
+		return options.dnsmasq_has_nftset;
+	if (type(options.dnsmasq_version_output) == 'string' || type(options.cmd_runner) == 'function')
+		return (dns.probe_dnsmasq_capabilities(options).nftset === true);
+
+	let cached = try_get_cached_dnsmasq_nftset(options);
+	if (cached.hit)
+		return cached.nftset;
+
+	let sig = compute_dnsmasq_bin_sig(options);
+	let nftset = (sig != null) ? (dns.probe_dnsmasq_capabilities(options).nftset === true) : false;
+	persist_dnsmasq_cache(sig, nftset, options);
+	return nftset;
 }
 
 function is_cached_source_hit(ls, cs) {
+	if (!ls.exists_file)
+		return (cs == null);
 	return (type(cs) == 'object' &&
-		cs.exists === ls.exists_file &&
 		cs.path === (ls.path || '') &&
 		cs.format === ls.fmt &&
 		cs.family === ls.family &&
-		(!ls.exists_file || (
-			cs.size_bytes === ls.st.size &&
-			cs.mtime === ls.st.mtime &&
-			cs.inode === (ls.st.inode ?? null) &&
-			type(cs.v4_count) == 'int' &&
-			type(cs.v6_count) == 'int' &&
-			type(cs.domain_count) == 'int'
-		)));
+		cs.size_bytes === ls.st.size &&
+		cs.mtime === ls.st.mtime &&
+		cs.inode === (ls.st.inode ?? null) &&
+		type(cs.v4_count) == 'int' &&
+		type(cs.v6_count) == 'int' &&
+		type(cs.domain_count) == 'int');
 }
 
 function build_source_info(ls, refs_by_list, v4_cnt, v6_cnt, dom_cnt) {
@@ -469,6 +545,19 @@ function build_source_info(ls, refs_by_list, v4_cnt, v6_cnt, dom_cnt) {
 	return src_info;
 }
 
+function format_access_status_payload(access, rules, devices, sources, nftset_cap) {
+	return {
+		ok: true,
+		access: access,
+		capabilities: {
+			dnsmasq_nftset: (nftset_cap === true)
+		},
+		rules: rules,
+		devices: devices,
+		sources: sources
+	};
+}
+
 function inspect_access_metadata(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
@@ -484,14 +573,15 @@ function inspect_access_metadata(uci_cfg, opts) {
 	let auto_update = (acc.auto_update != '0' && acc.auto_update !== false);
 	let update_cron = trim('' + (acc.update_cron || DEFAULT_CRON_EXPR));
 
-	let access_cache_path = options.access_cache_file ||
-		(options.state_file ? (fs.dirname(options.state_file) + '/access_cache.json') : (common.RUN_DIR + '/access_cache.json'));
+	let access_cache_path = resolve_access_cache_path(options);
 
 	let summary_parts = [
 		sprintf('acc:%d:%s:%s', acc_enabled ? 1 : 0, default_policy, lan_device_mode)
 	];
+	let dom_summary_parts = [
+		sprintf('acc:%d', acc_enabled ? 1 : 0)
+	];
 
-	// Build rule reference map per list_id
 	let refs_by_list = {};
 	let active_ref_map = {};
 	let ordered_rule_secs = common.collect_ordered_sections(uci_data, 'access_rule');
@@ -529,6 +619,10 @@ function inspect_access_metadata(uci_cfg, opts) {
 		if (enabled) {
 			push(summary_parts, sprintf('r:%s:%s:%s:%s:%s:%s',
 				item.id, mtype, join(',', r_ips), join(',', r_ports), join(',', r_doms), list_id));
+			if (mtype == 'domain' || mtype == 'list') {
+				push(dom_summary_parts, sprintf('dr:%s:%s:%s:%s',
+					item.id, mtype, join(',', r_doms), list_id));
+			}
 		}
 
 		if (acc_enabled && enabled) {
@@ -587,23 +681,27 @@ function inspect_access_metadata(uci_cfg, opts) {
 
 	let stat_sources = [];
 	let active_source_count = 0;
+	let existing_file_count = 0;
 	for (let item in get_list_sections(uci_data)) {
 		let id = item.id;
 		let sec = item.section;
 		let enabled = (sec.enabled != '0' && sec.enabled !== false);
-		let fmt = lc(trim('' + (sec.format || 'ip')));
-		if (fmt != 'ip' && fmt != 'domain')
-			fmt = 'ip';
-		let family = (fmt == 'domain') ? 'auto' : (sec.family || 'auto');
+		let fmt = normalize_list_format(sec.format);
+		let family = normalize_list_family(fmt, sec.family);
 		let path = resolve_source_path(id, sec, options);
 		let st = path ? fs.stat(path) : null;
 		let exists_file = (st != null && st.type == 'file');
+		if (exists_file)
+			existing_file_count++;
 
 		if (enabled) {
 			active_source_count++;
-			push(summary_parts, sprintf('s:%s:%s:%s:%d:%s:%s:%d:%d',
+			let s_line = sprintf('s:%s:%s:%s:%d:%s:%s:%d:%d',
 				id, fmt, family, exists_file ? 1 : 0, path || '',
-				'' + (st?.inode ?? ''), exists_file ? st.mtime : -1, exists_file ? st.size : 0));
+				'' + (st?.inode ?? ''), exists_file ? st.mtime : -1, exists_file ? st.size : 0);
+			push(summary_parts, s_line);
+			if (fmt == 'domain')
+				push(dom_summary_parts, s_line);
 		}
 
 		push(stat_sources, {
@@ -618,7 +716,8 @@ function inspect_access_metadata(uci_cfg, opts) {
 		});
 	}
 
-	let summary_key = sprintf('%d:%s', length(summary_parts), hash_cache_key(join('\n', summary_parts)));
+	let summary_key = sprintf('%d:%s', length(summary_parts), common.fast_hash_hex(join('\n', summary_parts)));
+	let dom_summary_key = sprintf('%d:%s', length(dom_summary_parts), common.fast_hash_hex(join('\n', dom_summary_parts)));
 	let raw_cache = common.read_json(access_cache_path);
 	let cached_sources = (type(raw_cache?.sources) == 'object') ? raw_cache.sources : {};
 
@@ -640,6 +739,7 @@ function inspect_access_metadata(uci_cfg, opts) {
 		rules: rules,
 		devices: devices,
 		stat_sources: stat_sources,
+		existing_file_count: existing_file_count,
 		active_rule_count: active_rule_count,
 		active_device_count: active_device_count,
 		active_source_count: active_source_count,
@@ -647,6 +747,7 @@ function inspect_access_metadata(uci_cfg, opts) {
 		uniq_v6: uniq_v6,
 		uniq_dom: uniq_dom,
 		summary_key: summary_key,
+		dom_summary_key: dom_summary_key,
 		raw_cache: raw_cache,
 		cached_sources: cached_sources
 	};
@@ -692,16 +793,7 @@ function try_get_cached_access_status(uci_cfg, nftset_cap, opts) {
 
 	return {
 		hit: true,
-		status: {
-			ok: true,
-			access: meta.access,
-			capabilities: {
-				dnsmasq_nftset: nftset_cap
-			},
-			rules: meta.rules,
-			devices: meta.devices,
-			sources: sources
-		}
+		status: format_access_status_payload(meta.access, meta.rules, meta.devices, sources, nftset_cap)
 	};
 }
 
@@ -709,19 +801,24 @@ function collect_access_model(uci_cfg, opts) {
 	let meta = inspect_access_metadata(uci_cfg, opts);
 	let options = meta.options;
 	let need_entries = (options.need_entries !== false);
-	let parse_all = (options.parse_all_sources === true);
+	let ip_sets_only = (options.ip_sets_only === true);
+	let preparsed_map = (type(options.preparsed_sources) == 'object') ? options.preparsed_sources : null;
 
 	let raw_cache = meta.raw_cache;
 	let cached_sources = meta.cached_sources;
 	let summary_key = meta.summary_key;
+	let dom_summary_key = meta.dom_summary_key;
 	let summary_hit = (!need_entries && raw_cache?.summary_key == summary_key && type(raw_cache?.summary) == 'object');
+	let dom_summary_hit = (raw_cache?.dom_summary_key == dom_summary_key && type(raw_cache?.summary?.domain_count) == 'int');
 	let cache_dirty = (type(raw_cache) != 'object' ||
 		raw_cache.summary_key != summary_key ||
-		length(keys(cached_sources)) != length(meta.stat_sources));
+		raw_cache.dom_summary_key != dom_summary_key ||
+		length(keys(cached_sources)) != meta.existing_file_count);
 
 	let sources = [];
 	let source_entries = {};
 	let next_cached_sources = {};
+	let skipped_active_dom = false;
 
 	for (let ls in meta.stat_sources) {
 		let id = ls.id;
@@ -735,7 +832,9 @@ function collect_access_model(uci_cfg, opts) {
 		let cs = cached_sources[id];
 		let src_hit = is_cached_source_hit(ls, cs);
 		let is_active_ref = (enabled && meta.acc_enabled && meta.active_ref_map[id] === true);
-		let must_parse = exists_file && (!src_hit || parse_all || (is_active_ref && (need_entries || !summary_hit)));
+		let want_entries = need_entries && !(ip_sets_only && fmt == 'domain');
+		let need_summary_parse = is_active_ref && !summary_hit && !(ip_sets_only && fmt == 'domain' && dom_summary_hit);
+		let must_parse = exists_file && (!src_hit || (is_active_ref && want_entries) || need_summary_parse);
 
 		let v4_cnt = 0;
 		let v6_cnt = 0;
@@ -751,28 +850,18 @@ function collect_access_model(uci_cfg, opts) {
 				domains: [],
 				trusted: true
 			};
-			next_cached_sources[id] = {
-				exists: false,
-				path: path || '',
-				format: fmt,
-				family: family,
-				size_bytes: 0,
-				mtime: null,
-				inode: null,
-				v4_count: 0,
-				v6_count: 0,
-				domain_count: 0
-			};
 			if (!src_hit)
 				cache_dirty = true;
 		} else if (must_parse) {
-			let raw = fs.readfile(path) || '';
-			let parsed = parse_list_content(raw, {
-				format: fmt,
-				family: family,
-				strict: false,
-				ignore_other_family: true
-			});
+			let pre = preparsed_map ? preparsed_map[id] : null;
+			let parsed = (type(pre) == 'object' && pre.format == fmt)
+				? pre
+				: parse_list_content(fs.readfile(path) || '', {
+					format: fmt,
+					family: family,
+					strict: false,
+					ignore_other_family: true
+				});
 			v4_cnt = parsed.v4_count;
 			v6_cnt = parsed.v6_count;
 			dom_cnt = parsed.domain_count;
@@ -781,10 +870,10 @@ function collect_access_model(uci_cfg, opts) {
 				format: fmt,
 				enabled: enabled,
 				family: family,
-				v4: need_entries ? parsed.v4 : [],
-				v6: need_entries ? parsed.v6 : [],
-				domains: need_entries ? parsed.domains : [],
-				trusted: need_entries
+				v4: want_entries ? parsed.v4 : [],
+				v6: want_entries ? parsed.v6 : [],
+				domains: want_entries ? parsed.domains : [],
+				trusted: want_entries
 			};
 
 			if (is_active_ref && !summary_hit) {
@@ -797,7 +886,6 @@ function collect_access_model(uci_cfg, opts) {
 			}
 
 			next_cached_sources[id] = {
-				exists: true,
 				path: path || '',
 				format: fmt,
 				family: family,
@@ -814,6 +902,8 @@ function collect_access_model(uci_cfg, opts) {
 			v4_cnt = cs.v4_count;
 			v6_cnt = cs.v6_count;
 			dom_cnt = cs.domain_count;
+			if (is_active_ref && fmt == 'domain')
+				skipped_active_dom = true;
 			source_entries[id] = {
 				format: fmt,
 				enabled: enabled,
@@ -821,13 +911,17 @@ function collect_access_model(uci_cfg, opts) {
 				v4: [],
 				v6: [],
 				domains: [],
-				lazy: true
+				trusted: false
 			};
 			next_cached_sources[id] = cs;
 		}
 
 		push(sources, build_source_info(ls, meta.refs_by_list, v4_cnt, v6_cnt, dom_cnt));
 	}
+
+	let final_dom_count = (skipped_active_dom && dom_summary_hit)
+		? raw_cache.summary.domain_count
+		: length(keys(meta.uniq_dom));
 
 	let final_summary = summary_hit
 		? raw_cache.summary
@@ -840,16 +934,22 @@ function collect_access_model(uci_cfg, opts) {
 			source_count: meta.active_source_count,
 			v4_count: length(keys(meta.uniq_v4)),
 			v6_count: length(keys(meta.uniq_v6)),
-			domain_count: length(keys(meta.uniq_dom))
+			domain_count: final_dom_count
 		};
 
 	let cache_parent = fs.dirname(meta.access_cache_path);
 	if (cache_dirty && (options.write_cache === true || (cache_parent && fs.stat(cache_parent)?.type == 'directory'))) {
-		common.write_json_atomic(meta.access_cache_path, {
+		let cache_payload = {
 			summary_key: summary_key,
+			dom_summary_key: dom_summary_key,
 			summary: final_summary,
 			sources: next_cached_sources
-		}, 0600);
+		};
+		if (type(raw_cache) == 'object' && exists(raw_cache, 'dnsmasq_sig') && type(raw_cache.dnsmasq_nftset) == 'bool') {
+			cache_payload.dnsmasq_sig = raw_cache.dnsmasq_sig;
+			cache_payload.dnsmasq_nftset = raw_cache.dnsmasq_nftset;
+		}
+		common.write_json_atomic(meta.access_cache_path, cache_payload, 0600);
 	}
 
 	return {
@@ -866,23 +966,9 @@ function get_access_status(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let model = collect_access_model(uci_data, { ...options, need_entries: false });
-	let st = common.read_state(options.state_file || common.STATE_FILE);
-	let nftset_cap = (type(options.dnsmasq_has_nftset) == 'bool')
-		? options.dnsmasq_has_nftset
-		: st?.access?.dnsmasq_nftset;
-	if (type(nftset_cap) != 'bool')
-		nftset_cap = dns.probe_dnsmasq_capabilities(options).nftset;
+	let nftset_cap = resolve_dnsmasq_nftset(options);
 
-	return {
-		ok: true,
-		access: model.access,
-		capabilities: {
-			dnsmasq_nftset: (nftset_cap === true)
-		},
-		rules: model.rules,
-		devices: model.devices,
-		sources: model.sources
-	};
+	return format_access_status_payload(model.access, model.rules, model.devices, model.sources, nftset_cap);
 }
 
 function download_url_to_tmp(url, tmp_path, sec, opts, cache_path) {
@@ -981,6 +1067,7 @@ function reload_access_control(uci_cfg, opts) {
 	}
 
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let nftset_cap = resolve_dnsmasq_nftset(options);
 	let model = collect_access_model(uci_data, options);
 	let st = common.read_state(state_path) || {};
 
@@ -993,9 +1080,6 @@ function reload_access_control(uci_cfg, opts) {
 	let used_ip_set_only = false;
 	let new_dom_sigs = null;
 	let acl_warnings = [];
-	let nftset_cap = (type(options.dnsmasq_has_nftset) == 'bool')
-		? options.dnsmasq_has_nftset
-		: st?.access?.dnsmasq_nftset;
 	let latest_uses_direct_dns = st?.effective?.acl_uses_direct_dns ?? false;
 	let latest_acl_direct_dns = st?.effective?.acl_direct_dns ?? null;
 
@@ -1034,11 +1118,12 @@ function reload_access_control(uci_cfg, opts) {
 						nft_bin: options.nft_bin,
 						dry_run: options.nft_dry_run,
 						check_only: options.nft_check_only,
-						runner: options.nft_runner
+						runner: options.nft_runner,
+						trusted: true
 					});
 					if (sres.ok) {
 						used_ip_set_only = true;
-						hot_reloaded = true;
+						hot_reloaded = (sres.unchanged !== true);
 					}
 				} else if (options.nft_dry_run === true || options.nft_check_only === true ||
 					nft.table_exists({ nft_bin: options.nft_bin, runner: options.nft_runner })) {
@@ -1056,7 +1141,7 @@ function reload_access_control(uci_cfg, opts) {
 				acl_conf_dir: options.acl_conf_dir,
 				dnsmasq_bin: options.dnsmasq_bin,
 				dnsmasq_init: options.dnsmasq_init,
-				dnsmasq_has_nftset: options.dnsmasq_has_nftset,
+				dnsmasq_has_nftset: nftset_cap,
 				resolv_auto_path: options.resolv_auto_path,
 				ubus_dump: options.ubus_dump,
 				wan_dns_servers: options.wan_dns_servers,
@@ -1091,23 +1176,15 @@ function reload_access_control(uci_cfg, opts) {
 						push(merged_exclude_dom, k);
 				}
 			}
-			if (type(st?.dom_rule_sigs) == 'object') {
-				for (let rid in keys(st.dom_rule_sigs)) {
-					if (st.dom_rule_sigs[rid] != new_dom_sigs[rid]) {
-						let dn = nft.make_dom_set_names(rid);
-						if (index(merged_exclude_dom, dn.v4) < 0)
-							push(merged_exclude_dom, dn.v4);
-						if (index(merged_exclude_dom, dn.v6) < 0)
-							push(merged_exclude_dom, dn.v6);
-					}
-				}
+			for (let ds in dns.diff_dom_rule_sigs(st?.dom_rule_sigs, new_dom_sigs)) {
+				if (index(merged_exclude_dom, ds) < 0)
+					push(merged_exclude_dom, ds);
 			}
 
 			let mode = (st.state == 'lockdown') ? 'lockdown' : 'tproxy_redirect';
 			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'singbox')
 				? dns.resolve_direct_dns_for_acl(uci_data, options)
 				: null;
-			let list_sets_path = options.list_sets_path || common.LIST_SETS_NFT_FILE;
 			let nres = nft.apply_rules({
 				uci: uci_data,
 				uci_confdir: options.uci_confdir,
@@ -1119,6 +1196,7 @@ function reload_access_control(uci_cfg, opts) {
 				mode: mode,
 				group_file: options.group_file,
 				output_path: options.rules_file || common.RULES_NFT_FILE,
+				list_sets_path: options.list_sets_path || common.LIST_SETS_NFT_FILE,
 				nft_bin: options.nft_bin,
 				dry_run: options.nft_dry_run,
 				check_only: options.nft_check_only,
@@ -1134,8 +1212,6 @@ function reload_access_control(uci_cfg, opts) {
 					hot_reloaded: false
 				};
 			}
-			if (nres.unchanged !== true)
-				fs.unlink(list_sets_path);
 			hot_reloaded = (nres.unchanged !== true);
 
 			if (options.skip_dns !== true) {
@@ -1173,9 +1249,6 @@ function reload_access_control(uci_cfg, opts) {
 		}
 	}
 
-	if (type(nftset_cap) != 'bool')
-		nftset_cap = dns.probe_dnsmasq_capabilities(options).nftset;
-
 	if (type(st) == 'object' && (fs.stat(state_path) != null || options.state_file != null)) {
 		if (!st.state)
 			st.state = 'stopped';
@@ -1209,7 +1282,7 @@ function reload_access_control(uci_cfg, opts) {
 	};
 }
 
-function save_local_list(filename, content, opts) {
+function save_local_list(filename, content_or_null, opts) {
 	let options = opts || {};
 	if (!common.is_valid_list_filename(filename)) {
 		return {
@@ -1219,51 +1292,133 @@ function save_local_list(filename, content, opts) {
 		};
 	}
 
-	let fmt = lc(trim('' + (options.format || 'ip')));
-	if (fmt != 'ip' && fmt != 'domain')
-		fmt = 'ip';
+	let content = content_or_null;
+	if (options.from_upload === true) {
+		let up_path = options.upload_path || common.UPLOAD_LIST_PATH;
+		let lst_up = fs.lstat(up_path);
+		if (!lst_up) {
+			return {
+				ok: false,
+				code: common.ERR_NOT_FOUND,
+				error: sprintf('uploaded file not found: %s', up_path)
+			};
+		}
+		if (lst_up.type != 'file') {
+			return {
+				ok: false,
+				code: common.ERR_INVALID_ARG,
+				error: 'uploaded path must be a regular file (symlinks rejected)'
+			};
+		}
+		if (lst_up.size > MAX_UPLOAD_LIST_BYTES) {
+			fs.unlink(up_path);
+			return {
+				ok: false,
+				code: common.ERR_INVALID_ARG,
+				error: sprintf('uploaded list exceeds %d bytes limit', MAX_UPLOAD_LIST_BYTES)
+			};
+		}
+		content = fs.readfile(up_path);
+		fs.unlink(up_path);
+		if (type(content) != 'string') {
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: 'failed to read uploaded file'
+			};
+		}
+	} else if (type(content) != 'string') {
+		return {
+			ok: false,
+			code: common.ERR_INVALID_ARG,
+			error: 'content must be a string'
+		};
+	}
+
+	let fmt = normalize_list_format(options.format);
+	let family = normalize_list_family(fmt, options.family);
+	let local_dir = options.local_dir || common.LOCAL_LISTS_DIR;
+	let target_path = local_dir + '/' + filename;
+
+	let lst_target = fs.lstat(target_path);
+	if (lst_target && lst_target.type != 'file') {
+		return {
+			ok: false,
+			code: common.ERR_INVALID_ARG,
+			error: 'local list path must be a regular file'
+		};
+	}
 
 	let parsed = parse_list_content(content, {
 		format: fmt,
-		family: options.family || 'auto',
+		family: family,
 		strict: (options.strict !== false)
 	});
 	if (!parsed.ok) {
 		return {
 			ok: false,
 			code: common.ERR_VALIDATE_FAILED,
-			error: 'invalid entries found',
-			invalid_lines: parsed.invalid_lines
+			error: parsed.is_html ? parsed.error : 'invalid entries found',
+			invalid_lines: parsed.invalid_lines,
+			invalid_count: parsed.invalid_count
 		};
 	}
 
-	let local_dir = options.local_dir || common.LOCAL_LISTS_DIR;
-	let target_path = local_dir + '/' + filename;
-	if (!common.atomic_write(target_path, content, 0644)) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to write local list: %s', target_path)
-		};
+	let prev_content = lst_target ? fs.readfile(target_path) : null;
+	let changed = (prev_content !== content);
+	if (changed) {
+		if (!common.atomic_write(target_path, content, 0644)) {
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: sprintf('failed to write local list: %s', target_path)
+			};
+		}
 	}
 
-	let rl = reload_access_control(options.uci, {
-		...options,
-		ip_sets_only: (fmt == 'ip')
-	});
-	if (!rl.ok)
-		return rl;
+	let st_after = fs.stat(target_path);
+	let hot_reloaded = false;
+	let dns_reloaded = false;
+	let warnings = [];
 
-	return {
+	if (changed && options.skip_reload !== true) {
+		let rl_opts = {
+			...options,
+			ip_sets_only: (fmt == 'ip')
+		};
+		if (type(options.source_id) == 'string' && length(options.source_id) > 0)
+			rl_opts.preparsed_sources = { [options.source_id]: parsed };
+
+		let rl = reload_access_control(options.uci, rl_opts);
+		if (!rl.ok)
+			return rl;
+		hot_reloaded = rl.hot_reloaded;
+		dns_reloaded = rl.dns_reloaded;
+		warnings = rl.warnings || [];
+	}
+
+	let out = {
 		ok: true,
 		filename: filename,
+		path: target_path,
 		format: fmt,
+		changed: changed,
+		size_bytes: st_after ? st_after.size : length(content),
+		total_lines: parsed.total_lines,
+		valid_count: parsed.valid_count,
 		v4_count: parsed.v4_count,
 		v6_count: parsed.v6_count,
 		domain_count: parsed.domain_count,
-		hot_reloaded: rl.hot_reloaded,
-		dns_reloaded: rl.dns_reloaded
+		ignored_count: parsed.ignored_count,
+		invalid_count: parsed.invalid_count,
+		invalid_lines: parsed.invalid_lines,
+		hot_reloaded: hot_reloaded,
+		dns_reloaded: dns_reloaded,
+		warnings: warnings
 	};
+	if (options.include_parsed === true)
+		out._parsed = parsed;
+	return out;
 }
 
 function update_lists(section_id, opts) {
@@ -1276,8 +1431,9 @@ function update_lists(section_id, opts) {
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let sections = get_list_sections(uci_data);
 	let targets = [];
+	let single_target = (type(section_id) == 'string' && length(trim(section_id)) > 0);
 
-	if (type(section_id) == 'string' && length(trim(section_id)) > 0) {
+	if (single_target) {
 		let want_id = trim(section_id);
 		for (let item in sections) {
 			if (item.id == want_id) {
@@ -1318,34 +1474,42 @@ function update_lists(section_id, opts) {
 	let any_ip_changed = false;
 	let any_domain_changed = false;
 	let all_ok = true;
+	let first_err_code = null;
+	let first_err_msg = null;
+
+	function record_fail(id, fmt, code, err) {
+		all_ok = false;
+		if (!first_err_code) {
+			first_err_code = code;
+			first_err_msg = err;
+		}
+		list_meta_updates[id] = {
+			_merge: true,
+			status: 'failed',
+			error: err,
+			updated_at: time()
+		};
+		push(results, {
+			id: id,
+			format: fmt,
+			status: 'failed',
+			changed: false,
+			v4_count: 0,
+			v6_count: 0,
+			domain_count: 0,
+			error: err
+		});
+	}
 
 	for (let item in targets) {
 		let id = item.id;
 		let sec = item.section;
-		let fmt = lc(trim('' + (sec.format || 'ip')));
-		if (fmt != 'ip' && fmt != 'domain')
-			fmt = 'ip';
+		let fmt = normalize_list_format(sec.format);
+		let family = normalize_list_family(fmt, sec.family);
 		let url = trim('' + (sec.url || ''));
 
 		if (!match(url, RE_HTTP_URL)) {
-			all_ok = false;
-			let err = 'invalid or empty URL';
-			list_meta_updates[id] = {
-				_merge: true,
-				status: 'failed',
-				error: err,
-				updated_at: time()
-			};
-			push(results, {
-				id: id,
-				format: fmt,
-				status: 'failed',
-				changed: false,
-				v4_count: 0,
-				v6_count: 0,
-				domain_count: 0,
-				error: err
-			});
+			record_fail(id, fmt, common.ERR_INVALID_ARG, 'invalid or empty URL');
 			continue;
 		}
 
@@ -1360,7 +1524,7 @@ function update_lists(section_id, opts) {
 			let cached_raw = fs.readfile(target_path) || '';
 			let cached_parsed = parse_list_content(cached_raw, {
 				format: fmt,
-				family: sec.family || 'auto',
+				family: family,
 				strict: (options.strict === true),
 				ignore_other_family: (options.ignore_other_family !== false)
 			});
@@ -1368,24 +1532,7 @@ function update_lists(section_id, opts) {
 				? cached_parsed.domain_count
 				: (cached_parsed.v4_count + cached_parsed.v6_count);
 			if (!cached_parsed.ok || total_valid_304 == 0) {
-				all_ok = false;
-				let err = cached_parsed.error || 'cached list contains no valid entries';
-				list_meta_updates[id] = {
-					_merge: true,
-					status: 'failed',
-					error: err,
-					updated_at: time()
-				};
-				push(results, {
-					id: id,
-					format: fmt,
-					status: 'failed',
-					changed: false,
-					v4_count: 0,
-					v6_count: 0,
-					domain_count: 0,
-					error: err
-				});
+				record_fail(id, fmt, common.ERR_VALIDATE_FAILED, cached_parsed.error || 'cached list contains no valid entries');
 				continue;
 			}
 			let cached_hash = common.sha256_file(target_path);
@@ -1393,6 +1540,7 @@ function update_lists(section_id, opts) {
 			push(staged_commits, {
 				id: id,
 				fmt: fmt,
+				family: family,
 				url: url,
 				unchanged_304: true,
 				target_path: target_path,
@@ -1407,31 +1555,14 @@ function update_lists(section_id, opts) {
 		let raw = fs.readfile(tmp_path);
 		if (!dl.ok || type(raw) != 'string' || length(trim(raw)) == 0) {
 			fs.unlink(tmp_path);
-			all_ok = false;
 			let err = !dl.ok ? sprintf('download failed (rc=%d)', dl.rc ?? -1) : 'downloaded file is empty';
-			list_meta_updates[id] = {
-				_merge: true,
-				status: 'failed',
-				error: err,
-				updated_at: time()
-			};
-			push(results, {
-				id: id,
-				format: fmt,
-				status: 'failed',
-				changed: false,
-				v4_count: 0,
-				v6_count: 0,
-				domain_count: 0,
-				error: err
-			});
+			record_fail(id, fmt, !dl.ok ? common.ERR_NETWORK : common.ERR_VALIDATE_FAILED, err);
 			continue;
 		}
 
-		// Remote community lists (hosts/Adblock/IP feeds) default to lenient line filtering while rejecting HTML & empty lists
 		let parsed = parse_list_content(raw, {
 			format: fmt,
-			family: sec.family || 'auto',
+			family: family,
 			strict: (options.strict === true),
 			ignore_other_family: (options.ignore_other_family !== false)
 		});
@@ -1439,24 +1570,7 @@ function update_lists(section_id, opts) {
 		let total_valid = (fmt == 'domain') ? parsed.domain_count : (parsed.v4_count + parsed.v6_count);
 		if (!parsed.ok || total_valid == 0) {
 			fs.unlink(tmp_path);
-			all_ok = false;
-			let err = parsed.error || 'downloaded list contains no valid entries';
-			list_meta_updates[id] = {
-				_merge: true,
-				status: 'failed',
-				error: err,
-				updated_at: time()
-			};
-			push(results, {
-				id: id,
-				format: fmt,
-				status: 'failed',
-				changed: false,
-				v4_count: 0,
-				v6_count: 0,
-				domain_count: 0,
-				error: err
-			});
+			record_fail(id, fmt, common.ERR_VALIDATE_FAILED, parsed.error || 'downloaded list contains no valid entries');
 			continue;
 		}
 
@@ -1466,6 +1580,7 @@ function update_lists(section_id, opts) {
 		push(staged_commits, {
 			id: id,
 			fmt: fmt,
+			family: family,
 			url: url,
 			unchanged_304: false,
 			target_path: target_path,
@@ -1488,18 +1603,40 @@ function update_lists(section_id, opts) {
 		}
 	}
 
-	// Re-read UCI under lock to prevent TOCTOU writes to deleted/converted list_sources
+	// Re-read UCI and state under lock to prevent TOCTOU writes to deleted/modified list_sources
 	let fresh_uci = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let exclude_dom_sets = [];
+	let st = common.read_state(state_path) || {};
+	if (!st.state)
+		st.state = 'stopped';
+
+	let preparsed_sources = {};
 
 	for (let sc in staged_commits) {
 		let cur_sec = fresh_uci?.[sc.id];
 		if (type(cur_sec) != 'object' || cur_sec['.type'] != 'list_source' || (cur_sec.type || 'url') != 'url')
 			continue;
 
+		let cur_url = trim('' + (cur_sec.url || ''));
+		let cur_fmt = normalize_list_format(cur_sec.format);
+		let cur_family = normalize_list_family(cur_fmt, cur_sec.family);
+		if (cur_url != sc.url || cur_fmt != sc.fmt || cur_family != sc.family)
+			continue;
+
+		let prev_meta = st?.list_meta?.[sc.id];
+		let meta_drifted = (prev_meta?.family != sc.family || prev_meta?.format != sc.fmt);
+		preparsed_sources[sc.id] = sc.parsed;
+
 		if (sc.unchanged_304) {
+			if (meta_drifted) {
+				if (sc.fmt == 'domain' || prev_meta?.format == 'domain')
+					any_domain_changed = true;
+				else
+					any_ip_changed = true;
+			}
 			list_meta_updates[sc.id] = {
 				url: sc.url,
+				format: sc.fmt,
+				family: sc.family,
 				sha256: sc.new_hash,
 				status: 'unchanged',
 				changed: false,
@@ -1530,42 +1667,27 @@ function update_lists(section_id, opts) {
 
 		if (changed) {
 			if (!common.atomic_write(sc.target_path, sc.payload, 0644)) {
-				all_ok = false;
-				let err = sprintf('failed to write cache file: %s', sc.target_path);
-				list_meta_updates[sc.id] = {
-					_merge: true,
-					status: 'failed',
-					error: err,
-					updated_at: time()
-				};
-				push(results, {
-					id: sc.id,
-					format: sc.fmt,
-					status: 'failed',
-					changed: false,
-					v4_count: 0,
-					v6_count: 0,
-					domain_count: 0,
-					error: err
-				});
+				delete preparsed_sources[sc.id];
+				record_fail(sc.id, sc.fmt, common.ERR_INTERNAL, sprintf('failed to write cache file: %s', sc.target_path));
 				continue;
 			}
-			if (sc.fmt == 'domain') {
+			if (sc.fmt == 'domain')
 				any_domain_changed = true;
-				for (let r in find_rules_using_list(fresh_uci, sc.id)) {
-					let dn = nft.make_dom_set_names(r.id);
-					push(exclude_dom_sets, dn.v4);
-					push(exclude_dom_sets, dn.v6);
-				}
-			} else {
+			else
 				any_ip_changed = true;
-			}
+		} else if (meta_drifted) {
+			if (sc.fmt == 'domain' || prev_meta?.format == 'domain')
+				any_domain_changed = true;
+			else
+				any_ip_changed = true;
 		}
 
 		let st_file = fs.stat(sc.target_path);
 		let status_str = changed ? 'updated' : 'unchanged';
 		list_meta_updates[sc.id] = {
 			url: sc.url,
+			format: sc.fmt,
+			family: sc.family,
 			sha256: sc.new_hash,
 			status: status_str,
 			changed: changed,
@@ -1591,28 +1713,26 @@ function update_lists(section_id, opts) {
 		});
 	}
 
-	let st = common.read_state(state_path) || {};
-	if (!st.state)
-		st.state = 'stopped';
-	// Drop list_meta entries whose sections no longer exist in fresh_uci
-	if (type(st.list_meta) == 'object') {
-		for (let mk in keys(st.list_meta)) {
-			if (type(fresh_uci?.[mk]) != 'object' || fresh_uci[mk]['.type'] != 'list_source')
-				delete st.list_meta[mk];
-		}
+	// Merge updates first, then prune deleted or non-url sections so failed pre-lock downloads never resurrect them
+	let merged_meta = common.merge_meta_updates(st.list_meta, list_meta_updates);
+	for (let mk in keys(merged_meta)) {
+		let uci_sec = fresh_uci?.[mk];
+		if (type(uci_sec) != 'object' || uci_sec['.type'] != 'list_source' || (uci_sec.type || 'url') != 'url')
+			delete merged_meta[mk];
 	}
-	st.list_meta = common.merge_meta_updates(st.list_meta, list_meta_updates);
+	st.list_meta = merged_meta;
 	common.write_state(st, state_path);
 
 	let any_changed = (any_ip_changed || any_domain_changed);
 	let hot_reloaded = false;
 	let dns_reloaded = false;
+	let warnings = [];
 
 	if (any_changed || options.force_reload === true) {
 		let rl = reload_access_control(fresh_uci, {
 			...options,
 			skip_lock: true,
-			exclude_dom_sets: exclude_dom_sets,
+			preparsed_sources: preparsed_sources,
 			ip_sets_only: (!any_domain_changed && options.force_reload !== true)
 		});
 		if (!rl.ok) {
@@ -1625,23 +1745,35 @@ function update_lists(section_id, opts) {
 				all_succeeded: false,
 				hot_reloaded: false,
 				dns_reloaded: false,
+				warnings: [],
 				results: results
 			};
 		}
 		hot_reloaded = rl.hot_reloaded;
 		dns_reloaded = rl.dns_reloaded;
+		warnings = rl.warnings || [];
 	}
 
 	if (lock_fh)
 		common.release_lock(lock_fh);
 
-	return {
-		ok: all_ok || (length(results) > 0 && type(section_id) != 'string'),
+	let any_ok = length(filter(results, (r) => r.status != 'failed')) > 0;
+	let ok_flag = single_target ? all_ok : (all_ok || length(targets) == 0 || any_ok);
+
+	let out = {
+		ok: ok_flag,
 		all_succeeded: all_ok,
 		hot_reloaded: hot_reloaded,
 		dns_reloaded: dns_reloaded,
+		warnings: warnings,
 		results: results
 	};
+	if (!ok_flag) {
+		let failed_r = filter(results, (r) => r.status == 'failed')[0];
+		out.code = first_err_code || common.ERR_NETWORK;
+		out.error = failed_r?.error || first_err_msg || 'list source update failed';
+	}
+	return out;
 }
 
 const is_valid_cron_expr = common.is_valid_cron_expr;
@@ -1717,6 +1849,9 @@ export {
 	parse_list_content,
 	clean_list_content,
 	find_rules_using_list,
+	compute_dnsmasq_bin_sig,
+	try_get_cached_dnsmasq_nftset,
+	resolve_dnsmasq_nftset,
 	try_get_cached_access_summary,
 	try_get_cached_access_status,
 	collect_access_model,

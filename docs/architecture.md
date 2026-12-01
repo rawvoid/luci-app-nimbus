@@ -27,7 +27,7 @@
 |  | /usr/share/nimbus/*.uc  (受 /var/run/nimbus/nimbus.lock 串行保护) |  |
 |  |  config_composer | config_builder | nft_manager | route_manager |  |
 |  |  dns_manager     | core_manager   | list_updater|profile_updater|  |
-|  |  supervisor      | common                                         |  |
+|  |  supervisor      | rpc_worker     | common                      |  |
 |  +--------+---------------+---------------+---------------+--------+  |
 +-----------|---------------|---------------|---------------|-----------+
             |               |               |               |
@@ -102,7 +102,7 @@
 5. 有序访问控制流量规则（`access_rule` 按 `.index` 自上而下 First-Match Wins：支持 IP/CIDR、批量端口/范围、IP+端口、经 `dnsmasq nftset` 驱动的域名及 `ip`/`domain` 列表源，统一三态动作 `bypass` / `proxy` / `block`）与 `access.default_policy` 默认兜底策略
 
 末尾导流与阻断动作：
-- **`tproxy_redirect`**：新建 TCP 代理流（`ct mark == 0x20`）由 4 行极简链 `prerouting_tcp`（`dstnat + 3`）执行 `redirect`；UDP 代理流经 `tproxy_udp_v4/v6` 子链（`tproxy` 落空即 `drop`）+ 策略路由指向 `local default dev lo`；阻断流（`ct mark == 0x30`）由 `forward_acl`（`filter - 1`）即时返回 `TCP RST` / `ICMP admin-prohibited` 拒绝响应。
+- **`tproxy_redirect`**：新建 TCP 代理流（`ct mark == 0x20`）由极简链 `prerouting_tcp`（`dstnat + 3`）执行 `redirect`；UDP 代理流经 `tproxy_udp_v4/v6` 子链（`tproxy` 落空即 `drop`）+ 策略路由指向 `local default dev lo`；漏入转发链的 `0x20` 代理流由 `forward_acl`（`filter - 1`）执行关联差错静默丢弃、Fake-IP/存量未重定向 TCP/非 ICMP 隧道防漏拦截（同时放行真实 IP `ICMP`/`ICMPv6` 诊断与 `reply` 跳数差错），阻断流（`ct mark == 0x30`）亦由 `forward_acl` 即时返回 `TCP RST` / `ICMP admin-prohibited` 拒绝响应。
 - **v1.1+ 扩展预留**：保留 `proxy_mode` 枚举及 `status.effective.tun_iface` / `counters.tun_*` 字段位，后续按需扩展 `tun` 导流分支。
 
 ---
@@ -153,7 +153,7 @@
 | **转换场景** | **`sing-box` 进程（经 `supervisor.uc`）** | **`table inet nimbus`** | **策略路由** | **`dnsmasq`** |
 | :--- | :--- | :--- | :--- | :--- |
 | **`STOPPED -> PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`，保留未过期动态域名 IP） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 按需备份原 UCI、生成 `tmpfs` 访问控制域名片段（`dnsmasq --test` 预检）并同步接管配置 |
-| **`RUNNING` 访问控制与列表源更新** | **不重启、零感知** | IP 列表源变更走单事务 `nft -f` 刷新 `@src_<id>_v4/v6`；规则结构变更原子重建规则表并自动保留存量动态域名 Set | 不变 | `99-nimbus-acl.conf` `SHA256` 未变时不触碰；变化时经 `--test` 预检后重启生效 |
+| **`RUNNING` 访问控制与列表源更新** | **不重启、零感知** | IP 列表源变更走单事务 `nft -f` 刷新 `@src_<id>_v4/v6`；规则结构变更原子重建规则表并自动保留存量动态域名 Set | 不变 | `99-nimbus-acl.conf` 文本内容直接比对未变时不触碰；变化时经 `--test` 预检后重启生效 |
 | **`RUNNING` 期间内核瞬时崩溃（`supervisor.uc` 重试窗口内）** | `supervisor.uc` 按退避策略自动重新拉起并更新 `sing-box.pid` | 维持 `running` 规则不撤除（流量指向无监听本机端口，零泄漏窗口） | 维持 | 维持 |
 | **进入 `LOCKDOWN`（`fail_open=0`，启动失败 / 崩溃耗尽 / 重载校验失败）** | `supervisor.uc` 清理 `sing-box.pid`、调用 Fail Handler 后退出（不触发 `procd respawn`） | 原子切换为 `lockdown` 表（复用同一套有序规则：直连放行、代理与阻断一律 `reject`，保留动态域名 Set；不拦截 `input`，LAN 管理流量始终可达） | 清理代理策略路由 | 维持现状，不回退至 ISP DNS（直连域名规则经直连 DNS 仍可正常解析） |
 | **故障回落直连（`fail_open=1`）** | 已退出或停止，`sing-box.pid` 已清理 | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
@@ -174,7 +174,7 @@
 | `/etc/nimbus/lists/cache/` | Flash | 远程列表源离线缓存 `<section_id>.txt` | `curl -z` 增量拉取，校验通过且 `SHA256` 变化时原子替换；上次更新时间直接读 `mtime` |
 | `/etc/nimbus/bin/` | Flash（可自定义外挂盘或 `/tmp`） | `sing-box` 二进制文件 | 仅在用户安装/升级内核时写入；操作前执行两阶段空间检查 |
 | `/etc/nimbus/dns_backup.json` | Flash | `dnsmasq` 接管前原始 UCI 快照 | 首次接管写入，还原后删除 |
-| `/var/run/nimbus/` | **RAM (`tmpfs`)** | `sing-box -D /var/run/nimbus` 工作目录（承接相对路径 `cache.db` 与 `dashboard/`）、`config.json`（`0600`）、`state.json`（`0600`，不含明文密钥）、`sing-box.pid`、`*.nft`、`core_task.json`、`nimbus.lock` | 全部驻留内存；用户 JSON 中显式绝对路径原样保留 |
+| `/var/run/nimbus/` | **RAM (`tmpfs`)** | `sing-box -D /var/run/nimbus` 工作目录（承接相对路径 `cache.db` 与 `dashboard/`）、`config.json`（`0600`）、`state.json`（`0600`，不含明文密钥）、`access_cache.json`（`0600`，访问控制统计与列表源缓存摘要）、`sing-box.pid`、`*.nft`、`core_task.json`、`nimbus.lock` | 全部驻留内存；用户 JSON 中显式绝对路径原样保留 |
 | `/var/log/nimbus.log` | **RAM (`tmpfs`)** | 独立运行日志（默认级别 `warn`） | `sing-box` 原生 `O_APPEND` 写入；`supervisor.uc` 定时器实施滞回截断（超过 512KB 时就地截断保留尾部 256KB） |
 
 **固件升级保留（`sysupgrade`）**：`/lib/upgrade/keep.d/nimbus` 注册 `/etc/config/nimbus`、`/etc/nimbus/composers/`、`/etc/nimbus/profiles/`、`/etc/nimbus/lists/` 与 `/etc/nimbus/dns_backup.json`；不包含 `/etc/nimbus/bin/` 下的大体积内核二进制。

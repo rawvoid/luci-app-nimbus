@@ -798,10 +798,229 @@ check(fs.stat(access_cache_file) != null && (fs.stat(access_cache_file).mode & 0
 	'collect_access_model writes 0600 access_cache.json and marks parsed active source_entries as trusted');
 let m_second = lu.collect_access_model(null, list_opts);
 let unused_src_meta = filter(m_second.sources, (s) => s.id == 'unused_big')[0];
-check(m_second.source_entries.unused_big.lazy === true && unused_src_meta?.v4_count == 3,
+let raw_acc_cache = common.read_json(access_cache_file);
+check(m_second.source_entries.unused_big.trusted === false &&
+	length(m_second.source_entries.unused_big.v4) == 0 &&
+	unused_src_meta?.v4_count == 3 &&
+	!exists(raw_acc_cache?.sources || {}, 'cn_ipv4_nonexistent'),
 	'subsequent collect_access_model lazily skips parsing unreferenced list_source while preserving cached v4_count');
 let st_fast = lu.get_access_status(null, list_opts);
 check(st_fast.ok === true && filter(st_fast.sources, (s) => s.id == 'unused_big')[0]?.v4_count == 3,
 	'get_access_status(need_entries=false) serves cached source counts without re-parsing files');
+
+// 16. Track 2 parser, cache slimming, dnsmasq stat signature & update_lists regressions
+
+// 16.1 Greedy POSIX ERE // comment & ; comment stripping + Adblock unsafe modifier filtering + multi-alias hosts + /32 & /128 normalization
+let comment_and_abp_sample =
+	'// header // subheader\n' +
+	'; leading semicolon // with slashes\n' +
+	'example.com // a // b\n' +
+	'sub.example.org ; first semi ; second semi\n' +
+	'||safe1.example.net^\n' +
+	'||safe2.example.net^$important,third-party,3p,doc,document,all\n' +
+	'||skip1.example.net^$badfilter\n' +
+	'||skip2.example.net^$important,badfilter\n' +
+	'||skip3.example.net^$dnstype=SVCB\n' +
+	'||skip4.example.net^$dnsrewrite=NOERROR;A;1.2.3.4\n' +
+	'||skip5.example.net^$ctag=device_tv\n' +
+	'127.0.0.1 localhost localhost.localdomain local broadcasthost\n' +
+	'::1 localhost ip6-localhost ip6-loopback\n' +
+	'0.0.0.0 alias1.example.io alias2.example.io # multi-alias hosts\n';
+
+let p_strict_dom = lu.parse_list_content(comment_and_abp_sample, { format: 'domain', strict: true });
+check(p_strict_dom.ok === true &&
+	p_strict_dom.invalid_count == 0 &&
+	p_strict_dom.ignored_count == 9 &&
+	p_strict_dom.domain_count == 6 &&
+	p_strict_dom.domains[0] == 'example.com' &&
+	p_strict_dom.domains[1] == 'sub.example.org' &&
+	p_strict_dom.domains[2] == 'safe1.example.net' &&
+	p_strict_dom.domains[3] == 'safe2.example.net' &&
+	p_strict_dom.domains[4] == 'alias1.example.io' &&
+	p_strict_dom.domains[5] == 'alias2.example.io' &&
+	!exists(p_strict_dom, 'cleaned_text') &&
+	!exists(p_strict_dom, 'all_invalid_lines'),
+	'strict domain parser strips // a // b, ignores unsafe Adblock modifiers ($badfilter/$dnstype/$dnsrewrite) & multi-alias localhost, and extracts multi-alias hosts');
+
+let p_bad_hosts_alias = lu.parse_list_content('0.0.0.0 good.example.com -bad_alias\n', { format: 'domain', strict: true });
+check(p_bad_hosts_alias.ok === false && p_bad_hosts_alias.invalid_count == 1 && p_bad_hosts_alias.domain_count == 0,
+	'strict domain parser rejects multi-alias hosts line when any non-placeholder alias is invalid');
+
+let p_host_cidr = lu.parse_list_content('223.5.5.5/32\n223.5.5.5\n2400:3200::1/128\n2400:3200::1\n1.0.1.0/24\n2400:3200::/32\n', {
+	format: 'ip',
+	family: 'auto',
+	strict: true
+});
+check(p_host_cidr.ok === true &&
+	p_host_cidr.v4_count == 2 && p_host_cidr.v4[0] == '223.5.5.5' && p_host_cidr.v4[1] == '1.0.1.0/24' &&
+	p_host_cidr.v6_count == 2 && p_host_cidr.v6[0] == '2400:3200::1' && p_host_cidr.v6[1] == '2400:3200::/32',
+	'classify_ip_token strips /32 and /128 host prefixes and deduplicates against bare host IPs');
+
+// 16.2 save_local_list from_upload, unchanged skip, and metadata fields
+let up_tmp = work_dir + '/upload_list.txt';
+check(common.atomic_write(up_tmp, '# header\n8.8.8.8/32\n8.8.4.4\n', 0600), 'stage upload_list.txt');
+let sv_up1 = lu.save_local_list('custom_direct.txt', null, {
+	...list_opts,
+	from_upload: true,
+	upload_path: up_tmp,
+	format: 'ip',
+	family: 'auto',
+	skip_reload: true
+});
+let st_custom_1 = fs.stat(local_dir + '/custom_direct.txt');
+check(sv_up1.ok === true && sv_up1.changed === true &&
+	fs.stat(up_tmp) == null &&
+	sv_up1.total_lines == 3 && sv_up1.valid_count == 2 && sv_up1.v4_count == 2 && sv_up1.ignored_count == 1,
+	'save_local_list(from_upload=true) validates, writes atomically, unlinks upload file, and returns line stats');
+
+let sv_up2 = lu.save_local_list('custom_direct.txt', '# header\n8.8.8.8/32\n8.8.4.4\n', {
+	...list_opts,
+	format: 'ip',
+	family: 'auto',
+	skip_reload: true
+});
+let st_custom_2 = fs.stat(local_dir + '/custom_direct.txt');
+check(sv_up2.ok === true && sv_up2.changed === false && st_custom_2.inode == st_custom_1.inode,
+	'save_local_list skips atomic_write when content is unchanged');
+
+// 16.3 update_lists all-failed batch ok:false + code/error, deleted/local list_meta non-resurrection, family drift on 304, & warnings propagation
+let batch_fail_uci =
+	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'singbox'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
+	"config lan_device 'dev_tv'\n\toption name 'TV'\n\toption enabled '1'\n\toption ip '192.168.1.99'\n\toption policy 'bypass'\n\n" +
+	"config list_source 'u1'\n\toption name 'U1'\n\toption type 'url'\n\toption format 'ip'\n\toption enabled '1'\n\toption family 'ipv4'\n\toption url 'https://example.com/u1.txt'\n\n" +
+	"config list_source 'u2_del'\n\toption name 'U2 Del'\n\toption type 'url'\n\toption format 'ip'\n\toption enabled '1'\n\toption family 'ipv4'\n\toption url 'https://example.com/u2.txt'\n\n" +
+	"config list_source 'u3_loc'\n\toption name 'U3 Local'\n\toption type 'local'\n\toption format 'ip'\n\toption enabled '1'\n\toption filename 'custom_direct.txt'\n\n" +
+	"config access_rule 'r_u1'\n\toption name 'Rule U1'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'u1'\n\toption policy 'bypass'\n";
+check(common.atomic_write(conf_dir + '/nimbus', batch_fail_uci, 0644), 'seed batch_fail_uci');
+check(common.write_state({
+	state: 'running',
+	effective: {
+		dns_mode: 'singbox',
+		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] }
+	},
+	list_meta: {
+		u2_del: { status: 'updated', v4_count: 5 },
+		u3_loc: { status: 'updated', v4_count: 2 },
+		ghost_old: { status: 'updated', v4_count: 1 }
+	},
+	warnings: []
+}, state_file), 'seed state with stale/local/deleted list_meta');
+
+let uci_without_u2 = replace(batch_fail_uci,
+	"config list_source 'u2_del'\n\toption name 'U2 Del'\n\toption type 'url'\n\toption format 'ip'\n\toption enabled '1'\n\toption family 'ipv4'\n\toption url 'https://example.com/u2.txt'\n\n",
+	'');
+
+let upd_all_fail = lu.update_lists(null, {
+	...list_opts,
+	runner: (argv) => {
+		// Delete u2_del while pre-lock downloads are failing -> failed u2_del must NOT resurrect in st.list_meta!
+		common.atomic_write(conf_dir + '/nimbus', uci_without_u2, 0644);
+		return 28;
+	}
+});
+let st_after_all_fail = common.read_state(state_file);
+check(upd_all_fail.ok === false &&
+	upd_all_fail.all_succeeded === false &&
+	upd_all_fail.code == common.ERR_NETWORK &&
+	type(upd_all_fail.error) == 'string' && length(upd_all_fail.error) > 0,
+	'update_lists batch returns ok=false with code & error when every target fails');
+check(!exists(st_after_all_fail.list_meta || {}, 'u2_del') &&
+	!exists(st_after_all_fail.list_meta || {}, 'u3_loc') &&
+	!exists(st_after_all_fail.list_meta || {}, 'ghost_old') &&
+	st_after_all_fail.list_meta?.u1?.status == 'failed',
+	'update_lists prunes deleted and local sections from list_meta after merging failed pre-lock updates');
+
+// Seed u1 with dual-stack payload under family='ipv4', then drift family='ipv4' -> 'auto' and return HTTP 304
+let dual_stack_payload = '1.0.1.0/24\n2400:3200::/32\n';
+let upd_u1_init = lu.update_lists('u1', {
+	...list_opts,
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], dual_stack_payload, 0600);
+		return 0;
+	}
+});
+check(upd_u1_init.ok === true && upd_u1_init.results[0].v4_count == 1 && upd_u1_init.results[0].v6_count == 0 &&
+	common.read_state(state_file)?.access?.v6_count == 0,
+	'initial u1 update with family=ipv4 loads only IPv4 entry');
+
+let uci_u1_auto = replace(uci_without_u2, "\toption family 'ipv4'\n", "\toption family 'auto'\n");
+check(common.atomic_write(conf_dir + '/nimbus', uci_u1_auto, 0644), 'change u1 family from ipv4 to auto');
+let drift_nft_calls = 0;
+let upd_u1_304_drift = lu.update_lists('u1', {
+	...list_opts,
+	nft_dry_run: false,
+	nft_runner: () => {
+		drift_nft_calls++;
+		return { rc: 0, output: '' };
+	},
+	runner: () => 0
+});
+check(upd_u1_304_drift.ok === true &&
+	upd_u1_304_drift.results[0].status == 'unchanged' &&
+	upd_u1_304_drift.results[0].v6_count == 1 &&
+	upd_u1_304_drift.hot_reloaded === true &&
+	drift_nft_calls == 1 &&
+	common.read_state(state_file)?.access?.v6_count == 1,
+	'changing list family (ipv4 -> auto) triggers reload_access_control and updates sets/cache even on HTTP 304');
+
+// Verify warnings propagation from reload_access_control in update_lists (domain update triggers full reload + Fake-IP warning)
+let uci_dom_warn = uci_u1_auto +
+	"\nconfig list_source 'u_dom'\n\toption name 'UDom'\n\toption type 'url'\n\toption format 'domain'\n\toption enabled '1'\n\toption url 'https://example.com/udom.txt'\n" +
+	"config access_rule 'r_udom'\n\toption name 'R UDom'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'u_dom'\n\toption policy 'block'\n";
+check(common.atomic_write(conf_dir + '/nimbus', uci_dom_warn, 0644), 'add u_dom for warnings propagation test');
+let upd_dom_warn = lu.update_lists('u_dom', {
+	...list_opts,
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], 'ads.warn.example\n', 0600);
+		return 0;
+	}
+});
+check(upd_dom_warn.ok === true &&
+	type(upd_dom_warn.warnings) == 'array' &&
+	length(filter(upd_dom_warn.warnings, (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1,
+	'update_lists propagates warnings array from reload_access_control');
+
+// 16.4 compute_dnsmasq_bin_sig & try_get_cached_dnsmasq_nftset invalidation via fs.stat
+let mock_dnsmasq = work_dir + '/mock-dnsmasq';
+let dns_cache_opts = {
+	dnsmasq_bin: mock_dnsmasq,
+	state_file: state_file,
+	write_cache: true
+};
+fs.unlink(mock_dnsmasq);
+let miss_none = lu.try_get_cached_dnsmasq_nftset(dns_cache_opts);
+check(miss_none.hit === true && miss_none.nftset === false && lu.compute_dnsmasq_bin_sig(dns_cache_opts) === null,
+	'missing dnsmasq binary returns sig=null and nftset=false');
+
+check(common.atomic_write(mock_dnsmasq, '#!/bin/sh\necho "Dnsmasq version 2.90"\necho "Compile time options: IPv6 GNU-getopt no-DBus"\n', 0755),
+	'create mock minimal dnsmasq without nftset');
+check(lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === false,
+	'installing minimal dnsmasq invalidates null dnsmasq_sig cache');
+check(lu.resolve_dnsmasq_nftset(dns_cache_opts) === false &&
+	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === true &&
+	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === false,
+	'resolve_dnsmasq_nftset probes minimal dnsmasq and caches nftset=false with binary stat sig');
+
+check(common.atomic_write(mock_dnsmasq, '#!/bin/sh\necho "Dnsmasq version 2.90 (full)"\necho "Compile time options: IPv6 GNU-getopt no-DBus nftset"\n', 0755),
+	'replace mock dnsmasq with dnsmasq-full supporting nftset');
+check(lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === false,
+	'replacing dnsmasq with dnsmasq-full immediately invalidates cached dnsmasq_sig via fs.stat');
+check(lu.resolve_dnsmasq_nftset(dns_cache_opts) === true &&
+	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === true &&
+	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === true,
+	'resolve_dnsmasq_nftset re-probes dnsmasq-full and caches nftset=true');
+
+fs.unlink(mock_dnsmasq);
+check(lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === false,
+	'removing dnsmasq-full immediately invalidates nftset=true back to false');
+
+// Verify collect_access_model(ip_sets_only=true) skips parsing cached active domain list files while preserving summary.domain_count
+let ip_only_model = lu.collect_access_model(null, { ...list_opts, ip_sets_only: true });
+check(ip_only_model.source_entries.u_dom.trusted === false &&
+	length(ip_only_model.source_entries.u_dom.domains) == 0 &&
+	ip_only_model.summary.domain_count == 1,
+	'collect_access_model(ip_sets_only=true) skips reading cached active domain list while preserving summary.domain_count');
 
 printf('test_list_updater.uc: %d assertions passed\n', passed);

@@ -386,10 +386,12 @@ let no_nftset_comp = dns.compile_acl_dns(shadow_uci, {
 	mode: 'none',
 	dnsmasq_has_nftset: false
 });
-check(index(no_nftset_comp.content, 'local=/ads.org/\n') >= 0 &&
+check(no_nftset_comp.domain_count == 2 &&
+	index(no_nftset_comp.content, 'server=/sub.ads.org/#\n') >= 0 &&
+	index(no_nftset_comp.content, 'local=/ads.org/\n') >= 0 &&
 	index(no_nftset_comp.content, 'nftset=') < 0 &&
 	length(filter(no_nftset_comp.warnings, (w) => index(w, 'lacks nftset support') >= 0)) == 1,
-	'without nftset support, block domains still emit local=/.../ while bypass/proxy domains emit warning');
+	'without nftset support, domain_count counts only emitted block + exempt domains (2) and skips unapplied bypass/proxy domains');
 
 // 9d. Line length batching <= 480 bytes for large domain list_source
 let many_domains = [];
@@ -548,5 +550,45 @@ let res_multi_restore = dns.restore_dns({
 check(res_multi_restore.ok === true &&
 	fs.stat(custom_cdir + '/' + common.DNSMASQ_ACL_FILENAME) == null,
 	'restore_dns cleans up 99-nimbus-acl.conf from custom dhcp.<sec>.confdir');
+
+// 10. Commit 3 hardening: reject missing source_entries when active domain list rule exists across compile_acl_dns, sync_acl_dns, and apply_dns
+let dom_list_uci = {
+	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
+	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	access: { enabled: '1' },
+	ad_src: { '.type': 'list_source', format: 'domain', enabled: '1' },
+	r_ad_list: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'ad_src', proto: 'all', policy: 'block' }
+};
+let miss_comp = dns.compile_acl_dns(dom_list_uci, { mode: 'none', dnsmasq_has_nftset: true });
+check(miss_comp.ok === false && miss_comp.code == common.ERR_INVALID_ARG &&
+	index(miss_comp.error || '', 'source_entries is required') >= 0,
+	'compile_acl_dns rejects missing source_entries when domain list rule is active');
+
+let miss_sync = dns.sync_acl_dns(dom_list_uci, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	acl_conf_dir: custom_cdir,
+	skip_reload: true
+});
+check(miss_sync.ok === false && miss_sync.code == common.ERR_INVALID_ARG,
+	'sync_acl_dns propagates missing source_entries error');
+
+let miss_apply_bkp = work_dir + '/miss_apply_bkp.json';
+let miss_apply_sb = dns.apply_dns(dom_list_uci, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	backup_path: miss_apply_bkp,
+	skip_reload: true
+});
+let miss_apply_none = dns.apply_dns({ ...dom_list_uci, dns: { mode: 'none' } }, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	backup_path: miss_apply_bkp,
+	skip_reload: true
+});
+check(miss_apply_sb.ok === false && miss_apply_sb.code == common.ERR_INVALID_ARG &&
+	miss_apply_none.ok === false && miss_apply_none.code == common.ERR_INVALID_ARG &&
+	fs.stat(miss_apply_bkp) == null,
+	'apply_dns (singbox & none) rejects missing source_entries atomically before writing dns_backup.json');
 
 printf('test_dns_manager.uc: %d assertions passed\n', passed);

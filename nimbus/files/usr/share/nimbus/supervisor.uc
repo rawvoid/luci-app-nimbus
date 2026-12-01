@@ -581,6 +581,8 @@ function cmd_prepare_start(paths, is_reload) {
 		acl_direct_dns: pre_acl_direct_dns,
 		source_entries: acc_model.source_entries,
 		mode: 'tproxy_redirect',
+		reset_counters: !is_reload,
+		force_apply: (fs.stat(paths.list_sets_file) != null),
 		group_file: paths.group_file,
 		output_path: paths.rules_file,
 		nft_bin: paths.nft_bin,

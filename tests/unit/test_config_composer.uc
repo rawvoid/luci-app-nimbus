@@ -553,7 +553,9 @@ let sup_state = sup_run + '/state.json';
 let sup_cfg = sup_run + '/config.json';
 let sup_rules = sup_run + '/rules.nft';
 let sup_pid = sup_run + '/sing-box.pid';
+let sup_group = sup_run + '/group_empty';
 common.ensure_dir(sup_run, 0755);
+common.atomic_write(sup_group, 'root:x:0:\n', 0644);
 common.write_json_atomic(pu_prof_dir + '/sub_used.json', sub_b_doc, 0644);
 common.atomic_write(sup_pid, (fs.readlink('/proc/self') || '1') + '\n', 0644);
 
@@ -579,6 +581,10 @@ let run_sup = (arg) => {
 			NIMBUS_LOCK_FILE: sup_run + '/nimbus.lock',
 			NIMBUS_RULES_FILE: sup_rules,
 			NIMBUS_LOG_FILE: sup_run + '/nimbus.log',
+			NIMBUS_DNS_BACKUP_FILE: sup_run + '/dns_backup.json',
+			NIMBUS_LOCAL_LISTS_DIR: sup_run + '/lists_local',
+			NIMBUS_CACHE_LISTS_DIR: sup_run + '/lists_cache',
+			NIMBUS_GROUP_FILE: sup_group,
 			NIMBUS_CHECK_DIR: check_dir,
 			NIMBUS_NFT_CHECK_ONLY: '1',
 			NIMBUS_SKIP_ROUTES: '1'
@@ -905,8 +911,8 @@ check(imp_auto.ok === true &&
 	'import_from_singbox strips auto-injected nimbus-dns-in/nimbus-redirect-in rules so re-compose with dns.mode=none passes sing-box check');
 
 let eff_with_mixed = cc.deep_clone(auto_rules_build.config);
-push(eff_with_mixed.dns.rules, { inbound: [ 'nimbus-dns-in' ], action: 'route', server: 'dns-direct' });
-push(eff_with_mixed.dns.rules, { inbound: [ 'mixed-in', 'nimbus-dns-in' ], domain_suffix: [ 'test.local' ], action: 'route', server: 'dns-direct' });
+push(eff_with_mixed.dns.rules, { inbound: [ 'nimbus-dns-in' ], action: 'route', server: 'dns-cn' });
+push(eff_with_mixed.dns.rules, { inbound: [ 'mixed-in', 'nimbus-dns-in' ], domain_suffix: [ 'test.local' ], action: 'route', server: 'dns-cn' });
 push(eff_with_mixed.route.rules, { inbound: [ 'mixed-in', 'nimbus-redirect-in' ], action: 'sniff' });
 push(eff_with_mixed.route.rules, {
 	type: 'logical',

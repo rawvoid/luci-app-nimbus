@@ -57,12 +57,57 @@ function hash_id_suffix(s) {
 }
 
 function sanitize_set_token(raw_id) {
-	let clean = replace('' + (raw_id || 'id'), /[^A-Za-z0-9_]/g, '_');
+	if (raw_id != null && type(raw_id) != 'string' && type(raw_id) != 'int')
+		die(sprintf('sanitize_set_token: expected string or int id, got %s', type(raw_id)));
+	let str_id = (raw_id != null && raw_id !== '') ? ('' + raw_id) : 'id';
+	let clean = replace(str_id, /[^A-Za-z0-9_]/g, '_');
 	if (length(clean) == 0)
 		clean = 'id';
 	if (length(clean) > 40)
-		clean = substr(clean, 0, 26) + '_' + hash_id_suffix('' + raw_id);
+		clean = substr(clean, 0, 26) + '_' + hash_id_suffix(str_id);
 	return clean;
+}
+
+function to_nonneg_int(v) {
+	if (type(v) == 'int')
+		return (v >= 0) ? v : 0;
+	if (type(v) == 'string' && match(v, /^[0-9]+$/)) {
+		let n = int(v, 10);
+		return (!common.isnan(n) && n >= 0) ? n : 0;
+	}
+	return 0;
+}
+
+function format_counter_decl(name, ctrs) {
+	let entry = (type(ctrs) == 'object') ? ctrs[name] : null;
+	let pkts = 0;
+	let bytes = 0;
+	if (type(entry) == 'array') {
+		pkts = to_nonneg_int(entry[0]);
+		bytes = to_nonneg_int(entry[1]);
+	} else if (type(entry) == 'object') {
+		pkts = to_nonneg_int(entry.packets);
+		bytes = to_nonneg_int(entry.bytes);
+	}
+	if (pkts > 0 || bytes > 0)
+		return sprintf('\tcounter %s { packets %d bytes %d }', name, pkts, bytes);
+	return sprintf('\tcounter %s {}', name);
+}
+
+function has_nonzero_counters(ctrs) {
+	if (type(ctrs) != 'object')
+		return false;
+	for (let cname in [ 'tcp_proxied', 'udp_proxied', 'acl_blocked', 'lockdown_dropped' ]) {
+		let entry = ctrs[cname];
+		if (type(entry) == 'array') {
+			if (to_nonneg_int(entry[0]) > 0 || to_nonneg_int(entry[1]) > 0)
+				return true;
+		} else if (type(entry) == 'object') {
+			if (to_nonneg_int(entry.packets) > 0 || to_nonneg_int(entry.bytes) > 0)
+				return true;
+		}
+	}
+	return false;
 }
 
 function make_src_set_names(list_id) {
@@ -665,6 +710,59 @@ function parse_access_rules(uci_cfg, opts) {
 	return compiled;
 }
 
+function has_active_list_rules(uci_cfg, opts, want_fmt) {
+	let options = opts || {};
+	let acc = uci_cfg?.access || {};
+	let acc_enabled = (options.access_enabled != null)
+		? (options.access_enabled !== false && options.access_enabled != '0')
+		: (acc.enabled != '0' && acc.enabled !== false);
+	if (!acc_enabled)
+		return false;
+
+	let raw_rules = [];
+	let explicit_rules = (type(options.access_rules) == 'array');
+	if (explicit_rules) {
+		for (let r in options.access_rules) {
+			if (type(r) == 'object')
+				push(raw_rules, r);
+		}
+	} else {
+		for (let item in common.collect_ordered_sections(uci_cfg, 'access_rule'))
+			push(raw_rules, item.section);
+	}
+
+	for (let sec in raw_rules) {
+		if (sec.enabled == '0' || sec.enabled === false)
+			continue;
+		if (lc(trim('' + (sec.match_type || ''))) != 'list')
+			continue;
+		let list_id = trim('' + (sec.list_id || ''));
+		if (length(list_id) == 0)
+			continue;
+
+		let uci_src = uci_cfg?.[list_id];
+		if (type(uci_src) == 'object' && uci_src['.type'] == 'list_source') {
+			if (uci_src.enabled == '0' || uci_src.enabled === false)
+				continue;
+			let fmt = lc(trim('' + (uci_src.format || 'ip')));
+			if (fmt != 'domain')
+				fmt = 'ip';
+			if (want_fmt != null && fmt != want_fmt)
+				continue;
+			return true;
+		} else if (explicit_rules && uci_src == null) {
+			let fmt = lc(trim('' + (sec.format || 'ip')));
+			if (fmt != 'domain')
+				fmt = 'ip';
+			if (want_fmt != null && fmt != want_fmt)
+				continue;
+			return true;
+		}
+	}
+
+	return false;
+}
+
 function append_nfproto_guard(out, ipv4_enable, ipv6_enable) {
 	if (!ipv6_enable)
 		push(out, '\t\tmeta nfproto != ipv4 return');
@@ -830,7 +928,7 @@ function sanitize_host_ip(raw_val, ipv4_enable, ipv6_enable) {
 		}
 		if (all_zero && (b[15] == 0 || b[15] == 1))
 			return null;
-		if (b[0] == 0xff || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) || (b[0] == 0xfc && (b[1] & 0xc0) == 0x00))
+		if (b[0] == 0xff || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) || (b[0] & 0xfe) == 0xfc)
 			return null;
 		return { family: 6, ip: arrtoip(b) };
 	}
@@ -889,6 +987,7 @@ function generate_rules(opts) {
 	let fakeip_v6 = filter_ip_list(options.fakeip_v6 ?? ctx?.fakeip?.ipv6, 6);
 	let source_map = (type(options.source_entries) == 'object') ? options.source_entries : {};
 	let preserved_dom = (type(options.preserved_dom_sets) == 'object') ? options.preserved_dom_sets : {};
+	let preserved_counters = (type(options.preserved_counters) == 'object') ? options.preserved_counters : null;
 
 	let interval_flags = [ 'flags interval', 'auto-merge' ];
 	let dom_flags = [ 'flags timeout', 'timeout 2h' ];
@@ -917,12 +1016,16 @@ function generate_rules(opts) {
 			let src_data = source_map[r.list_id] || {};
 			if (ipv4_enable && !exists(declared_sets, r.set_v4)) {
 				declared_sets[r.set_v4] = true;
-				let elems4 = filter_source_ip_list(src_data.v4, 4);
+				let elems4 = (src_data.trusted === true)
+					? ((type(src_data.v4) == 'array') ? src_data.v4 : [])
+					: filter_source_ip_list(src_data.v4, 4);
 				push(out, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, elems4, false));
 			}
 			if (ipv6_enable && !exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
-				let elems6 = filter_source_ip_list(src_data.v6, 6);
+				let elems6 = (src_data.trusted === true)
+					? ((type(src_data.v6) == 'array') ? src_data.v6 : [])
+					: filter_source_ip_list(src_data.v6, 6);
 				push(out, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, elems6, false));
 			}
 		} else if (r.match_type == 'ip') {
@@ -964,10 +1067,10 @@ function generate_rules(opts) {
 		}
 	}
 
-	push(out, '\tcounter tcp_proxied {}');
-	push(out, '\tcounter udp_proxied {}');
-	push(out, '\tcounter acl_blocked {}');
-	push(out, '\tcounter lockdown_dropped {}');
+	push(out, format_counter_decl('tcp_proxied', preserved_counters));
+	push(out, format_counter_decl('udp_proxied', preserved_counters));
+	push(out, format_counter_decl('acl_blocked', preserved_counters));
+	push(out, format_counter_decl('lockdown_dropped', preserved_counters));
 
 	let has_proxy_dev = false;
 	let has_block_dev = false;
@@ -1301,14 +1404,19 @@ function generate_rules(opts) {
 	}
 	push(out, '\t}');
 
-	// forward_acl: instant TCP RST / ICMP admin-prohibited rejection for ct mark == 0x30 + non-TCP/UDP 0x20 leak guard
+	// forward_acl: instant TCP RST / ICMP admin-prohibited rejection for ct mark == 0x30 + Fake-IP & non-TCP/UDP/ICMP 0x20 leak guard
 	if (has_any_block || (need_traffic_eval && has_any_proxy)) {
 		push(out, '');
 		push(out, '\tchain forward_acl {');
 		push(out, '\t\ttype filter hook forward priority filter - 1; policy accept;');
 		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
-		if (need_traffic_eval && has_any_proxy)
-			push(out, '\t\tct mark & 0x30 == 0x20 meta l4proto != { tcp, udp } reject with icmpx type admin-prohibited');
+		if (need_traffic_eval && has_any_proxy) {
+			if (ipv4_enable && length(fakeip_v4) > 0)
+				push(out, '\t\tct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject with icmpx type admin-prohibited');
+			if (ipv6_enable && length(fakeip_v6) > 0)
+				push(out, '\t\tct mark & 0x30 == 0x20 ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited');
+			push(out, '\t\tct mark & 0x30 == 0x20 meta l4proto != { tcp, udp, icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
+		}
 		if (has_any_block) {
 			push(out, '\t\tct mark & 0x30 != 0x30 return');
 			push(out, '\t\tmeta l4proto tcp counter name "acl_blocked" reject with tcp reset');
@@ -1550,50 +1658,62 @@ function snapshot_dynamic_dom_sets(opts) {
 		return {};
 
 	let excluded = build_exclude_dom_map(options.exclude_dom_sets);
-	let nft_bin = get_nft_bin(options);
-
+	let wanted_map = null;
 	if (type(options.target_dom_sets) == 'array') {
-		let wanted = [];
-		let wanted_map = {};
+		wanted_map = {};
+		let wanted_count = 0;
 		for (let sname in options.target_dom_sets) {
 			if (type(sname) == 'string' && match(sname, /^dom_[A-Za-z0-9_]+_v[46]$/) &&
 				!excluded[sname] && !wanted_map[sname]) {
 				wanted_map[sname] = true;
-				push(wanted, sname);
+				wanted_count++;
 			}
 		}
-		if (length(wanted) == 0)
+		if (wanted_count == 0)
 			return {};
-
-		if (length(wanted) <= 8) {
-			let combined = {};
-			for (let sname in wanted) {
-				let r = run_nft_cmd([ nft_bin, '-j', 'list', 'set', 'inet', 'nimbus', sname ], options);
-				if (r.rc != 0)
-					continue;
-				let part = parse_dynamic_dom_snapshot(r.output, excluded);
-				if (part[sname])
-					combined[sname] = part[sname];
-			}
-			return combined;
-		}
-
-		let res_all = run_nft_cmd([ nft_bin, '-j', 'list', 'sets', 'table', 'inet', 'nimbus' ], options);
-		if (res_all.rc != 0)
-			return {};
-		let parsed_all = parse_dynamic_dom_snapshot(res_all.output, excluded);
-		let filtered = {};
-		for (let sname in wanted) {
-			if (parsed_all[sname])
-				filtered[sname] = parsed_all[sname];
-		}
-		return filtered;
 	}
 
-	let res = run_nft_cmd([ nft_bin, '-j', 'list', 'sets', 'table', 'inet', 'nimbus' ], options);
-	if (res.rc != 0)
+	let nft_bin = get_nft_bin(options);
+	let res_terse = run_nft_cmd([ nft_bin, '-j', '-t', 'list', 'sets', 'table', 'inet', 'nimbus' ], options);
+	if (res_terse.rc != 0 || type(res_terse.output) != 'string' || length(trim(res_terse.output)) == 0)
 		return {};
-	return parse_dynamic_dom_snapshot(res.output, excluded);
+
+	let parsed_terse = null;
+	try {
+		parsed_terse = json(res_terse.output);
+	} catch (e) {
+		return {};
+	}
+	if (type(parsed_terse?.nftables) != 'array')
+		return {};
+
+	let existing_dom_sets = [];
+	let seen_sets = {};
+	for (let entry in parsed_terse.nftables) {
+		let s = entry?.set;
+		if (type(s) != 'object' || s.table != 'nimbus' || type(s.name) != 'string')
+			continue;
+		if (!match(s.name, /^dom_[A-Za-z0-9_]+_v[46]$/) || excluded[s.name] === true || seen_sets[s.name])
+			continue;
+		if (wanted_map != null && !wanted_map[s.name])
+			continue;
+		seen_sets[s.name] = true;
+		push(existing_dom_sets, s.name);
+	}
+
+	if (length(existing_dom_sets) == 0)
+		return {};
+
+	let combined = {};
+	for (let sname in existing_dom_sets) {
+		let r = run_nft_cmd([ nft_bin, '-j', 'list', 'set', 'inet', 'nimbus', sname ], options);
+		if (r.rc != 0)
+			continue;
+		let part = parse_dynamic_dom_snapshot(r.output, excluded);
+		if (part[sname])
+			combined[sname] = part[sname];
+	}
+	return combined;
 }
 
 function parse_set_elem_count(raw_input, expected_name) {
@@ -1682,20 +1802,201 @@ function collect_target_dom_sets(options) {
 	return needed;
 }
 
-function apply_rules(opts) {
+function table_exists(opts) {
 	let options = opts || {};
-	let gen_opts = options;
-	if (options.preserved_dom_sets == null && options.dry_run !== true && options.check_only !== true) {
-		let target_dom_sets = options.target_dom_sets ?? collect_target_dom_sets(options);
-		let snap = snapshot_dynamic_dom_sets({ ...options, target_dom_sets: target_dom_sets });
-		if (length(keys(snap)) > 0)
-			gen_opts = { ...options, preserved_dom_sets: snap };
+	if (options.dry_run === true)
+		return true;
+	let nft_bin = get_nft_bin(options);
+	let res = run_nft_cmd([ nft_bin, '-j', 'list', 'counters', 'table', 'inet', 'nimbus' ], options);
+	return (res.rc == 0);
+}
+
+function parse_counters(raw_input) {
+	let result = {
+		ok: true,
+		tcp_packets: 0,
+		tcp_bytes: 0,
+		udp_packets: 0,
+		udp_bytes: 0,
+		tun_packets: 0,
+		tun_bytes: 0,
+		acl_blocked_packets: 0,
+		acl_blocked_bytes: 0,
+		lockdown_rejected_packets: 0,
+		lockdown_rejected_bytes: 0,
+		lockdown_dropped_packets: 0,
+		lockdown_dropped_bytes: 0
+	};
+
+	let parsed = null;
+	if (type(raw_input) == 'string') {
+		if (length(trim(raw_input)) == 0)
+			return result;
+		try {
+			parsed = json(raw_input);
+		} catch (e) {
+			return { ...result, ok: false, code: common.ERR_VALIDATE_FAILED, error: 'invalid nft JSON output' };
+		}
+	} else if (type(raw_input) == 'object') {
+		parsed = raw_input;
+	} else {
+		return result;
 	}
 
-	let script = generate_rules(gen_opts);
-	let out_path = options.output_path || common.RULES_NFT_FILE;
+	let entries = parsed?.nftables;
+	if (type(entries) != 'array')
+		return result;
 
-	if (options.dry_run === true) {
+	let named_tcp_p = 0, named_tcp_b = 0;
+	let named_udp_p = 0, named_udp_b = 0;
+	let named_tun_p = 0, named_tun_b = 0;
+	let named_blk_p = 0, named_blk_b = 0;
+	let named_lock_p = 0, named_lock_b = 0;
+
+	let rule_tcp_p = 0, rule_tcp_b = 0;
+	let rule_udp_p = 0, rule_udp_b = 0;
+	let rule_blk_p = 0, rule_blk_b = 0;
+	let rule_lock_p = 0, rule_lock_b = 0;
+
+	for (let entry in entries) {
+		if (type(entry) != 'object')
+			continue;
+
+		if (type(entry.counter) == 'object') {
+			let c = entry.counter;
+			if (c.table != null && c.table != 'nimbus')
+				continue;
+			let pkts = to_nonneg_int(c.packets);
+			let bytes = to_nonneg_int(c.bytes);
+			let cname = c.name || '';
+
+			if (cname == 'tcp_proxied' || cname == 'tcp') {
+				named_tcp_p += pkts;
+				named_tcp_b += bytes;
+			} else if (cname == 'udp_proxied' || cname == 'udp') {
+				named_udp_p += pkts;
+				named_udp_b += bytes;
+			} else if (cname == 'tun_proxied' || cname == 'tun') {
+				named_tun_p += pkts;
+				named_tun_b += bytes;
+			} else if (cname == 'acl_blocked') {
+				named_blk_p += pkts;
+				named_blk_b += bytes;
+			} else if (cname == 'lockdown_dropped' || cname == 'lockdown_rejected' || cname == 'lockdown') {
+				named_lock_p += pkts;
+				named_lock_b += bytes;
+			}
+		}
+
+		if (type(entry.rule) == 'object') {
+			let r = entry.rule;
+			if (r.table != null && r.table != 'nimbus')
+				continue;
+			let chain = r.chain || '';
+			if (type(r.expr) != 'array')
+				continue;
+
+			for (let ex in r.expr) {
+				if (type(ex) != 'object' || type(ex.counter) != 'object')
+					continue;
+				let pkts = to_nonneg_int(ex.counter.packets);
+				let bytes = to_nonneg_int(ex.counter.bytes);
+
+				if (chain == 'prerouting_tcp' || chain == 'output_tcp') {
+					rule_tcp_p += pkts;
+					rule_tcp_b += bytes;
+				} else if (chain == 'tproxy_udp_v4' || chain == 'tproxy_udp_v6') {
+					rule_udp_p += pkts;
+					rule_udp_b += bytes;
+				} else if (chain == 'forward_acl') {
+					rule_blk_p += pkts;
+					rule_blk_b += bytes;
+				} else if (chain == 'forward_lockdown' || chain == 'forward_lockdown_eval') {
+					rule_lock_p += pkts;
+					rule_lock_b += bytes;
+				}
+			}
+		}
+	}
+
+	result.tcp_packets = max(named_tcp_p, rule_tcp_p);
+	result.tcp_bytes = max(named_tcp_b, rule_tcp_b);
+	result.udp_packets = max(named_udp_p, rule_udp_p);
+	result.udp_bytes = max(named_udp_b, rule_udp_b);
+	result.tun_packets = named_tun_p;
+	result.tun_bytes = named_tun_b;
+	result.acl_blocked_packets = max(named_blk_p, rule_blk_p);
+	result.acl_blocked_bytes = max(named_blk_b, rule_blk_b);
+
+	let lock_p = max(named_lock_p, rule_lock_p);
+	let lock_b = max(named_lock_b, rule_lock_b);
+	result.lockdown_rejected_packets = lock_p;
+	result.lockdown_rejected_bytes = lock_b;
+	result.lockdown_dropped_packets = lock_p;
+	result.lockdown_dropped_bytes = lock_b;
+
+	return result;
+}
+
+function has_named_counter_entry(raw_output) {
+	if (type(raw_output) != 'string' || length(trim(raw_output)) == 0)
+		return false;
+	try {
+		let parsed = json(raw_output);
+		if (type(parsed?.nftables) != 'array')
+			return false;
+		for (let entry in parsed.nftables) {
+			if (type(entry?.counter) == 'object')
+				return true;
+		}
+	} catch (e) {
+		return false;
+	}
+	return false;
+}
+
+function get_counters(opts) {
+	if (type(opts) == 'string' || (type(opts) == 'object' && exists(opts, 'nftables')))
+		return parse_counters(opts);
+
+	let options = opts || {};
+	if (options.raw_json != null)
+		return parse_counters(options.raw_json);
+
+	let nft_bin = get_nft_bin(options);
+	let res = run_nft_cmd([ nft_bin, '-j', 'list', 'counters', 'table', 'inet', 'nimbus' ], options);
+	if (res.rc != 0) {
+		let err_lc = lc(res.output || '');
+		if (index(err_lc, 'no such file or directory') >= 0 || index(err_lc, 'does not exist') >= 0)
+			return parse_counters(null);
+		res = run_nft_cmd([ nft_bin, '-j', '-t', 'list', 'table', 'inet', 'nimbus' ], options);
+		if (res.rc != 0)
+			return parse_counters(null);
+	} else if (!has_named_counter_entry(res.output)) {
+		res = run_nft_cmd([ nft_bin, '-j', '-t', 'list', 'table', 'inet', 'nimbus' ], options);
+		if (res.rc != 0)
+			return parse_counters(null);
+	}
+
+	return parse_counters(res.output);
+}
+
+function apply_rules(opts) {
+	let options = opts || {};
+	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	if (options.source_entries == null && has_active_list_rules(uci_cfg, options, 'ip')) {
+		return {
+			ok: false,
+			code: common.ERR_INVALID_ARG,
+			error: 'source_entries is required when IP list access rules are active'
+		};
+	}
+
+	let base_opts = (options.uci != null) ? options : { ...options, uci: uci_cfg };
+	let out_path = base_opts.output_path || common.RULES_NFT_FILE;
+
+	if (base_opts.dry_run === true) {
+		let script = generate_rules(base_opts);
 		if (!common.atomic_write(out_path, script, 0600)) {
 			return {
 				ok: false,
@@ -1706,8 +2007,100 @@ function apply_rules(opts) {
 		return { ok: true, rules: script, output_path: out_path };
 	}
 
+	if (base_opts.check_only === true) {
+		let script = generate_rules(base_opts);
+		let tmp_path = common.next_tmp_path(out_path);
+		if (!common.atomic_write(tmp_path, script, 0600)) {
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: sprintf('failed to stage nftables rules at %s', tmp_path)
+			};
+		}
+
+		let nft_bin = get_nft_bin(base_opts);
+		let res = run_nft_cmd([ nft_bin, '-c', '-f', tmp_path ], base_opts);
+		if (res.rc != 0) {
+			fs.unlink(tmp_path);
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: length(res.output) > 0 ? res.output : sprintf('nft exited with code %d', res.rc),
+				rules: script,
+				output_path: out_path
+			};
+		}
+
+		if (!fs.rename(tmp_path, out_path)) {
+			fs.unlink(tmp_path);
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: sprintf('failed to commit nftables rules to %s', out_path),
+				rules: script,
+				output_path: out_path
+			};
+		}
+
+		return { ok: true, rules: script, output_path: out_path };
+	}
+
+	let structural_script = generate_rules({
+		...base_opts,
+		preserved_dom_sets: null,
+		preserved_counters: null
+	});
+
+	let excluded_map = build_exclude_dom_map(base_opts.exclude_dom_sets);
+	if (base_opts.force_apply !== true &&
+		base_opts.reset_counters !== true &&
+		base_opts.preserved_dom_sets == null &&
+		base_opts.preserved_counters == null &&
+		length(keys(excluded_map)) == 0) {
+		let prev_structural = fs.readfile(out_path);
+		if (type(prev_structural) == 'string' &&
+			prev_structural == structural_script &&
+			table_exists(base_opts)) {
+			return {
+				ok: true,
+				unchanged: true,
+				rules: structural_script,
+				output_path: out_path
+			};
+		}
+	}
+
+	let preserved_dom = base_opts.preserved_dom_sets;
+	if (preserved_dom == null) {
+		let target_dom_sets = base_opts.target_dom_sets ?? collect_target_dom_sets(base_opts);
+		preserved_dom = snapshot_dynamic_dom_sets({ ...base_opts, target_dom_sets: target_dom_sets });
+	}
+
+	let preserved_counters = base_opts.preserved_counters;
+	if (preserved_counters == null && base_opts.reset_counters !== true) {
+		let c = get_counters(base_opts);
+		if (c?.ok === true) {
+			preserved_counters = {
+				tcp_proxied: [ c.tcp_packets, c.tcp_bytes ],
+				udp_proxied: [ c.udp_packets, c.udp_bytes ],
+				acl_blocked: [ c.acl_blocked_packets, c.acl_blocked_bytes ],
+				lockdown_dropped: [ c.lockdown_rejected_packets, c.lockdown_rejected_bytes ]
+			};
+		}
+	}
+
+	let has_dom = (type(preserved_dom) == 'object' && length(keys(preserved_dom)) > 0);
+	let has_ctrs = has_nonzero_counters(preserved_counters);
+	let live_script = (has_dom || has_ctrs)
+		? generate_rules({
+			...base_opts,
+			preserved_dom_sets: preserved_dom,
+			preserved_counters: preserved_counters
+		})
+		: structural_script;
+
 	let tmp_path = common.next_tmp_path(out_path);
-	if (!common.atomic_write(tmp_path, script, 0600)) {
+	if (!common.atomic_write(tmp_path, live_script, 0600)) {
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
@@ -1715,34 +2108,30 @@ function apply_rules(opts) {
 		};
 	}
 
-	let nft_bin = get_nft_bin(options);
-	let argv = options.check_only
-		? [ nft_bin, '-c', '-f', tmp_path ]
-		: [ nft_bin, '-f', tmp_path ];
-	let res = run_nft_cmd(argv, options);
+	let nft_bin = get_nft_bin(base_opts);
+	let res = run_nft_cmd([ nft_bin, '-f', tmp_path ], base_opts);
+	fs.unlink(tmp_path);
 	if (res.rc != 0) {
-		fs.unlink(tmp_path);
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
 			error: length(res.output) > 0 ? res.output : sprintf('nft exited with code %d', res.rc),
-			rules: script,
+			rules: live_script,
 			output_path: out_path
 		};
 	}
 
-	if (!fs.rename(tmp_path, out_path)) {
-		fs.unlink(tmp_path);
+	if (!common.atomic_write(out_path, structural_script, 0600)) {
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
 			error: sprintf('failed to commit nftables rules to %s', out_path),
-			rules: script,
+			rules: live_script,
 			output_path: out_path
 		};
 	}
 
-	return { ok: true, rules: script, output_path: out_path };
+	return { ok: true, unchanged: false, rules: live_script, output_path: out_path };
 }
 
 function build_emergency_lockdown_rules() {
@@ -1825,15 +2214,6 @@ function apply_emergency_lockdown(opts) {
 function apply_lockdown(opts) {
 	let options = { ...(opts || {}), mode: 'lockdown' };
 	return apply_rules(options);
-}
-
-function table_exists(opts) {
-	let options = opts || {};
-	if (options.dry_run === true)
-		return true;
-	let nft_bin = get_nft_bin(options);
-	let res = run_nft_cmd([ nft_bin, '-j', 'list', 'counters', 'table', 'inet', 'nimbus' ], options);
-	return (res.rc == 0);
 }
 
 function delete_table(opts) {
@@ -2037,186 +2417,6 @@ function reload_iface_sets(uci_cfg, opts) {
 	});
 }
 
-function to_nonneg_int(v) {
-	if (type(v) == 'int')
-		return (v >= 0) ? v : 0;
-	if (type(v) == 'string' && match(v, /^[0-9]+$/)) {
-		let n = int(v, 10);
-		return (!common.isnan(n) && n >= 0) ? n : 0;
-	}
-	return 0;
-}
-
-function parse_counters(raw_input) {
-	let result = {
-		ok: true,
-		tcp_packets: 0,
-		tcp_bytes: 0,
-		udp_packets: 0,
-		udp_bytes: 0,
-		tun_packets: 0,
-		tun_bytes: 0,
-		acl_blocked_packets: 0,
-		acl_blocked_bytes: 0,
-		lockdown_rejected_packets: 0,
-		lockdown_rejected_bytes: 0,
-		lockdown_dropped_packets: 0,
-		lockdown_dropped_bytes: 0
-	};
-
-	let parsed = null;
-	if (type(raw_input) == 'string') {
-		if (length(trim(raw_input)) == 0)
-			return result;
-		try {
-			parsed = json(raw_input);
-		} catch (e) {
-			return { ...result, ok: false, code: common.ERR_VALIDATE_FAILED, error: 'invalid nft JSON output' };
-		}
-	} else if (type(raw_input) == 'object') {
-		parsed = raw_input;
-	} else {
-		return result;
-	}
-
-	let entries = parsed?.nftables;
-	if (type(entries) != 'array')
-		return result;
-
-	let named_tcp_p = 0, named_tcp_b = 0;
-	let named_udp_p = 0, named_udp_b = 0;
-	let named_tun_p = 0, named_tun_b = 0;
-	let named_blk_p = 0, named_blk_b = 0;
-	let named_lock_p = 0, named_lock_b = 0;
-
-	let rule_tcp_p = 0, rule_tcp_b = 0;
-	let rule_udp_p = 0, rule_udp_b = 0;
-	let rule_blk_p = 0, rule_blk_b = 0;
-	let rule_lock_p = 0, rule_lock_b = 0;
-
-	for (let entry in entries) {
-		if (type(entry) != 'object')
-			continue;
-
-		if (type(entry.counter) == 'object') {
-			let c = entry.counter;
-			if (c.table != null && c.table != 'nimbus')
-				continue;
-			let pkts = to_nonneg_int(c.packets);
-			let bytes = to_nonneg_int(c.bytes);
-			let cname = c.name || '';
-
-			if (cname == 'tcp_proxied' || cname == 'tcp') {
-				named_tcp_p += pkts;
-				named_tcp_b += bytes;
-			} else if (cname == 'udp_proxied' || cname == 'udp') {
-				named_udp_p += pkts;
-				named_udp_b += bytes;
-			} else if (cname == 'tun_proxied' || cname == 'tun') {
-				named_tun_p += pkts;
-				named_tun_b += bytes;
-			} else if (cname == 'acl_blocked') {
-				named_blk_p += pkts;
-				named_blk_b += bytes;
-			} else if (cname == 'lockdown_dropped' || cname == 'lockdown_rejected' || cname == 'lockdown') {
-				named_lock_p += pkts;
-				named_lock_b += bytes;
-			}
-		}
-
-		if (type(entry.rule) == 'object') {
-			let r = entry.rule;
-			if (r.table != null && r.table != 'nimbus')
-				continue;
-			let chain = r.chain || '';
-			if (type(r.expr) != 'array')
-				continue;
-
-			for (let ex in r.expr) {
-				if (type(ex) != 'object' || type(ex.counter) != 'object')
-					continue;
-				let pkts = to_nonneg_int(ex.counter.packets);
-				let bytes = to_nonneg_int(ex.counter.bytes);
-
-				if (chain == 'prerouting_tcp' || chain == 'output_tcp') {
-					rule_tcp_p += pkts;
-					rule_tcp_b += bytes;
-				} else if (chain == 'tproxy_udp_v4' || chain == 'tproxy_udp_v6') {
-					rule_udp_p += pkts;
-					rule_udp_b += bytes;
-				} else if (chain == 'forward_acl') {
-					rule_blk_p += pkts;
-					rule_blk_b += bytes;
-				} else if (chain == 'forward_lockdown' || chain == 'forward_lockdown_eval') {
-					rule_lock_p += pkts;
-					rule_lock_b += bytes;
-				}
-			}
-		}
-	}
-
-	result.tcp_packets = max(named_tcp_p, rule_tcp_p);
-	result.tcp_bytes = max(named_tcp_b, rule_tcp_b);
-	result.udp_packets = max(named_udp_p, rule_udp_p);
-	result.udp_bytes = max(named_udp_b, rule_udp_b);
-	result.tun_packets = named_tun_p;
-	result.tun_bytes = named_tun_b;
-	result.acl_blocked_packets = max(named_blk_p, rule_blk_p);
-	result.acl_blocked_bytes = max(named_blk_b, rule_blk_b);
-
-	let lock_p = max(named_lock_p, rule_lock_p);
-	let lock_b = max(named_lock_b, rule_lock_b);
-	result.lockdown_rejected_packets = lock_p;
-	result.lockdown_rejected_bytes = lock_b;
-	result.lockdown_dropped_packets = lock_p;
-	result.lockdown_dropped_bytes = lock_b;
-
-	return result;
-}
-
-function has_named_counter_entry(raw_output) {
-	if (type(raw_output) != 'string' || length(trim(raw_output)) == 0)
-		return false;
-	try {
-		let parsed = json(raw_output);
-		if (type(parsed?.nftables) != 'array')
-			return false;
-		for (let entry in parsed.nftables) {
-			if (type(entry?.counter) == 'object')
-				return true;
-		}
-	} catch (e) {
-		return false;
-	}
-	return false;
-}
-
-function get_counters(opts) {
-	if (type(opts) == 'string' || (type(opts) == 'object' && exists(opts, 'nftables')))
-		return parse_counters(opts);
-
-	let options = opts || {};
-	if (options.raw_json != null)
-		return parse_counters(options.raw_json);
-
-	let nft_bin = get_nft_bin(options);
-	let res = run_nft_cmd([ nft_bin, '-j', 'list', 'counters', 'table', 'inet', 'nimbus' ], options);
-	if (res.rc != 0) {
-		let err_lc = lc(res.output || '');
-		if (index(err_lc, 'no such file or directory') >= 0 || index(err_lc, 'does not exist') >= 0)
-			return parse_counters(null);
-		res = run_nft_cmd([ nft_bin, '-j', '-t', 'list', 'table', 'inet', 'nimbus' ], options);
-		if (res.rc != 0)
-			return parse_counters(null);
-	} else if (!has_named_counter_entry(res.output)) {
-		res = run_nft_cmd([ nft_bin, '-j', '-t', 'list', 'table', 'inet', 'nimbus' ], options);
-		if (res.rc != 0)
-			return parse_counters(null);
-	}
-
-	return parse_counters(res.output);
-}
-
 function device_pattern_matches(pat, dev) {
 	if (type(pat) != 'string' || type(dev) != 'string')
 		return false;
@@ -2370,6 +2570,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 const build_rules_nft = generate_rules;
 
 export {
+	sanitize_set_token,
 	make_src_set_names,
 	make_rule_set_names,
 	make_dom_set_names,
@@ -2380,6 +2581,7 @@ export {
 	resolve_skgid,
 	parse_device_rules,
 	parse_access_rules,
+	has_active_list_rules,
 	parse_port_elements,
 	parse_dynamic_dom_snapshot,
 	snapshot_dynamic_dom_sets,

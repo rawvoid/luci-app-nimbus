@@ -106,8 +106,10 @@ let log_file = run_dir + '/nimbus.log';
 let local_lists_dir = work_dir + '/lists/local';
 let cache_lists_dir = work_dir + '/lists/cache';
 let crontab_file = work_dir + '/crontab_root';
+let default_group_file = work_dir + '/group_default';
 check(common.ensure_dir(local_lists_dir, 0755), 'create local_lists_dir');
 check(common.ensure_dir(cache_lists_dir, 0755), 'create cache_lists_dir');
+check(common.atomic_write(default_group_file, 'root:x:0:\n', 0644), 'seed isolated default group file');
 check(common.atomic_write(local_lists_dir + '/custom_direct.txt', '1.1.8.0/24\n2400:3200::/32\n', 0644), 'seed custom_direct.txt');
 check(common.atomic_write(cache_lists_dir + '/cn_ipv4.txt', '1.0.1.0/24\n1.0.2.0/23\n', 0644), 'seed cn_ipv4.txt');
 
@@ -151,6 +153,8 @@ let sup_env = {
 	NIMBUS_LOCAL_LISTS_DIR: local_lists_dir,
 	NIMBUS_CACHE_LISTS_DIR: cache_lists_dir,
 	NIMBUS_CRONTAB_FILE: crontab_file,
+	NIMBUS_GROUP_FILE: default_group_file,
+	NIMBUS_DNS_BACKUP_FILE: work_dir + '/dns_backup.json',
 	NIMBUS_LOG_TIMER_MS: '40',
 	NIMBUS_KILL_GRACE_MS: '1000',
 	NIMBUS_SKIP_ROUTES: '1'

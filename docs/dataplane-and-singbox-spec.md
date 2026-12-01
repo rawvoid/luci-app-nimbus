@@ -47,14 +47,16 @@
 ### 2.1 生成铁律（防 `nft -f` 语法错误与内核边界故障）
 
 1. **空集合禁写 `elements`**：`nftables` 不允许 `elements = { }` 语法。当某 Set 为空时，必须省略 `elements = { ... }` 行，仅声明集合定义。
-2. **原子替换主表与动态域名 IP 无损保留**：
-   - 每次全量加载 `/var/run/nimbus/rules.nft` 时，文件顶部固定使用 `table inet nimbus` + `delete table inet nimbus` 两行幂等原子重建事务。
-   - **防客户端 DNS 缓存期漏匹配**：在执行删表重建（含 `running <-> lockdown` 切换）前，`nft_manager.uc` 先通过 `nft -j list sets table inet nimbus` 导出当前表中所有仍被引用的 `dom_<rule_id>_v4/v6` 动态集合内尚未过期的元素及其剩余 `expires` 秒数，并在新表声明中以 `<ip> timeout 2h expires <N>s` 原地回填。
+2. **原子替换主表、未变更快速跳过与动态状态（域名 IP + 具名计数器）无损保留**：
+   - 每次全量加载 `/var/run/nimbus/rules.nft` 时，文件顶部固定使用 `table inet nimbus` + `delete table inet nimbus` 两行幂等原子重建事务。`/var/run/nimbus/rules.nft` 始终持久化不含运行态动态元素与计数值的规范化结构脚本（供等价性比对与 `hotplug` `replay_rules_file` 自愈使用）。
+   - **未变更快速跳过（No-Op Skip）**：`apply_rules` 先生成规范化结构脚本并与上一次提交的 `rules.nft` 比对；若完全一致且内核中 `table inet nimbus` 已存在（同时未指定 `force_apply`、`reset_counters`、`exclude_dom_sets` 或显式快照覆盖），直接跳过 `nft -f` 重建。
+   - **防客户端 DNS 缓存期漏匹配（Terse 预筛选快照）**：在执行删表重建（含 `running <-> lockdown` 切换）前，`snapshot_dynamic_dom_sets` 先通过轻量级 `nft -j -t list sets table inet nimbus`（`terse` 模式，零元素导出，绝不导出大型静态区间集合）预筛选当前表中实际存在的 `dom_<rule_id>_v4/v6` 集合名，再仅对目标 `dom_*` 集合逐个执行 `nft -j list set inet nimbus <name>` 导出尚未过期的元素及剩余 `expires` 秒数，并在新表声明中以 `<ip> timeout 2h expires <N>s` 原地回填。
+   - **具名计数器跨重载保留**：重建已有表前（除非新启动服务传入 `reset_counters: true`），`nft_manager.uc` 先快照非零表级具名计数器（`tcp_proxied`、`udp_proxied`、`acl_blocked`、`lockdown_dropped`），并在新表加载脚本中以 `counter <name> { packets <P> bytes <B> }` 原地恢复，避免规则热重载或状态切换清零累计流量统计。
 3. **单一首包裁决链 + 2-bit 状态机架构（零多链规则重复、兼容 `nat` 限制与即时 `reject`）**：
    - `prerouting_dns`（可选，`hijack_lan_dns == '1'`）位于 `dstnat + 1`（`-99`）。
    - **`prerouting_acl`（`type filter hook prerouting priority dstnat + 2`，`-98`）** 为局域网流量的**唯一访问控制求值链**，统一完成设备规则、Fake-IP 保护、保留段/LAN/WAN 绕行、用户有序 `access_rule` 与 `access.default_policy` 求值，并将裁决写入 `ct mark` 掩码 `0x30`（`0x10`=直连、`0x20`=代理、`0x30`=阻断）。
    - **`prerouting_tcp`（`type nat hook prerouting priority dstnat + 3`，`-97`）** 仅包含 4 行，专责将 `ct mark & 0x30 == 0x20` 的新建 TCP 连接 `redirect to :$REDIRECT_PORT`。
-   - **`forward_acl`（`type filter hook forward priority filter - 1`）** 仅拦截 `ct mark & 0x30 == 0x30` 的阻断流量，对 TCP 发送 `reject with tcp reset`、其余协议发送 `reject with icmpx type admin-prohibited`（客户端 0.1ms 立即收到拒绝而不挂起转圈，且因位于 `forward` 链天然无法误杀本机管理流量）。
+   - **`forward_acl`（`type filter hook forward priority filter - 1`）** 在 `tproxy_redirect` 运行态下承担三项职责：① 当启用 Fake-IP 时拦截漏入转发链的 `ct mark & 0x30 == 0x20` 命中 `@fakeip_v4` / `@fakeip_v6` 报文（如 ping Fake-IP）；② 拦截 `ct mark & 0x30 == 0x20` 的非 TCP/UDP/ICMP 协议（`meta l4proto != { tcp, udp, icmp, ipv6-icmp }`）防止 GRE/ESP 等隧道协议直连泄漏，同时放行真实 IP 的 `ICMP` / `ICMPv6` 连通性诊断与 netwatch 探测；③ 拦截 `ct mark & 0x30 == 0x30` 的阻断流量（计入 `acl_blocked`），对 TCP 发送 `reject with tcp reset`、其余协议发送 `reject with icmpx type admin-prohibited`（客户端 0.1ms 立即收到拒绝而不挂起转圈，且因位于 `forward` 链天然无法误杀本机管理流量）。
    - `output_tcp`（`type nat hook output priority -98`）与 `output_udp`（`type route hook output priority mangle`）仅在 `global.proxy_local == '1'` 时生成，**仅参考目标 IP/域名的直连与代理规则，不应用局域网设备控制、端口过滤与 `block` 阻断规则**，杜绝路由器自身更新死锁。
 4. **`inet` 表中的 `redirect` / `tproxy` 与 `NFT_BREAK` 兜底语法**：
    - 每条含 `redirect` 或 `tproxy` 的规则显式携带传输层协议匹配；UDP 导流统一经 `tproxy_udp_v4` / `tproxy_udp_v6` 子链执行（先 `tproxy ... counter name "udp_proxied" accept`，尾随无条件 `drop`），隔断透明套接字缺失时的 `NFT_BREAK` 穿透。
@@ -210,10 +212,12 @@ table inet nimbus {
         meta nfproto ipv6 meta l4proto tcp counter name "tcp_proxied" redirect to :$REDIRECT_PORT
     }
 
-    # 访问控制阻断与非 TCP/UDP 代理防漏链（绝不触碰本机管理流量）
+    # 访问控制阻断、Fake-IP 非 TCP/UDP 拦截与非 TCP/UDP/ICMP 隧道防漏链（放行真实 IP ICMP/ICMPv6 诊断，绝不触碰本机管理流量）
     chain forward_acl {
         type filter hook forward priority filter - 1; policy accept;
-        ct mark & 0x30 == 0x20 meta l4proto != { tcp, udp } reject with icmpx type admin-prohibited
+        ct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject with icmpx type admin-prohibited
+        ct mark & 0x30 == 0x20 ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited
+        ct mark & 0x30 == 0x20 meta l4proto != { tcp, udp, icmp, ipv6-icmp } reject with icmpx type admin-prohibited
         ct mark & 0x30 != 0x30 return
         meta l4proto tcp counter name "acl_blocked" reject with tcp reset
         counter name "acl_blocked" reject with icmpx type admin-prohibited

@@ -114,7 +114,7 @@ check(bkp2.noresolv === null &&
 let dm_sb2 = get_dnsmasq_uci();
 check(dm_sb2.server[0] == '127.0.0.1#6053', 'second reload updates server port to 127.0.0.1#6053');
 
-// 3. Switch to mode='custom' / 'dnsmasq_upstream' preserves backup and restores original cachesize/dnssec
+// 3. Switch to mode='custom' preserves backup and restores original cachesize/dnssec
 let res_custom = dns.apply_dns({
 	dns: {
 		mode: 'custom',
@@ -139,7 +139,7 @@ check(dm_custom.noresolv == '1' &&
 	'custom mode sets custom_servers and restores original cachesize/dnssec from backup');
 
 let res_upstream = dns.setup_dns({
-	mode: 'dnsmasq_upstream',
+	mode: 'singbox',
 	effective_dns_port: 5354,
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
@@ -147,7 +147,7 @@ let res_upstream = dns.setup_dns({
 	runner: () => 0
 });
 check(res_upstream.ok === true && get_dnsmasq_uci().server[0] == '127.0.0.1#5354',
-	'dnsmasq_upstream mode forwards to 127.0.0.1#<port>');
+	'setup_dns in singbox mode forwards to 127.0.0.1#<port>');
 
 // 4. Lossless restore_dns restores original state and deletes dns_backup.json
 let restore_calls = [];
@@ -326,5 +326,227 @@ let res_reload_fail = dns.apply_dns({ dns: { mode: 'singbox', singbox_dns_port: 
 check(res_reload_fail.ok === false && res_reload_fail.code == common.ERR_INTERNAL && res_reload_fail.reloaded === false,
 	'apply_dns propagates non-zero dnsmasq reload exit code as error');
 dns.restore_dns({ uci_confdir: conf_dir, uci_savedir: save_dir, backup_path: backup_path, runner: () => 0 });
+
+// 9. Domain Access Control compiler (Top-Down Suffix Shadowing, nftset capability, 99-nimbus-acl.conf diff & cleanup)
+check(dns.parse_dnsmasq_nftset_support('Dnsmasq version 2.90\nCompile time options: IPv6 GNU-getopt no-DBus UBus no-i18n no-IDN DHCP DHCPv6 no-Lua TFTP conntrack ipset nftset auth cryptohash DNSSEC loop-detect inotify dumpfile\n') === true,
+	'parse_dnsmasq_nftset_support detects dnsmasq-full nftset support');
+check(dns.parse_dnsmasq_nftset_support('Dnsmasq version 2.90\nCompile time options: IPv6 GNU-getopt no-DBus UBus no-i18n no-IDN DHCP no-DHCPv6 no-Lua TFTP no-conntrack no-ipset no-nftset no-auth\n') === false,
+	'parse_dnsmasq_nftset_support detects no-nftset build');
+
+// 9a. Top-Down Suffix Shadowing under dns.mode='singbox':
+// Rule 1: api.cn.example.com -> proxy
+// Rule 2: cn.example.com -> bypass
+// Rule 3: sub.ads.org -> bypass
+// Rule 4: ads.org -> block
+// Rule 5: cn.example.com -> block (duplicate domain in lower priority rule must be ignored!)
+let shadow_uci = {
+	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	access: { enabled: '1', default_policy: 'proxy' },
+	r1: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'api.cn.example.com' ], policy: 'proxy' },
+	r2: { '.type': 'access_rule', '.index': 1, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'cn.example.com' ], policy: 'bypass' },
+	r3: { '.type': 'access_rule', '.index': 2, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'sub.ads.org' ], policy: 'bypass' },
+	r4: { '.type': 'access_rule', '.index': 3, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'ads.org' ], policy: 'block' },
+	r5: { '.type': 'access_rule', '.index': 4, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'cn.example.com' ], policy: 'block' }
+};
+let shadow_sb = dns.compile_acl_dns(shadow_uci, {
+	mode: 'singbox',
+	effective_dns_port: 5353,
+	wan_dns_servers: [ '223.5.5.5', '119.29.29.29' ],
+	dnsmasq_has_nftset: true
+});
+check(shadow_sb.domain_count == 4, 'compile_acl_dns deduplicates shadowed duplicate domain across rules');
+check(index(shadow_sb.content, 'nftset=/api.cn.example.com/4#inet#nimbus#dom_r1_v4,6#inet#nimbus#dom_r1_v6\n') >= 0 &&
+	index(shadow_sb.content, 'server=/api.cn.example.com/#\n') >= 0,
+	'higher-priority proxy subdomain overrides parent bypass domain via server=/sub/# back to default sing-box upstream');
+check(index(shadow_sb.content, 'nftset=/cn.example.com/4#inet#nimbus#dom_r2_v4,6#inet#nimbus#dom_r2_v6\n') >= 0 &&
+	index(shadow_sb.content, 'server=/cn.example.com/223.5.5.5\n') >= 0 &&
+	index(shadow_sb.content, 'local=/cn.example.com/') < 0,
+	'bypass domain in singbox mode uses direct WAN DNS + nftset and ignores lower-priority block duplicate');
+check(index(shadow_sb.content, 'nftset=/sub.ads.org/4#inet#nimbus#dom_r3_v4,6#inet#nimbus#dom_r3_v6\n') >= 0 &&
+	index(shadow_sb.content, 'server=/sub.ads.org/223.5.5.5\n') >= 0 &&
+	index(shadow_sb.content, 'local=/ads.org/\n') >= 0,
+	'higher-priority bypass subdomain overrides parent local=/ads.org/ NXDOMAIN rule');
+
+// 9b. Top-Down Suffix Shadowing under dns.mode='none': server=/sub/# overrides local=/parent/
+let shadow_none = dns.compile_acl_dns({
+	...shadow_uci,
+	dns: { mode: 'none' }
+}, {
+	mode: 'none',
+	dnsmasq_has_nftset: true
+});
+check(index(shadow_none.content, 'server=/sub.ads.org/#\n') >= 0 &&
+	index(shadow_none.content, 'local=/ads.org/\n') >= 0 &&
+	index(shadow_none.content, 'server=/cn.example.com/') < 0,
+	'dns.mode=none uses server=/sub/# to override parent block without rewriting unshadowed upstream servers');
+
+// 9c. Graceful degradation when dnsmasq lacks nftset: block rules still compile, bypass/proxy warn & skip nftset
+let no_nftset_comp = dns.compile_acl_dns(shadow_uci, {
+	mode: 'none',
+	dnsmasq_has_nftset: false
+});
+check(index(no_nftset_comp.content, 'local=/ads.org/\n') >= 0 &&
+	index(no_nftset_comp.content, 'nftset=') < 0 &&
+	length(filter(no_nftset_comp.warnings, (w) => index(w, 'lacks nftset support') >= 0)) == 1,
+	'without nftset support, block domains still emit local=/.../ while bypass/proxy domains emit warning');
+
+// 9d. Line length batching <= 480 bytes for large domain list_source
+let many_domains = [];
+for (let i = 1; i <= 80; i++)
+	push(many_domains, sprintf('host-%03d.long-subdomain-batch-check.example.com', i));
+let batch_comp = dns.compile_acl_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '0' },
+	dns: { mode: 'none' },
+	access: { enabled: '1' },
+	src_dom: { '.type': 'list_source', format: 'domain', enabled: '1' },
+	r_batch: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'src_dom', proto: 'all', policy: 'bypass' }
+}, {
+	mode: 'none',
+	dnsmasq_has_nftset: true,
+	source_entries: {
+		src_dom: { format: 'domain', enabled: true, domains: many_domains, v4: [], v6: [] }
+	}
+});
+let over_512 = false;
+for (let ln in split(batch_comp.content, '\n')) {
+	if (length(ln) > 512)
+		over_512 = true;
+}
+check(batch_comp.domain_count == 80 && !over_512 &&
+	index(batch_comp.content, '4#inet#nimbus#dom_r_batch_v4\n') >= 0 &&
+	index(batch_comp.content, '6#inet#nimbus#') < 0,
+	'domain list_source batches lines safely <= 512 bytes and respects ipv6_enable=0');
+
+// 9e. sync_acl_dns SHA256 diffing (restart on change, no-op on identical) and restore_dns cleanup in dns.mode='none'
+let acl_conf_dir = work_dir + '/dnsmasq.d';
+let acl_conf_file = acl_conf_dir + '/' + common.DNSMASQ_ACL_FILENAME;
+let sync_calls = [];
+let sync1 = dns.sync_acl_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	dns: { mode: 'none' },
+	access: { enabled: '1' },
+	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'ads.example.com' ], policy: 'block' }
+}, {
+	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
+	acl_conf_dir: acl_conf_dir,
+	dnsmasq_has_nftset: true,
+	skip_test: true,
+	runner: (argv) => {
+		push(sync_calls, join(' ', argv));
+		return 0;
+	}
+});
+check(sync1.ok === true && sync1.changed === true && sync1.reloaded === true &&
+	fs.stat(acl_conf_file) != null &&
+	length(sync_calls) == 1 && sync_calls[0] == '/etc/init.d/dnsmasq restart',
+	'sync_acl_dns writes 99-nimbus-acl.conf and restarts dnsmasq on content change');
+
+let sync2 = dns.sync_acl_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	dns: { mode: 'none' },
+	access: { enabled: '1' },
+	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'ads.example.com' ], policy: 'block' }
+}, {
+	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
+	acl_conf_dir: acl_conf_dir,
+	dnsmasq_has_nftset: true,
+	skip_test: true,
+	runner: (argv) => {
+		push(sync_calls, join(' ', argv));
+		return 0;
+	}
+});
+check(sync2.ok === true && sync2.changed === false && sync2.reloaded === false && length(sync_calls) == 1,
+	'sync_acl_dns skips file write and dnsmasq restart when SHA256 is unchanged');
+
+let restore_none_calls = [];
+let restore_acl_only = dns.restore_dns({
+	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
+	backup_path: backup_path,
+	acl_conf_dir: acl_conf_dir,
+	runner: (argv) => {
+		push(restore_none_calls, join(' ', argv));
+		return 0;
+	}
+});
+check(restore_acl_only.ok === true && restore_acl_only.restored === true &&
+	fs.stat(acl_conf_file) == null &&
+	length(restore_none_calls) == 1 && restore_none_calls[0] == '/etc/init.d/dnsmasq restart',
+	'restore_dns removes 99-nimbus-acl.conf and restarts dnsmasq even when dns.mode=none (no dns_backup.json)');
+
+// 9. Adversarial hardening regressions: no-nftset subdomain exemption over parent block, custom dhcp confdir cleanup, disabled dnsmasq skip, and idempotent apply_dns no-op
+let no_nftset_exempt = dns.compile_acl_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	dns: { mode: 'none' },
+	access: { enabled: '1' },
+	r_allow: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'allow.ads.example.com' ], policy: 'bypass' },
+	r_block: { '.type': 'access_rule', '.index': 1, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'ads.example.com' ], policy: 'block' }
+}, {
+	dnsmasq_has_nftset: false
+});
+check(no_nftset_exempt.ok === true &&
+	index(no_nftset_exempt.content, 'nftset=') < 0 &&
+	index(no_nftset_exempt.content, 'server=/allow.ads.example.com/#') >= 0 &&
+	index(no_nftset_exempt.content, 'local=/ads.example.com/') >= 0,
+	'no-nftset compile_acl_dns still emits server=/subdomain/# to exempt higher-priority bypass/proxy rule from parent block');
+
+let custom_cdir = work_dir + '/custom_dnsmasq_d';
+let multi_dhcp_dir = work_dir + '/multi_dhcp_uci';
+let multi_save_dir = work_dir + '/multi_dhcp_save';
+check(common.ensure_dir(custom_cdir, 0755) && common.ensure_dir(multi_dhcp_dir, 0755) && common.ensure_dir(multi_save_dir, 0755),
+	'create multi-instance custom confdir fixtures');
+check(common.atomic_write(multi_dhcp_dir + '/dhcp',
+	"config dnsmasq 'dm_disabled'\n\toption disabled '1'\n\toption cachesize '500'\n\n" +
+	"config dnsmasq 'dm_active'\n\toption confdir '" + custom_cdir + "'\n\toption cachesize '1000'\n",
+	0644), 'seed disabled + custom-confdir active dnsmasq sections');
+let multi_bkp = work_dir + '/multi_dns_backup.json';
+let multi_runs = [];
+let res_multi_1 = dns.apply_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
+	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	access: { enabled: '1' },
+	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'bad.example' ], policy: 'block' }
+}, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	backup_path: multi_bkp,
+	dnsmasq_has_nftset: true,
+	skip_test: true,
+	runner: (argv) => { push(multi_runs, join(' ', argv)); return 0; }
+});
+check(res_multi_1.ok === true && res_multi_1.uci_changed === true &&
+	fs.stat(custom_cdir + '/' + common.DNSMASQ_ACL_FILENAME) != null,
+	'apply_dns skips disabled dnsmasq section and writes 99-nimbus-acl.conf into custom confdir');
+
+let res_multi_2 = dns.apply_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
+	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	access: { enabled: '1' },
+	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'bad.example' ], policy: 'block' }
+}, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	backup_path: multi_bkp,
+	dnsmasq_has_nftset: true,
+	skip_test: true,
+	runner: (argv) => { push(multi_runs, join(' ', argv)); return 0; }
+});
+check(res_multi_2.ok === true && res_multi_2.uci_changed === false &&
+	res_multi_2.reloaded === false && length(multi_runs) == 1,
+	'repeated apply_dns with identical UCI & ACL config skips redundant dhcp commit and dnsmasq reload');
+
+let res_multi_restore = dns.restore_dns({
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	backup_path: multi_bkp,
+	runner: (argv) => { push(multi_runs, join(' ', argv)); return 0; }
+});
+check(res_multi_restore.ok === true &&
+	fs.stat(custom_cdir + '/' + common.DNSMASQ_ACL_FILENAME) == null,
+	'restore_dns cleans up 99-nimbus-acl.conf from custom dhcp.<sec>.confdir');
 
 printf('test_dns_manager.uc: %d assertions passed\n', passed);

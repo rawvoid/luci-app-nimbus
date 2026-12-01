@@ -448,8 +448,20 @@ check(fakeip_zero_prefix.ok === false && fakeip_zero_prefix.code == common.ERR_V
 	'extract_fakeip rejects /0 Fake-IP range');
 
 let fakeip_warn_uci = make_uci({ dns_mode: 'singbox' });
-fakeip_warn_uci.proxy.port_filter_mode = 'include';
-fakeip_warn_uci.proxy.lan_device_mode = 'default_bypass';
+fakeip_warn_uci.access = {
+	'.type': 'access',
+	enabled: '1',
+	default_policy: 'proxy',
+	lan_device_mode: 'default_bypass'
+};
+fakeip_warn_uci.rule_bt = {
+	'.type': 'access_rule',
+	enabled: '1',
+	match_type: 'port',
+	proto: 'tcp_udp',
+	ports: [ '6881-6999' ],
+	policy: 'bypass'
+};
 let fakeip_warn_res = cb.transform_config({
 	dns: {
 		servers: [
@@ -460,9 +472,9 @@ let fakeip_warn_res = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, fakeip_warn_uci);
 check(fakeip_warn_res.ok === true &&
-	length(filter(fakeip_warn_res.context.warnings, (w) => index(w, 'port_filter_mode="include"') >= 0)) == 1 &&
+	length(filter(fakeip_warn_res.context.warnings, (w) => index(w, 'kernel port rules or non-proxy default policy') >= 0)) == 1 &&
 	length(filter(fakeip_warn_res.context.warnings, (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1,
-	'emits diagnostic warnings when Fake-IP coexists with port_filter_mode or direct-bypass LAN devices');
+	'emits diagnostic warnings when Fake-IP coexists with kernel port rules or direct-bypass LAN devices');
 
 let hijack_none_uci = make_uci({ dns_mode: 'none' });
 hijack_none_uci.dns.hijack_lan_dns = '1';
@@ -763,12 +775,11 @@ check(fakeip_local_on.ok === true &&
 	'omits Fake-IP router blackhole warning when proxy_local=1');
 
 let pl_override_uci = make_uci({ dns_mode: 'none', proxy_local: '0' });
-pl_override_uci.global.router_proxy = '1';
 let pl_override_res = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, pl_override_uci);
 check(pl_override_res.ok === true && pl_override_res.context.proxy_local === false,
-	'explicit global.proxy_local=0 overrides legacy global.router_proxy=1');
+	'explicit global.proxy_local=0 disables router outbound proxy cleanly');
 
 // 13c. Round-2 hardening regressions: dual-inbound port mismatch, specific tproxy listen, block_quic after sniff, ipv4_enable=0 DNS validation
 let dual_mismatch = cb.transform_config({

@@ -11,7 +11,7 @@ const PID_FILE = '/var/run/nimbus/sing-box.pid';
 const LOCK_FILE = '/var/run/nimbus/nimbus.lock';
 const CORE_STAMP_FILE = '/var/run/nimbus/core.stamp';
 const RULES_NFT_FILE = '/var/run/nimbus/rules.nft';
-const BYPASS_SETS_NFT_FILE = '/var/run/nimbus/bypass_sets.nft';
+const LIST_SETS_NFT_FILE = '/var/run/nimbus/list_sets.nft';
 const WAN_SETS_NFT_FILE = '/var/run/nimbus/wan_sets.nft';
 const ROUTE_STATE_FILE = '/var/run/nimbus/route_state.json';
 const CORE_TASK_FILE = '/var/run/nimbus/core_task.json';
@@ -26,6 +26,7 @@ const CACHE_LISTS_DIR = '/etc/nimbus/lists/cache';
 const BIN_DIR = '/etc/nimbus/bin';
 const DEFAULT_CORE_PATH = '/etc/nimbus/bin/sing-box';
 const DNS_BACKUP_FILE = '/etc/nimbus/dns_backup.json';
+const DNSMASQ_ACL_FILENAME = '99-nimbus-acl.conf';
 const CRONTABS_ROOT = '/etc/crontabs/root';
 
 const CHECK_DIR = '/tmp/nimbus-check-dir';
@@ -40,10 +41,13 @@ const LOG_KEEP_BYTES = 262144;
 const TABLE_NAME = 'inet nimbus';
 const NIMBUS_GROUP = 'nimbus';
 const GROUP_FILE = '/etc/group';
-const WHITELIST_MIN_PREFIX_V4 = 8;
-const WHITELIST_MIN_PREFIX_V6 = 16;
+const LIST_MIN_PREFIX_V4 = 8;
+const LIST_MIN_PREFIX_V6 = 16;
+const MAX_ACL_DOMAINS = 50000;
+const DOM_SET_TIMEOUT_SEC = 7200;
 const CT_BYPASS_BIT = 0x10;
 const CT_PROXY_BIT = 0x20;
+const CT_BLOCK_BITS = 0x30;
 const CT_MARK_MASK = 0x30;
 const RULE_PRIO_PROXY = 1000;
 
@@ -316,6 +320,293 @@ function uci_get_all(package_name, confdir, savedir) {
 	return (type(data) == 'object') ? data : {};
 }
 
+function collect_ordered_sections(uci_cfg, sec_type) {
+	let items = [];
+	if (type(uci_cfg) != 'object')
+		return [];
+
+	for (let k, sec in uci_cfg) {
+		if (type(sec) != 'object' || sec['.type'] != sec_type)
+			continue;
+		push(items, {
+			seq: length(items),
+			id: sec['.name'] || k,
+			section: sec
+		});
+	}
+
+	sort(items, (a, b) => {
+		let ai = (type(a.section['.index']) == 'int') ? a.section['.index'] : null;
+		let bi = (type(b.section['.index']) == 'int') ? b.section['.index'] : null;
+		if (ai != null && bi != null)
+			return (ai != bi) ? (ai - bi) : (a.seq - b.seq);
+		if (ai != null)
+			return -1;
+		if (bi != null)
+			return 1;
+		return a.seq - b.seq;
+	});
+
+	return items;
+}
+
+function split_tokens(val) {
+	let out = [];
+	if (type(val) == 'array') {
+		for (let item in val) {
+			if (item == null)
+				continue;
+			for (let part in split(trim('' + item), /[ \t\r\n,;]+/)) {
+				if (length(part) > 0)
+					push(out, part);
+			}
+		}
+		return out;
+	}
+	if (type(val) == 'string' && length(trim(val)) > 0) {
+		for (let part in split(trim(val), /[ \t\r\n,;]+/)) {
+			if (length(part) > 0)
+				push(out, part);
+		}
+	}
+	return out;
+}
+
+function is_valid_domain_name(s) {
+	if (type(s) != 'string' || length(s) == 0 || length(s) > 253)
+		return false;
+
+	if (index(s, '.') < 0)
+		return false;
+
+	let labels = split(lc(s), '.');
+	if (length(labels) < 2)
+		return false;
+
+	for (let lbl in labels) {
+		if (length(lbl) < 1 || length(lbl) > 63)
+			return false;
+		if (!match(lbl, /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/))
+			return false;
+	}
+
+	let tld = labels[length(labels) - 1];
+	return (match(tld, /^([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/) != null);
+}
+
+function normalize_domain_token(raw) {
+	if (type(raw) != 'string')
+		return null;
+	let s = lc(trim(raw));
+	s = replace(s, /^(domain:|full:|\*\.|\.)/, '');
+	s = replace(s, /\.$/, '');
+	if (!is_valid_domain_name(s))
+		return null;
+	return s;
+}
+
+function parse_domain_list(val) {
+	let tokens = split_tokens(val);
+	let domains = [];
+	let seen = {};
+	for (let tok in tokens) {
+		let dom = normalize_domain_token(tok);
+		if (!dom) {
+			return {
+				ok: false,
+				code: ERR_VALIDATE_FAILED,
+				invalid: tok,
+				error: sprintf('invalid domain "%s"', tok)
+			};
+		}
+		if (!exists(seen, dom)) {
+			seen[dom] = true;
+			push(domains, dom);
+		}
+	}
+	return { ok: true, domains: domains };
+}
+
+function parse_port_range_token(raw) {
+	if (type(raw) == 'int')
+		return (raw >= 1 && raw <= 65535) ? ('' + raw) : null;
+	if (type(raw) != 'string')
+		return null;
+
+	let s = trim(raw);
+	let mr = match(s, /^([0-9]{1,5})-([0-9]{1,5})$/);
+	if (mr) {
+		let p1 = int(mr[1], 10);
+		let p2 = int(mr[2], 10);
+		if (isnan(p1) || isnan(p2) || p1 < 1 || p1 > 65535 || p2 < 1 || p2 > 65535 || p1 > p2)
+			return null;
+		return (p1 == p2) ? ('' + p1) : sprintf('%d-%d', p1, p2);
+	}
+
+	if (match(s, /^[0-9]{1,5}$/)) {
+		let p = int(s, 10);
+		if (!isnan(p) && p >= 1 && p <= 65535)
+			return '' + p;
+	}
+	return null;
+}
+
+function parse_port_list(val) {
+	let tokens = split_tokens(val);
+	let ports = [];
+	let seen = {};
+	for (let tok in tokens) {
+		let norm = parse_port_range_token(tok);
+		if (!norm) {
+			return {
+				ok: false,
+				code: ERR_VALIDATE_FAILED,
+				invalid: tok,
+				error: sprintf('invalid port or range "%s" (expected 1-65535 or start-end)', tok)
+			};
+		}
+		if (!exists(seen, norm)) {
+			seen[norm] = true;
+			push(ports, norm);
+		}
+	}
+	return { ok: true, ports: ports };
+}
+
+function mask_cidr_bytes(bytes, prefix) {
+	let out = [ ...bytes ];
+	let full_bytes = int(prefix / 8);
+	let rem_bits = prefix % 8;
+	if (full_bytes < length(out)) {
+		if (rem_bits > 0) {
+			let mask = (0xff << (8 - rem_bits)) & 0xff;
+			out[full_bytes] = out[full_bytes] & mask;
+			for (let i = full_bytes + 1; i < length(out); i++)
+				out[i] = 0;
+		} else {
+			for (let i = full_bytes; i < length(out); i++)
+				out[i] = 0;
+		}
+	}
+	return out;
+}
+
+function cidr_bytes_match_prefix(ip_bytes, net_bytes, prefix_len) {
+	let full_bytes = int(prefix_len / 8);
+	let rem_bits = prefix_len % 8;
+
+	for (let i = 0; i < full_bytes; i++) {
+		if (ip_bytes[i] != net_bytes[i])
+			return false;
+	}
+
+	if (rem_bits > 0) {
+		let mask = (0xff << (8 - rem_bits)) & 0xff;
+		if ((ip_bytes[full_bytes] & mask) != (net_bytes[full_bytes] & mask))
+			return false;
+	}
+
+	return true;
+}
+
+function parse_ip_or_cidr_token(raw) {
+	if (type(raw) != 'string')
+		return null;
+	let s = trim(raw);
+	if (length(s) == 0)
+		return null;
+
+	let parts = split(s, '/');
+	if (length(parts) > 2 || length(parts[0]) == 0)
+		return null;
+
+	let bytes = iptoarr(parts[0]);
+	if (!bytes)
+		return null;
+
+	let fam = (length(bytes) == 4) ? 4 : ((length(bytes) == 16) ? 6 : 0);
+	if (fam == 0)
+		return null;
+
+	let max_p = (fam == 4) ? 32 : 128;
+	let has_prefix = (length(parts) == 2);
+	let prefix = max_p;
+	if (has_prefix) {
+		if (!match(parts[1], /^[0-9]+$/))
+			return null;
+		prefix = int(parts[1], 10);
+		if (isnan(prefix) || prefix <= 0 || prefix > max_p)
+			return null;
+	}
+
+	let masked = has_prefix ? mask_cidr_bytes(bytes, prefix) : bytes;
+	let canon_ip = arrtoip(masked);
+	if (!canon_ip)
+		return null;
+
+	return {
+		family: fam,
+		bytes: masked,
+		prefix: prefix,
+		has_prefix: has_prefix,
+		normalized: (has_prefix && prefix < max_p) ? sprintf('%s/%d', canon_ip, prefix) : canon_ip
+	};
+}
+
+function parse_ip_cidr_list(val) {
+	let tokens = split_tokens(val);
+	let all = [];
+	let v4 = [];
+	let v6 = [];
+	let seen = {};
+	for (let tok in tokens) {
+		let parsed = parse_ip_or_cidr_token(tok);
+		if (!parsed) {
+			return {
+				ok: false,
+				code: ERR_VALIDATE_FAILED,
+				invalid: tok,
+				error: sprintf('invalid IP/CIDR "%s" (default route /0 is not allowed)', tok)
+			};
+		}
+		if (!exists(seen, parsed.normalized)) {
+			seen[parsed.normalized] = true;
+			push(all, parsed.normalized);
+			if (parsed.family == 4)
+				push(v4, parsed.normalized);
+			else
+				push(v6, parsed.normalized);
+		}
+	}
+	return { ok: true, ips: all, v4: v4, v6: v6 };
+}
+
+function is_valid_mac(mac) {
+	return (type(mac) == 'string' && match(trim(mac), /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/) != null);
+}
+
+function parse_mac_list(val) {
+	let tokens = split_tokens(val);
+	let macs = [];
+	let seen = {};
+	for (let tok in tokens) {
+		if (!is_valid_mac(tok)) {
+			return {
+				ok: false,
+				code: ERR_VALIDATE_FAILED,
+				invalid: tok,
+				error: sprintf('invalid MAC address "%s" (expected XX:XX:XX:XX:XX:XX)', tok)
+			};
+		}
+		let norm = lc(trim(tok));
+		if (!exists(seen, norm)) {
+			seen[norm] = true;
+			push(macs, norm);
+		}
+	}
+	return { ok: true, macs: macs };
+}
+
 function find_sha256_bin() {
 	if (fs.access('/usr/bin/sha256sum', 'x'))
 		return '/usr/bin/sha256sum';
@@ -362,24 +653,235 @@ function sha256_file(path) {
 	return m ? lc(m[1]) : null;
 }
 
+const SHA256_K = [
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+];
+
+function rotr32(x, n) {
+	let u = x & 0xffffffff;
+	return ((u >> n) | ((u << (32 - n)) & 0xffffffff)) & 0xffffffff;
+}
+
+function sha256_pure(str) {
+	let len = length(str);
+	let bytes = [];
+	for (let i = 0; i < len; i++)
+		push(bytes, ord(str, i) & 0xff);
+	push(bytes, 0x80);
+	while ((length(bytes) % 64) != 56)
+		push(bytes, 0);
+
+	let bit_len = len * 8;
+	for (let shift = 56; shift >= 0; shift -= 8)
+		push(bytes, (bit_len >> shift) & 0xff);
+
+	let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+	let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+	let w = [];
+
+	for (let off = 0; off < length(bytes); off += 64) {
+		for (let i = 0; i < 16; i++) {
+			let j = off + (i * 4);
+			w[i] = (((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) & 0xffffffff);
+		}
+		for (let i = 16; i < 64; i++) {
+			let u15 = w[i - 15] & 0xffffffff;
+			let u2 = w[i - 2] & 0xffffffff;
+			let s0 = rotr32(u15, 7) ^ rotr32(u15, 18) ^ (u15 >> 3);
+			let s1 = rotr32(u2, 17) ^ rotr32(u2, 19) ^ (u2 >> 10);
+			w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
+		}
+
+		let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+		for (let i = 0; i < 64; i++) {
+			let S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+			let ch = (e & f) ^ (((~e) & 0xffffffff) & g);
+			let temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) & 0xffffffff;
+			let S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+			let maj = (a & b) ^ (a & c) ^ (b & c);
+			let temp2 = (S0 + maj) & 0xffffffff;
+
+			h = g;
+			g = f;
+			f = e;
+			e = (d + temp1) & 0xffffffff;
+			d = c;
+			c = b;
+			b = a;
+			a = (temp1 + temp2) & 0xffffffff;
+		}
+
+		h0 = (h0 + a) & 0xffffffff;
+		h1 = (h1 + b) & 0xffffffff;
+		h2 = (h2 + c) & 0xffffffff;
+		h3 = (h3 + d) & 0xffffffff;
+		h4 = (h4 + e) & 0xffffffff;
+		h5 = (h5 + f) & 0xffffffff;
+		h6 = (h6 + g) & 0xffffffff;
+		h7 = (h7 + h) & 0xffffffff;
+	}
+
+	return sprintf('%08x%08x%08x%08x%08x%08x%08x%08x', h0, h1, h2, h3, h4, h5, h6, h7);
+}
+
 function sha256_str(str) {
 	if (type(str) != 'string')
 		return null;
 
+	// In-memory FIPS 180-4 SHA-256 for config/RPC strings (zero system() subprocesses)
+	if (length(str) <= 262144)
+		return sha256_pure(str);
+
 	let tmp_in = create_secure_tmp_file('nimbus-sha256-in');
 	if (!tmp_in)
-		return null;
+		return sha256_pure(str);
 
 	let w = tmp_in.fh.write(str);
 	if (w == null || w != length(str) || tmp_in.fh.flush() === false || tmp_in.fh.close() === false) {
 		tmp_in.fh.close();
 		fs.unlink(tmp_in.path);
-		return null;
+		return sha256_pure(str);
 	}
 
 	let digest = sha256_file(tmp_in.path);
 	fs.unlink(tmp_in.path);
-	return digest;
+	return digest || sha256_pure(str);
+}
+
+const CRON_FIELD_BOUNDS = [
+	[ 0, 59 ],
+	[ 0, 23 ],
+	[ 1, 31 ],
+	[ 1, 12 ],
+	[ 0, 7 ]
+];
+
+function is_valid_cron_expr(expr) {
+	if (type(expr) != 'string')
+		return false;
+	let s = trim(expr);
+	if (length(s) == 0 || index(s, '\n') >= 0 || index(s, '\r') >= 0)
+		return false;
+	let fields = split(s, /[ \t]+/);
+	if (length(fields) != 5)
+		return false;
+
+	for (let fi = 0; fi < 5; fi++) {
+		let f = fields[fi];
+		if (length(f) == 0)
+			return false;
+		let lo = CRON_FIELD_BOUNDS[fi][0];
+		let hi = CRON_FIELD_BOUNDS[fi][1];
+		let max_span = (hi - lo) + 1;
+
+		let items = split(f, ',');
+		if (length(items) == 0)
+			return false;
+		for (let item in items) {
+			if (length(item) == 0)
+				return false;
+			let slash_parts = split(item, '/');
+			if (length(slash_parts) > 2)
+				return false;
+			let base = slash_parts[0];
+			let has_step = (length(slash_parts) == 2);
+			if (has_step) {
+				let step_str = slash_parts[1];
+				if (!match(step_str, /^[1-9][0-9]*$/))
+					return false;
+				let step_val = int(step_str, 10);
+				if (isnan(step_val) || step_val < 1 || step_val > max_span)
+					return false;
+			}
+
+			if (base == '*') {
+				continue;
+			} else if (index(base, '-') >= 0) {
+				let rparts = split(base, '-');
+				if (length(rparts) != 2 || !match(rparts[0], /^[0-9]+$/) || !match(rparts[1], /^[0-9]+$/))
+					return false;
+				let a = int(rparts[0], 10);
+				let b = int(rparts[1], 10);
+				if (isnan(a) || isnan(b) || a < lo || b > hi || a > b)
+					return false;
+			} else {
+				if (has_step || !match(base, /^[0-9]+$/))
+					return false;
+				let v = int(base, 10);
+				if (isnan(v) || v < lo || v > hi)
+					return false;
+			}
+		}
+	}
+	return true;
+}
+
+function is_pid_alive(pid_path) {
+	let raw = fs.readfile(pid_path || PID_FILE);
+	if (type(raw) != 'string')
+		return false;
+	let pstr = trim(raw);
+	if (!match(pstr, /^[0-9]+$/))
+		return false;
+	let pid = int(pstr, 10);
+	if (isnan(pid) || pid <= 1)
+		return false;
+	if (fs.stat('/proc/self') != null)
+		return (fs.stat('/proc/' + pstr) != null);
+	return true;
+}
+
+function detect_local_proxy_url(opts) {
+	let options = opts || {};
+	if (type(options.proxy_url) == 'string' && length(options.proxy_url) > 0)
+		return options.proxy_url;
+
+	let custom_cfg = (options.config_file != null);
+	if (options.state_file != null || !custom_cfg) {
+		let st = read_state(options.state_file || STATE_FILE);
+		if (st?.state != 'running')
+			return null;
+	}
+	if (options.pid_file != null || !custom_cfg) {
+		if (!is_pid_alive(options.pid_file || PID_FILE))
+			return null;
+	}
+
+	let cfg = read_json(options.config_file || CONFIG_FILE);
+	if (type(cfg?.inbounds) != 'array')
+		return null;
+
+	for (let inb in cfg.inbounds) {
+		if (type(inb) != 'object')
+			continue;
+		let p = inb.listen_port;
+		if (type(p) != 'int' || p < 1 || p > 65535)
+			continue;
+		if (type(inb.users) == 'array' && length(inb.users) > 0)
+			continue;
+
+		let listen_addr = (type(inb.listen) == 'string') ? trim(inb.listen) : '';
+		let host = null;
+		if (listen_addr == '' || listen_addr == '0.0.0.0' || listen_addr == '::' || listen_addr == '127.0.0.1')
+			host = '127.0.0.1';
+		else if (listen_addr == '::1')
+			host = '[::1]';
+		if (!host)
+			continue;
+
+		if (inb.type == 'mixed' || inb.type == 'http')
+			return sprintf('http://%s:%d', host, p);
+		if (inb.type == 'socks')
+			return sprintf('socks5h://%s:%d', host, p);
+	}
+	return null;
 }
 
 function cron_sync_tag(tag, line_or_null, crontab_path) {
@@ -607,44 +1109,8 @@ function format_hex_u32(n) {
 
 function is_proxy_local(uci_cfg) {
 	let g = uci_cfg?.global || {};
-	let raw = g.proxy_local ?? g.router_proxy ?? '0';
+	let raw = g.proxy_local ?? '0';
 	return (raw == '1' || raw === 1 || raw === true);
-}
-
-function mask_cidr_bytes(bytes, prefix) {
-	let out = [ ...bytes ];
-	let full_bytes = int(prefix / 8);
-	let rem_bits = prefix % 8;
-	if (full_bytes < length(out)) {
-		if (rem_bits > 0) {
-			let mask = (0xff << (8 - rem_bits)) & 0xff;
-			out[full_bytes] = out[full_bytes] & mask;
-			for (let i = full_bytes + 1; i < length(out); i++)
-				out[i] = 0;
-		} else {
-			for (let i = full_bytes; i < length(out); i++)
-				out[i] = 0;
-		}
-	}
-	return out;
-}
-
-function cidr_bytes_match_prefix(ip_bytes, net_bytes, prefix_len) {
-	let full_bytes = int(prefix_len / 8);
-	let rem_bits = prefix_len % 8;
-
-	for (let i = 0; i < full_bytes; i++) {
-		if (ip_bytes[i] != net_bytes[i])
-			return false;
-	}
-
-	if (rem_bits > 0) {
-		let mask = (0xff << (8 - rem_bits)) & 0xff;
-		if ((ip_bytes[full_bytes] & mask) != (net_bytes[full_bytes] & mask))
-			return false;
-	}
-
-	return true;
 }
 
 function resolve_group_gid(group_name, group_file) {
@@ -706,6 +1172,10 @@ function log_msg(level, msg, log_path) {
 	let lvl = level || 'info';
 	let line = sprintf('[%s] [nimbus] [%s] %s\n', ts, lvl, '' + msg);
 
+	let lst = fs.lstat(path);
+	if (lst && lst.type != 'file')
+		return false;
+
 	let fh = fs.open(path, 'a', 0644);
 	if (!fh)
 		return false;
@@ -725,7 +1195,7 @@ export {
 	LOCK_FILE,
 	CORE_STAMP_FILE,
 	RULES_NFT_FILE,
-	BYPASS_SETS_NFT_FILE,
+	LIST_SETS_NFT_FILE,
 	WAN_SETS_NFT_FILE,
 	ROUTE_STATE_FILE,
 	CORE_TASK_FILE,
@@ -739,6 +1209,7 @@ export {
 	BIN_DIR,
 	DEFAULT_CORE_PATH,
 	DNS_BACKUP_FILE,
+	DNSMASQ_ACL_FILENAME,
 	CRONTABS_ROOT,
 	CHECK_DIR,
 	UPLOAD_PROFILE_PATH,
@@ -750,10 +1221,13 @@ export {
 	TABLE_NAME,
 	NIMBUS_GROUP,
 	GROUP_FILE,
-	WHITELIST_MIN_PREFIX_V4,
-	WHITELIST_MIN_PREFIX_V6,
+	LIST_MIN_PREFIX_V4,
+	LIST_MIN_PREFIX_V6,
+	MAX_ACL_DOMAINS,
+	DOM_SET_TIMEOUT_SEC,
 	CT_BYPASS_BIT,
 	CT_PROXY_BIT,
+	CT_BLOCK_BITS,
 	CT_MARK_MASK,
 	RULE_PRIO_PROXY,
 	DEFAULT_REDIRECT_PORT,
@@ -788,8 +1262,22 @@ export {
 	read_state,
 	write_state,
 	uci_get_all,
+	collect_ordered_sections,
+	split_tokens,
+	is_valid_domain_name,
+	normalize_domain_token,
+	parse_domain_list,
+	parse_port_range_token,
+	parse_port_list,
+	parse_ip_or_cidr_token,
+	parse_ip_cidr_list,
+	is_valid_mac,
+	parse_mac_list,
 	sha256_file,
 	sha256_str,
+	is_valid_cron_expr,
+	is_pid_alive,
+	detect_local_proxy_url,
 	cron_sync_tag,
 	truncate_log_hysteresis,
 	is_valid_profile_filename,

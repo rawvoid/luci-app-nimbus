@@ -197,13 +197,15 @@ check(cron_add.ok === true && cron_add.changed === true &&
 	index(fs.readfile(crontab_file) || '', '# nimbus-profile') >= 0,
 	'sync_cron registers hourly # nimbus-profile cron job');
 
-let cron_sub_tag = pu.sync_cron(null, {
+let cron_global_off = pu.sync_cron(null, {
 	uci_confdir: conf_dir,
 	crontab_path: crontab_file,
-	cron_tag: 'nimbus-sub-sync'
+	global_enabled: '0'
 });
-check(cron_sub_tag.ok === true && index(fs.readfile(crontab_file) || '', '# nimbus-sub-sync') >= 0,
-	'sync_cron supports # nimbus-sub-sync tag');
+check(cron_global_off.ok === true && index(fs.readfile(crontab_file) || '', '# nimbus-profile') < 0,
+	'sync_cron removes # nimbus-profile when global.enabled=0');
+check(pu.sync_cron(null, { uci_confdir: conf_dir, crontab_path: crontab_file }).ok === true,
+	're-enable # nimbus-profile before explicit enabled=false test');
 
 let cron_del = pu.sync_cron(null, {
 	uci_confdir: conf_dir,

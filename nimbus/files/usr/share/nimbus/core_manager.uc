@@ -7,7 +7,6 @@ import * as cb from 'config_builder';
 const DEFAULT_BIN_PATH = '/etc/nimbus/bin/sing-box';
 const DEFAULT_REPO = 'SagerNet/sing-box';
 const DEFAULT_WORK_DIR = '/tmp/nimbus-core-dl';
-const LEGACY_UPLOAD_PATH = '/tmp/nimbus-core-upload.tar.gz';
 
 const MIN_TMP_SPACE_BYTES = 55 * 1024 * 1024;
 const MIN_TARGET_SPACE_BYTES = 40 * 1024 * 1024;
@@ -549,29 +548,6 @@ function get_core_info(uci_cfg, opts) {
 	};
 }
 
-function detect_local_proxy_url(opts) {
-	let options = opts || {};
-	if (type(options.proxy_url) == 'string' && length(options.proxy_url) > 0)
-		return options.proxy_url;
-
-	let cfg = common.read_json(options.config_file || common.CONFIG_FILE);
-	if (type(cfg?.inbounds) != 'array')
-		return null;
-
-	for (let inb in cfg.inbounds) {
-		if (type(inb) != 'object')
-			continue;
-		let p = inb.listen_port;
-		if (type(p) != 'int' || p < 1 || p > 65535)
-			continue;
-		if (inb.type == 'mixed' || inb.type == 'http')
-			return sprintf('http://127.0.0.1:%d', p);
-		if (inb.type == 'socks')
-			return sprintf('socks5h://127.0.0.1:%d', p);
-	}
-	return null;
-}
-
 function curl_download(url, out_path, via_proxy, opts) {
 	let options = opts || {};
 	if (type(options.fetcher) == 'function')
@@ -580,13 +556,15 @@ function curl_download(url, out_path, via_proxy, opts) {
 	let argv = [
 		options.curl_bin || 'curl',
 		'-fsSL',
+		'--proto', '=http,https',
+		'--proto-redir', '=http,https',
 		'--connect-timeout', '' + (options.connect_timeout || '15'),
 		'--max-time', '' + (options.max_time || '180'),
 		'-o', out_path
 	];
 
 	if (via_proxy) {
-		let proxy_url = detect_local_proxy_url(options);
+		let proxy_url = common.detect_local_proxy_url(options);
 		if (proxy_url) {
 			push(argv, '--proxy');
 			push(argv, proxy_url);
@@ -855,7 +833,6 @@ function install_core(opts) {
 	if (type(options.upload_path) == 'string' && length(options.upload_path) > 0)
 		push(upload_candidates, options.upload_path);
 	push(upload_candidates, common.UPLOAD_BIN_PATH);
-	push(upload_candidates, LEGACY_UPLOAD_PATH);
 
 	function cleanup_all() {
 		remove_tree(work_dir);
@@ -999,7 +976,14 @@ function install_core(opts) {
 		return fail_install(common.ERR_VALIDATE_FAILED, ver.error || 'extracted sing-box binary failed version check');
 
 	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, options);
+	let install_lock = null;
+	if (options.skip_lock !== true)
+		install_lock = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
 	let rep = atomic_replace_binary(tmp_bin, bin_path);
+	if (install_lock) {
+		common.release_lock(install_lock);
+		install_lock = null;
+	}
 	if (!rep.ok)
 		return fail_install(rep.code, rep.error);
 
@@ -1054,7 +1038,6 @@ function install_core(opts) {
 export {
 	DEFAULT_BIN_PATH,
 	DEFAULT_REPO,
-	LEGACY_UPLOAD_PATH,
 	detect_arch,
 	map_arch_to_target,
 	parse_sha256sums,

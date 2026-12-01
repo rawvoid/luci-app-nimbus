@@ -52,11 +52,11 @@ while ip -6 rule del lookup "$$rtable" >/dev/null 2>&1; do :; done
 ip -4 route flush table "$$rtable" >/dev/null 2>&1 || true
 ip -6 route flush table "$$rtable" >/dev/null 2>&1 || true
 
-if [ -f /var/run/nimbus/sysctl_backup.json ] && [ -f /usr/share/nimbus/route_manager.uc ]; then
+if [ -f /usr/share/nimbus/route_manager.uc ]; then
 	ucode -S -L /usr/share/nimbus -e "import * as rt from 'route_manager'; rt.cleanup_routes();" >/dev/null 2>&1 || true
 fi
 
-if [ -f /etc/nimbus/dns_backup.json ] && [ -f /usr/share/nimbus/dns_manager.uc ]; then
+if [ -f /usr/share/nimbus/dns_manager.uc ]; then
 	ucode -S -L /usr/share/nimbus -e "import * as dns from 'dns_manager'; dns.restore_dns();" >/dev/null 2>&1 || true
 fi
 

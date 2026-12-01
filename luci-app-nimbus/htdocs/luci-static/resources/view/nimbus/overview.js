@@ -167,7 +167,7 @@ return view.extend({
 			if (st.state === 'lockdown') {
 				var lockChildren = [
 					E('strong', {}, _('Fail-Closed Lockdown Active: ')),
-					E('span', {}, _('Non-whitelist LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.'))
+					E('span', {}, _('Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.'))
 				];
 				if (isLockdownDns) {
 					lockChildren.push(E('div', { 'style': 'margin-top:6px;' }, [
@@ -323,13 +323,21 @@ return view.extend({
 			var eff = st.effective || {};
 			var src = eff.inbound_sources || {};
 			var fk = eff.fakeip || {};
-			var wl = st.whitelist || {};
+			var acc = st.access || {};
 
 			function fmtPortSource(port, s) {
 				if (!port)
 					return '-';
 				var tag = s === 'user' ? _('user inbound') : (s === 'auto' ? _('auto-injected') : '');
 				return tag ? '%d (%s)'.format(port, tag) : String(port);
+			}
+
+			function fmtDefaultPolicy(p) {
+				if (p === 'bypass')
+					return _('Bypass');
+				if (p === 'block')
+					return _('Block');
+				return _('Proxy');
 			}
 
 			var fakeipParts = [];
@@ -349,8 +357,18 @@ return view.extend({
 					: _('%s (SO_MARK only)').format(_('Enabled'));
 			}
 
+			var accessText = _('%s · Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)').format(
+				acc.enabled !== false ? _('Enabled') : _('Disabled'),
+				fmtDefaultPolicy(acc.default_policy),
+				acc.rule_count || 0,
+				acc.device_count || 0,
+				acc.v4_count || 0,
+				acc.v6_count || 0,
+				acc.domain_count || 0
+			);
+
 			dom.content(dataplaneBox, [
-				E('h3', {}, _('Effective Data Plane & Whitelist')),
+				E('h3', {}, _('Effective Data Plane & Access Control')),
 				renderKeyValueRows([
 					[ _('TCP Redirect Port'), fmtPortSource(eff.redirect_port, src.redirect) ],
 					[ _('UDP TPROXY Port'), fmtPortSource(eff.tproxy_port, src.tproxy) ],
@@ -358,11 +376,7 @@ return view.extend({
 					[ _('Router Outbound Proxy'), proxyLocalText ],
 					[ _('DNS Takeover'), dnsText ],
 					[ _('Fake-IP Ranges'), fakeipParts.length ? fakeipParts.join(' | ') : _('None detected') ],
-					[ _('Whitelist Bypass'), '%s (%s: %d, %s: %d)'.format(
-						wl.enabled ? _('Enabled') : _('Disabled'),
-						_('IPv4'), wl.v4_count || 0,
-						_('IPv6'), wl.v6_count || 0
-					) ]
+					[ _('Access Control'), accessText ]
 				])
 			]);
 		}
@@ -372,6 +386,7 @@ return view.extend({
 			var rows = [
 				[ _('TCP Proxied'), _('%d packets (%s)').format(cnt.tcp_packets || 0, nimbusApi.formatBytes(cnt.tcp_bytes || 0)) ],
 				[ _('UDP Proxied'), _('%d packets (%s)').format(cnt.udp_packets || 0, nimbusApi.formatBytes(cnt.udp_bytes || 0)) ],
+				[ _('Access Control Blocked'), _('%d packets (%s)').format(cnt.acl_blocked_packets || 0, nimbusApi.formatBytes(cnt.acl_blocked_bytes || 0)) ],
 				[ _('Lockdown Rejected'), _('%d packets').format(cnt.lockdown_rejected_packets || 0) ]
 			];
 			if ((cnt.tun_packets || 0) > 0 || (cnt.tun_bytes || 0) > 0) {

@@ -26,9 +26,17 @@
 			"path": "nimbus/settings"
 		}
 	},
+	"admin/services/nimbus/access": {
+		"title": "Access Control",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "nimbus/access"
+		}
+	},
 	"admin/services/nimbus/subscriptions": {
 		"title": "Subscriptions",
-		"order": 30,
+		"order": 40,
 		"action": {
 			"type": "view",
 			"path": "nimbus/subscriptions"
@@ -36,18 +44,10 @@
 	},
 	"admin/services/nimbus/config": {
 		"title": "Config",
-		"order": 40,
-		"action": {
-			"type": "view",
-			"path": "nimbus/config"
-		}
-	},
-	"admin/services/nimbus/whitelists": {
-		"title": "Whitelists",
 		"order": 50,
 		"action": {
 			"type": "view",
-			"path": "nimbus/whitelists"
+			"path": "nimbus/config"
 		}
 	},
 	"admin/services/nimbus/core": {

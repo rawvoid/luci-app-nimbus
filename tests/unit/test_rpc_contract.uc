@@ -46,7 +46,6 @@ let pid_file = run_dir + '/sing-box.pid';
 let lock_file = run_dir + '/nimbus.lock';
 let log_file = run_dir + '/nimbus.log';
 let core_task_file = run_dir + '/core_task.json';
-let bypass_nft_path = run_dir + '/bypass_sets.nft';
 let upload_profile_path = upload_dir + '/upload.json';
 let upload_list_path = upload_dir + '/upload.txt';
 let upload_bin_path = upload_dir + '/upload.bin';
@@ -75,12 +74,15 @@ let uci_seed =
 	"\toption bin_path '" + singbox_bin + "'\n" +
 	"\toption repo 'SagerNet/sing-box'\n" +
 	"\toption channel 'stable'\n\n" +
-	"config whitelist 'whitelist'\n" +
+	"config access 'access'\n" +
 	"\toption enabled '1'\n" +
+	"\toption default_policy 'proxy'\n" +
+	"\toption lan_device_mode 'default_proxy'\n" +
 	"\toption auto_update '1'\n" +
 	"\toption update_cron '30 4 * * *'\n";
 
 check(common.atomic_write(conf_dir + '/nimbus', uci_seed, 0644), 'seed nimbus UCI');
+check(common.atomic_write(conf_dir + '/dhcp', "config dnsmasq\n\toption cachesize '1000'\n", 0644), 'seed dhcp UCI');
 
 function set_active_profile(id) {
 	let cur = uci.cursor(conf_dir, save_dir);
@@ -91,11 +93,20 @@ function set_active_profile(id) {
 	check(ok, sprintf('commit global.active_profile=%s', '' + id));
 }
 
+let acl_conf_dir = work_dir + '/dnsmasq_d';
+check(common.ensure_dir(acl_conf_dir, 0755), 'create acl_conf_dir');
+
 let rpc_cfg = {
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
 	state_file: state_file,
 	config_file: config_file,
+	rules_file: run_dir + '/rules.nft',
+	list_sets_file: run_dir + '/list_sets.nft',
+	acl_conf_dir: acl_conf_dir,
+	dnsmasq_has_nftset: true,
+	skip_dns_reload: true,
+	skip_dns_test: true,
 	composers_dir: composers_dir,
 	pid_file: pid_file,
 	lock_file: lock_file,
@@ -166,16 +177,18 @@ function call_rpc(name, args) {
 	return out;
 }
 
-// 1. Verify exact 31 methods (15 read + 16 write) and 100% parity with acl.d & menu.d
+// 1. Verify exact 36 methods (15 read + 21 write) and 100% parity with acl.d & menu.d
 let expected_read = [
 	'status', 'log_read', 'profile_list', 'profile_read', 'profile_preview',
-	'list_status', 'list_read', 'core_info', 'core_check_update', 'core_task_status',
+	'access_status', 'list_read', 'core_info', 'core_check_update', 'core_task_status',
 	'composer_list', 'composer_get', 'composer_nodes', 'composer_preview', 'composer_import'
 ];
 let expected_write = [
 	'api_secret', 'service_action', 'log_clear', 'profile_save',
 	'profile_meta_save', 'profile_delete', 'profile_update',
-	'whitelist_config_save', 'list_source_save', 'list_save', 'list_delete',
+	'access_policy_save', 'access_rule_save', 'access_rule_delete',
+	'access_device_save', 'access_device_delete', 'access_reorder',
+	'list_source_save', 'list_save', 'list_delete',
 	'list_update', 'core_install', 'composer_create', 'composer_save', 'composer_delete'
 ];
 
@@ -186,8 +199,8 @@ check(type(menu_doc?.['admin/services/nimbus']) == 'object', 'menu.d JSON is val
 
 let acl_read = acl_doc['luci-app-nimbus']?.read?.ubus?.['luci.nimbus'] || [];
 let acl_write = acl_doc['luci-app-nimbus']?.write?.ubus?.['luci.nimbus'] || [];
-check(length(acl_read) == 15 && length(acl_write) == 16, 'acl.d splits 15 read + 16 write methods');
-check(length(keys(rpc)) == 31, 'luci.nimbus exposes exact 31 methods');
+check(length(acl_read) == 15 && length(acl_write) == 21, 'acl.d splits 15 read + 21 write methods');
+check(length(keys(rpc)) == 36, 'luci.nimbus exposes exact 36 methods');
 
 for (let m in expected_read) {
 	check(index(acl_read, m) >= 0 && index(acl_write, m) < 0, sprintf('acl.d places "%s" strictly in read', m));
@@ -206,7 +219,7 @@ check(exists(write_files, '/tmp/nimbus-upload.json') &&
 	exists(write_files, '/tmp/nimbus-upload.bin'),
 	'acl.d authorizes exact 3 fixed /tmp/nimbus-upload.* paths');
 
-let expected_views = [ 'overview', 'settings', 'subscriptions', 'config', 'whitelists', 'core', 'logs' ];
+let expected_views = [ 'overview', 'settings', 'access', 'subscriptions', 'config', 'core', 'logs' ];
 for (let i = 0; i < length(expected_views); i++) {
 	let v = expected_views[i];
 	let item = menu_doc['admin/services/nimbus/' + v];
@@ -244,7 +257,18 @@ check(common.write_state({
 		inbound_sources: { redirect: 'auto', tproxy: 'user', tun: null },
 		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [ 'fc00::/18' ] }
 	},
-	whitelist: { enabled: true, v4_count: 100, v6_count: 25 },
+	access: {
+		enabled: true,
+		default_policy: 'proxy',
+		lan_device_mode: 'default_proxy',
+		rule_count: 2,
+		device_count: 1,
+		source_count: 2,
+		v4_count: 100,
+		v6_count: 25,
+		domain_count: 5,
+		dnsmasq_nftset: true
+	},
 	apis: probed_apis,
 	warnings: [],
 	last_error: null
@@ -256,21 +280,25 @@ rpc_cfg.mock_counters = {
 	tcp_packets: 1234, tcp_bytes: 567890,
 	udp_packets: 42, udp_bytes: 8400,
 	tun_packets: 0, tun_bytes: 0,
+	acl_blocked_packets: 19, acl_blocked_bytes: 1520,
 	lockdown_rejected_packets: 0
 };
 
 let st_res = call_rpc('status', {});
 let st_raw_str = sprintf('%J', st_res);
 check(st_res.ok === true && st_res.state == 'running' &&
-	!exists(st_res, 'config_mode') && st_res.active_kind === null && st_res.composer === null &&
+	!exists(st_res, 'config_mode') && !exists(st_res, 'whitelist') &&
+	st_res.active_kind === null && st_res.composer === null &&
 	st_res.process.running === true && st_res.process.pid == int(self_pid, 10) && st_res.process.rss_kb > 0 &&
 	st_res.core.installed === true && st_res.core.version == '1.14.4' &&
 	st_res.effective.outbound_mark == '0xff' &&
 	st_res.effective.proxy_local === true &&
 	st_res.effective.skgid == 450 &&
+	st_res.access.v4_count == 100 && st_res.access.domain_count == 5 && st_res.access.dnsmasq_nftset === true &&
 	st_res.counters.tcp_packets == 1234 && st_res.counters.udp_packets == 42 &&
+	st_res.counters.acl_blocked_packets == 19 && st_res.counters.acl_blocked_bytes == 1520 &&
 	st_res.apis.singbox_api.has_secret === true && st_res.apis.clash_api.has_secret === true,
-	'status aggregates state.json, live /proc/<pid>, core, counters, and API flags');
+	'status aggregates state.json, live /proc/<pid>, core, access summary, counters, and API flags');
 check(index(st_raw_str, sb_secret_val) < 0 && index(st_raw_str, clash_secret_val) < 0 &&
 	!exists(st_res.apis.singbox_api, 'secret') && !exists(st_res.apis.clash_api, 'secret'),
 	'status strictly isolates and never leaks plaintext API secrets');
@@ -281,7 +309,7 @@ check(sec_res.ok === true &&
 	sec_res.clash_api_secret == clash_secret_val,
 	'api_secret reads plaintext secrets from 0600 runtime config.json');
 
-// 3. Test non-blocking E_LOCKED contention across ALL 16 write methods
+// 3. Test non-blocking E_LOCKED contention across ALL 21 write methods
 let held_lock = common.acquire_lock(0, lock_file);
 check(held_lock != null, 'acquire nimbus.lock externally');
 
@@ -294,8 +322,13 @@ let locked_calls = [
 	[ 'profile_meta_save', { name: 'X', type: 'local', filename: 'x.json', as_config: true } ],
 	[ 'profile_delete', { section_id: 'x' } ],
 	[ 'profile_update', {} ],
-	[ 'whitelist_config_save', { enabled: true, auto_update: true, update_cron: '30 4 * * *' } ],
-	[ 'list_source_save', { name: 'X', type: 'local', filename: 'x.txt' } ],
+	[ 'access_policy_save', { enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: '30 4 * * *' } ],
+	[ 'access_rule_save', { name: 'R', enabled: true, match_type: 'port', proto: 'tcp', ports: '443', policy: 'bypass' } ],
+	[ 'access_rule_delete', { section_id: 'r1' } ],
+	[ 'access_device_save', { name: 'D', enabled: true, ip: '192.168.1.50', policy: 'bypass' } ],
+	[ 'access_device_delete', { section_id: 'd1' } ],
+	[ 'access_reorder', { target: 'rule', section_ids: 'r1' } ],
+	[ 'list_source_save', { name: 'X', type: 'local', format: 'ip', filename: 'x.txt' } ],
 	[ 'list_save', { filename: 'x.txt', content: '1.0.1.0/24\n' } ],
 	[ 'list_delete', { section_id: 'x' } ],
 	[ 'list_update', {} ],
@@ -313,7 +346,7 @@ for (let c in locked_calls) {
 }
 let t_lock1 = clock(true);
 let lock_elapsed_ms = ((t_lock1[0] - t_lock0[0]) * 1000) + int((t_lock1[1] - t_lock0[1]) / 1000000);
-check(lock_elapsed_ms < 500, sprintf('all 16 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
+check(lock_elapsed_ms < 500, sprintf('all 21 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
 common.release_lock(held_lock);
 fs.unlink(upload_bin_path);
 
@@ -517,33 +550,56 @@ check(pu_res.ok === true && length(pu_res.results) == 1 &&
 	pu_res.results[0].status == 'updated' && fs.readfile(profiles_dir + '/main_sub.json') == legacy_raw,
 	'profile_update asynchronously fetches, passes real sing-box check, and writes subscription file');
 
-// 8. Test whitelist_config_save, list_source_save, list_save, list_read, list_status, list_update, list_delete
-let wl_bad_cron = call_rpc('whitelist_config_save', { enabled: true, auto_update: true, update_cron: 'bad' });
-check(wl_bad_cron.ok === false && wl_bad_cron.code == common.ERR_INVALID_ARG,
-	'whitelist_config_save rejects invalid cron');
+// 8. Test all 12 Access Control & List Source RPCs
+let ap_bad_cron = call_rpc('access_policy_save', {
+	enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: 'bad'
+});
+check(ap_bad_cron.ok === false && ap_bad_cron.code == common.ERR_INVALID_ARG,
+	'access_policy_save rejects invalid cron');
 
-let wl_ok = call_rpc('whitelist_config_save', { enabled: true, auto_update: true, update_cron: '15 3 * * *' });
-check(wl_ok.ok === true && wl_ok.hot_reloaded === true &&
+let ap_bad_pol = call_rpc('access_policy_save', {
+	enabled: true, default_policy: 'explode', lan_device_mode: 'default_proxy', auto_update: true, update_cron: '15 3 * * *'
+});
+check(ap_bad_pol.ok === false && ap_bad_pol.code == common.ERR_INVALID_ARG,
+	'access_policy_save rejects invalid default_policy');
+
+let ap_ok = call_rpc('access_policy_save', {
+	enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: '15 3 * * *'
+});
+check(ap_ok.ok === true && ap_ok.hot_reloaded === true &&
 	index(fs.readfile(crontab_file) || '', '15 3 * * *') >= 0 &&
-	index(fs.readfile(crontab_file) || '', '# nimbus-whitelist') >= 0,
-	'whitelist_config_save updates cron and hot reloads nft sets');
+	index(fs.readfile(crontab_file) || '', '# nimbus-list-sync') >= 0,
+	'access_policy_save updates cron (# nimbus-list-sync) and hot reloads access control');
 
 let ls_local = call_rpc('list_source_save', {
 	section_id: '',
 	name: 'Custom Direct',
 	type: 'local',
+	format: 'ip',
 	enabled: true,
 	family: 'auto',
 	filename: 'custom_direct.txt'
 });
 check(ls_local.ok === true && ls_local.section_id == 'custom_direct' &&
 	fs.stat(local_lists_dir + '/custom_direct.txt') != null,
-	'list_source_save creates local UCI section and empty .txt file');
+	'list_source_save creates local IP UCI section and empty .txt file');
+
+let ls_dom_local = call_rpc('list_source_save', {
+	section_id: '',
+	name: 'Ad Domains',
+	type: 'local',
+	format: 'domain',
+	enabled: true,
+	filename: 'ad_domains.txt'
+});
+check(ls_dom_local.ok === true && ls_dom_local.section_id == 'ad_domains',
+	'list_source_save creates local domain UCI section');
 
 let ls_dup = call_rpc('list_source_save', {
 	section_id: '',
 	name: 'Dup Local',
 	type: 'local',
+	format: 'ip',
 	filename: 'custom_direct.txt'
 });
 check(ls_dup.ok === false && ls_dup.code == common.ERR_CONFLICT,
@@ -553,6 +609,7 @@ let ls_url = call_rpc('list_source_save', {
 	section_id: '',
 	name: 'Remote List',
 	type: 'url',
+	format: 'ip',
 	enabled: true,
 	family: 'auto',
 	url: 'https://example.com/list.txt',
@@ -569,29 +626,131 @@ check(lsave_bad.ok === false && lsave_bad.code == common.ERR_VALIDATE_FAILED &&
 	fs.readfile(local_lists_dir + '/custom_direct.txt') == '',
 	'list_save rejects invalid CIDR with line number and leaves original file untouched');
 
+let lsave_unreg = call_rpc('list_save', {
+	filename: 'unregistered_orphan.txt',
+	content: '1.1.8.0/24\n'
+});
+check(lsave_unreg.ok === false && lsave_unreg.code == common.ERR_NOT_FOUND &&
+	fs.stat(local_lists_dir + '/unregistered_orphan.txt') == null,
+	'list_save rejects unregistered *.txt filename without writing orphan file to Flash');
+
 let lsave_ok = call_rpc('list_save', {
 	filename: 'custom_direct.txt',
 	content: '# local\n1.1.8.0/24\n2400:3200::1\n'
 });
-check(lsave_ok.ok === true && lsave_ok.v4_count == 1 && lsave_ok.v6_count == 1 && lsave_ok.hot_reloaded === true,
-	'list_save saves valid entries and hot reloads nftables');
+check(lsave_ok.ok === true && lsave_ok.format == 'ip' &&
+	lsave_ok.v4_count == 1 && lsave_ok.v6_count == 1 && lsave_ok.hot_reloaded === false,
+	'list_save(format=ip) saves valid entries and reports hot_reloaded=false when not yet referenced by an enabled rule');
+
+let lsave_same = call_rpc('list_save', {
+	filename: 'custom_direct.txt',
+	content: '# local\n1.1.8.0/24\n2400:3200::1\n'
+});
+check(lsave_same.ok === true && lsave_same.hot_reloaded === false,
+	'list_save skips redundant Flash write and hot-reload when content is unchanged');
+
+let lsave_dom_ok = call_rpc('list_save', {
+	filename: 'ad_domains.txt',
+	content: '0.0.0.0 ads.bad.example\n||tracker.bad.example^\n'
+});
+check(lsave_dom_ok.ok === true && lsave_dom_ok.format == 'domain' &&
+	lsave_dom_ok.domain_count == 2 && lsave_dom_ok.hot_reloaded === true,
+	'list_save(format=domain) parses hosts & Adblock domains and hot reloads');
 
 let lread_ok = call_rpc('list_read', { filename: 'custom_direct.txt' });
 check(lread_ok.ok === true && index(lread_ok.content, '1.1.8.0/24') >= 0, 'list_read returns saved list content');
 
+// Test access_rule_save (validation constraints + all match types)
+check(call_rpc('access_rule_save', {
+	name: 'Bad Port Proto', match_type: 'port', proto: 'all', ports: '443', policy: 'bypass'
+}).code == common.ERR_VALIDATE_FAILED, 'access_rule_save rejects port rule with proto=all');
+
+check(call_rpc('access_rule_save', {
+	name: 'Bad Domain Proto', match_type: 'domain', proto: 'tcp', domains: 'apple.com', policy: 'bypass'
+}).code == common.ERR_VALIDATE_FAILED, 'access_rule_save rejects domain rule with proto!=all');
+
+check(call_rpc('access_rule_save', {
+	name: 'Bad Dom List Proto', match_type: 'list', proto: 'udp', list_id: 'ad_domains', policy: 'block'
+}).code == common.ERR_VALIDATE_FAILED, 'access_rule_save rejects domain list_source with proto!=all');
+
+let ar_port = call_rpc('access_rule_save', {
+	name: 'BT Direct', enabled: true, match_type: 'port', proto: 'tcp_udp', ports: '6881-6999, 51413', policy: 'bypass'
+});
+let ar_list_ip = call_rpc('access_rule_save', {
+	name: 'Custom IP Rule', enabled: true, match_type: 'list', proto: 'tcp', list_id: 'custom_direct', policy: 'bypass'
+});
+let ar_list_url = call_rpc('access_rule_save', {
+	name: 'Remote IP Rule', enabled: true, match_type: 'list', proto: 'all', list_id: ls_url.section_id, policy: 'bypass'
+});
+let ar_dom = call_rpc('access_rule_save', {
+	name: 'Block Ads', enabled: true, match_type: 'list', proto: 'all', list_id: 'ad_domains', policy: 'block'
+});
+check(ar_port.ok === true && ar_port.section_id == 'rule_bt_direct' &&
+	ar_list_ip.ok === true && ar_list_url.ok === true && ar_dom.ok === true,
+	'access_rule_save creates port, IP list, and domain list rules and hot reloads');
+
+// Switching custom_direct to format='domain' while referenced by proto='tcp' rule must fail with E_CONFLICT
+let ls_fmt_conflict = call_rpc('list_source_save', {
+	section_id: 'custom_direct',
+	name: 'Custom Direct',
+	type: 'local',
+	format: 'domain',
+	enabled: true,
+	filename: 'custom_direct.txt'
+});
+check(ls_fmt_conflict.ok === false && ls_fmt_conflict.code == common.ERR_CONFLICT,
+	'list_source_save rejects changing format to domain when referenced by protocol-restricted rule');
+
+// Deleting referenced list_source must fail with E_CONFLICT
+let ldel_conflict = call_rpc('list_delete', { section_id: ls_url.section_id });
+check(ldel_conflict.ok === false && ldel_conflict.code == common.ERR_CONFLICT,
+	'list_delete rejects deleting list_source referenced by an access_rule');
+
 let lu_res = call_rpc('list_update', { section_id: ls_url.section_id });
 check(lu_res.ok === true && lu_res.hot_reloaded === true &&
-	lu_res.results[0].status == 'updated' &&
-	lu_res.nft_loaded.v4_count == 2 && lu_res.nft_loaded.v6_count == 2,
+	lu_res.results[0].status == 'updated' && lu_res.results[0].v4_count == 1,
 	'list_update asynchronously fetches remote list and triggers nft hot reload');
 
-let lstat = call_rpc('list_status', {});
-check(lstat.ok === true && lstat.nft_loaded.v4_count == 2 && lstat.nft_loaded.v6_count == 2 && length(lstat.sources) == 2,
-	'list_status returns global policy, nft_loaded counts, and both sources');
+// Test access_device_save (bypass / proxy / block) & access_reorder
+let ad_nas = call_rpc('access_device_save', {
+	name: 'Home NAS', enabled: true, mac: 'aa:bb:cc:dd:ee:01', ip: '192.168.1.10', policy: 'bypass'
+});
+let ad_kid = call_rpc('access_device_save', {
+	name: 'Kids Pad', enabled: true, mac: 'aa:bb:cc:dd:ee:02', ip: '', policy: 'block'
+});
+check(ad_nas.ok === true && ad_nas.section_id == 'dev_home_nas' && ad_kid.ok === true,
+	'access_device_save creates bypass and block LAN device rules');
 
+check(call_rpc('access_reorder', {
+	target: 'device', section_ids: ad_kid.section_id
+}).code == common.ERR_INVALID_ARG, 'access_reorder rejects incomplete section_ids list');
+
+let reord_dev = call_rpc('access_reorder', {
+	target: 'device',
+	section_ids: ad_kid.section_id + ',' + ad_nas.section_id
+});
+let reord_rule = call_rpc('access_reorder', {
+	target: 'rule',
+	section_ids: join(',', [ ar_dom.section_id, ar_port.section_id, ar_list_ip.section_id, ar_list_url.section_id ])
+});
+check(reord_dev.ok === true && reord_rule.ok === true, 'access_reorder reorders device and traffic rules');
+
+let astat = call_rpc('access_status', {});
+check(astat.ok === true &&
+	astat.capabilities.dnsmasq_nftset === true &&
+	length(astat.devices) == 2 && astat.devices[0].id == ad_kid.section_id && astat.devices[0].mac == 'AA:BB:CC:DD:EE:02' &&
+	length(astat.rules) == 4 && astat.rules[0].id == ar_dom.section_id && astat.rules[1].id == ar_port.section_id &&
+	length(astat.sources) == 3,
+	'access_status returns exact reordered rules, devices, sources, and capabilities');
+
+// Delete referencing rule, then delete list_source & device rule cleanly
+check(call_rpc('access_rule_delete', { section_id: ar_list_url.section_id }).ok === true,
+	'access_rule_delete removes rule');
+check(call_rpc('access_device_delete', { section_id: ad_kid.section_id }).ok === true,
+	'access_device_delete removes device rule');
 let ldel_ok = call_rpc('list_delete', { section_id: ls_url.section_id });
 check(ldel_ok.ok === true && fs.stat(cache_lists_dir + '/' + ls_url.section_id + '.txt') == null,
-	'list_delete removes UCI section and cached remote list file');
+	'list_delete removes unreferenced UCI section and cached remote list file');
 
 // 9. Test service_action async dispatch (success & lockdown failure)
 let sa_bad = call_rpc('service_action', { action: 'explode' });
@@ -1142,5 +1301,24 @@ if (probe_lock)
 
 let lc_after_fail = call_rpc('log_clear', {});
 check(lc_after_fail.ok === true, 'subsequent write RPC succeeds without E_LOCKED after worker failure');
+
+// Adversarial RPC hardening regressions: 0600 profile_save permissions, strict cron bounds, format-flip content validation
+check((fs.stat(profiles_dir + '/main_sub.json').mode & 0777) == 0600,
+	'profile_save writes profile JSON with 0600 permissions to protect secrets');
+check(call_rpc('access_policy_save', {
+	enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: '* * * * */0'
+}).code == common.ERR_INVALID_ARG, 'access_policy_save rejects malformed */0 cron step');
+
+let ls_unreferenced_ip = call_rpc('list_source_save', {
+	name: 'Flip Test', type: 'local', format: 'ip', enabled: true, family: 'auto', filename: 'flip_test.txt'
+});
+check(ls_unreferenced_ip.ok === true, 'create flip_test.txt local IP source');
+check(call_rpc('list_save', { filename: 'flip_test.txt', content: '1.0.1.0/24\n' }).ok === true, 'populate flip_test.txt with IP CIDR');
+let ls_bad_flip = call_rpc('list_source_save', {
+	section_id: ls_unreferenced_ip.section_id,
+	name: 'Flip Test', type: 'local', format: 'domain', enabled: true, family: 'auto', filename: 'flip_test.txt'
+});
+check(ls_bad_flip.ok === false && ls_bad_flip.code == common.ERR_VALIDATE_FAILED,
+	'list_source_save refuses to flip format=ip->domain when existing local file contains IP CIDRs');
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

@@ -16,23 +16,16 @@ function parseHexU32(val) {
 	return n;
 }
 
-function isValidPortRange(val) {
-	if (typeof val !== 'string')
-		return false;
-	var m = val.trim().match(/^([0-9]{1,5})(?:-([0-9]{1,5}))?$/);
-	if (!m)
-		return false;
-	var p1 = parseInt(m[1], 10);
-	var p2 = m[2] ? parseInt(m[2], 10) : p1;
-	return (p1 >= 1 && p1 <= 65535 && p2 >= 1 && p2 <= 65535 && p1 <= p2);
+function delayMs(ms) {
+	return new Promise(function(resolve) {
+		setTimeout(resolve, ms);
+	});
 }
 
 function reloadWithRetry(attemptsLeft) {
 	return nimbusApi.serviceAction('reload').then(function(res) {
 		if (res && res.ok === false && res.code === 'E_LOCKED' && attemptsLeft > 0) {
-			return new Promise(function(resolve) {
-				setTimeout(resolve, 800);
-			}).then(function() {
+			return delayMs(800).then(function() {
 				return reloadWithRetry(attemptsLeft - 1);
 			});
 		}
@@ -45,18 +38,31 @@ function reloadWithRetry(attemptsLeft) {
 	});
 }
 
+function waitForProcdReload(attemptsLeft) {
+	return delayMs(700).then(function() {
+		return nimbusApi.status();
+	}).then(function(st) {
+		if (st && st.state === 'preparing' && attemptsLeft > 0)
+			return waitForProcdReload(attemptsLeft - 1);
+		if (st && st.state === 'lockdown' && st.last_error)
+			nimbusApi.notifyError(st.last_error);
+		else
+			nimbusApi.notifySuccess(_('Configuration applied and data plane reloaded.'));
+	}).catch(function() {
+		nimbusApi.notifySuccess(_('Configuration applied and data plane reloaded.'));
+	});
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
 			uci.load('nimbus'),
-			nimbusApi.getNetworkInterfaces().catch(function() { return []; }),
-			nimbusApi.getHostHints().catch(function() { return {}; })
+			nimbusApi.getNetworkInterfaces().catch(function() { return []; })
 		]);
 	},
 
 	render: function(data) {
 		var ifaces = Array.isArray(data[1]) ? data[1] : [];
-		var hints = (data[2] && typeof data[2] === 'object') ? data[2] : {};
 
 		var ifaceNames = [];
 		ifaces.forEach(function(item) {
@@ -69,7 +75,7 @@ return view.extend({
 		var m = new form.Map(
 			'nimbus',
 			_('Nimbus Settings'),
-			_('Configure global routing topology, transparent proxy ports, DNS takeover, and per-device rules.')
+			_('Configure global routing topology, transparent proxy ports, and DNS takeover. Manage IP, port, domain, and per-device rules in Access Control.')
 		);
 
 		// 1. Global Settings
@@ -118,7 +124,7 @@ return view.extend({
 		o.default = 'tproxy_redirect';
 
 		o = sGlobal.option(form.Flag, 'fail_open', _('Fail-Open on Error'),
-			_('When disabled (default), service failure switches to Fail-Closed Lockdown blocking non-whitelist LAN forwarding while keeping router SSH/LuCI reachable.'));
+			_('When disabled (default), service failure switches to Fail-Closed Lockdown blocking non-bypass LAN forwarding while keeping router SSH/LuCI reachable.'));
 		o.default = '0';
 		o.rmempty = false;
 
@@ -168,7 +174,7 @@ return view.extend({
 		};
 
 		var oProxyLocal = sGlobal.option(form.Flag, 'proxy_local', _('Proxy Router Outbound Traffic'),
-			_('Intercept non-whitelist TCP/UDP connections initiated by the router itself (with SO_MARK + skgid dual anti-loop protection and DHCP/NTP exemptions).'));
+			_('Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules, with SO_MARK + skgid dual anti-loop protection and DHCP/NTP exemptions).'));
 		oProxyLocal.default = '0';
 		oProxyLocal.rmempty = false;
 
@@ -189,8 +195,8 @@ return view.extend({
 			return _('Must be "auto" or a binary Go memory limit using B, KiB, MiB, GiB, or TiB (e.g. 128MiB).');
 		};
 
-		// 2. Data Plane & Traffic Filtering
-		var sProxy = m.section(form.NamedSection, 'proxy', 'proxy', _('Data Plane & Traffic Filtering'));
+		// 2. Data Plane & Routing
+		var sProxy = m.section(form.NamedSection, 'proxy', 'proxy', _('Data Plane & Routing'));
 		sProxy.anonymous = true;
 		sProxy.addremove = false;
 
@@ -237,52 +243,6 @@ return view.extend({
 		o.datatype = 'range(1,252)';
 		o.default = '100';
 		o.rmempty = false;
-
-		o = sProxy.option(form.ListValue, 'port_filter_mode', _('Port Filter Mode'));
-		o.value('all', _('Proxy All Ports'));
-		o.value('include', _('Proxy Only Listed Ports'));
-		o.value('exclude', _('Bypass Listed Ports'));
-		o.default = 'all';
-
-		o = sProxy.option(form.DynamicList, 'proxy_tcp_ports', _('TCP Ports / Ranges'),
-			_('Examples: 80, 443, 8000-8999.'));
-		o.depends('port_filter_mode', 'include');
-		o.depends('port_filter_mode', 'exclude');
-		o.validate = function(section_id, value) {
-			var items = Array.isArray(value) ? value : (value != null && value !== '' ? [ value ] : []);
-			for (var i = 0; i < items.length; i++) {
-				if (!isValidPortRange(String(items[i] || '')))
-					return _('Invalid port or range (expected 1-65535 or start-end).');
-			}
-			return true;
-		};
-
-		o = sProxy.option(form.DynamicList, 'proxy_udp_ports', _('UDP Ports / Ranges'),
-			_('Examples: 53, 443, 10000-10100.'));
-		o.depends('port_filter_mode', 'include');
-		o.depends('port_filter_mode', 'exclude');
-		o.validate = function(section_id, value) {
-			var items = Array.isArray(value) ? value : (value != null && value !== '' ? [ value ] : []);
-			for (var i = 0; i < items.length; i++) {
-				if (!isValidPortRange(String(items[i] || '')))
-					return _('Invalid port or range (expected 1-65535 or start-end).');
-			}
-			return true;
-		};
-
-		o = sProxy.option(form.ListValue, 'lan_device_mode', _('Default LAN Device Policy'),
-			_('Fallback policy for LAN devices not matched by any enabled rule in LAN Device Rules below. Device rules take priority in top-to-bottom order.'));
-		o.value('default_proxy', _('Proxy Unmatched Devices (Default)'));
-		o.value('default_bypass', _('Bypass Unmatched Devices (Direct)'));
-		o.default = 'default_proxy';
-		o.rmempty = false;
-		o.load = function(section_id) {
-			var val = form.ListValue.prototype.load.call(this, section_id);
-			var v = String(val != null ? val : 'default_proxy').trim();
-			if (v === 'proxy_listed' || v === 'default_bypass')
-				return 'default_bypass';
-			return 'default_proxy';
-		};
 
 		o = sProxy.option(form.Flag, 'sniff', _('Inject Route Sniff Rule'),
 			_('Ensure a modern route sniff action rule covers the active transparent inbounds.'));
@@ -382,80 +342,27 @@ return view.extend({
 		};
 
 		o = sDns.option(form.Flag, 'hijack_lan_dns', _('Hijack LAN External DNS (Port 53)'),
-			_('Redirect external TCP/UDP port 53 queries from proxied LAN devices back to router port 53 (devices bypassed by LAN Device Rules or Default LAN Device Policy are excluded).'));
+			_('Redirect external TCP/UDP port 53 queries from proxied LAN devices back to router port 53 (devices bypassed or blocked in Access Control are excluded).'));
 		o.default = '0';
-		o.rmempty = false;
-
-		// 4. LAN Device Rules
-		var sDev = m.section(form.GridSection, 'lan_device', _('LAN Device Rules'),
-			_('Matched top-to-bottom (first match wins) before applying Default LAN Device Policy above. Disabled rows are ignored.'));
-		sDev.anonymous = true;
-		sDev.addremove = true;
-		sDev.sortable = true;
-		sDev.nodescriptions = true;
-
-		o = sDev.option(form.Flag, 'enabled', _('Enabled'));
-		o.default = '1';
-		o.editable = true;
-		o.rmempty = false;
-
-		o = sDev.option(form.Value, 'name', _('Description'));
-		o.rmempty = true;
-
-		var oDevMac = sDev.option(form.Value, 'mac', _('MAC Address'));
-		oDevMac.datatype = 'macaddr';
-		oDevMac.rmempty = true;
-
-		var oDevIp = sDev.option(form.Value, 'ip', _('IP / CIDR'));
-		oDevIp.datatype = 'or(ip4addr,ip6addr,cidr4,cidr6)';
-		oDevIp.rmempty = true;
-
-		Object.keys(hints).sort().forEach(function(mac) {
-			var info = hints[mac] || {};
-			var labelParts = [ mac ];
-			if (info.name)
-				labelParts.push(info.name);
-			if (Array.isArray(info.ipaddrs) && info.ipaddrs.length > 0)
-				labelParts.push(info.ipaddrs[0]);
-			oDevMac.value(mac, labelParts.join(' - '));
-
-			(info.ipaddrs || []).forEach(function(ip4) {
-				oDevIp.value(ip4, info.name ? '%s (%s)'.format(ip4, info.name) : ip4);
-			});
-			(info.ip6addrs || []).forEach(function(ip6) {
-				oDevIp.value(ip6, info.name ? '%s (%s)'.format(ip6, info.name) : ip6);
-			});
-		});
-
-		oDevMac.validate = function(section_id, value) {
-			var macVal = String(value || '').trim();
-			var ipVal = String(oDevIp.formvalue(section_id) || '').trim();
-			if (!macVal && !ipVal)
-				return _('Specify at least a MAC address or an IP/CIDR.');
-			return true;
-		};
-
-		oDevIp.validate = function(section_id, value) {
-			var ipVal = String(value || '').trim();
-			var macVal = String(oDevMac.formvalue(section_id) || '').trim();
-			if (!macVal && !ipVal)
-				return _('Specify at least a MAC address or an IP/CIDR.');
-			return true;
-		};
-
-		o = sDev.option(form.ListValue, 'policy', _('Policy'));
-		o.value('bypass', _('Bypass (Direct)'));
-		o.value('proxy', _('Proxy'));
-		o.default = 'bypass';
-		o.editable = true;
 		o.rmempty = false;
 
 		return m.render();
 	},
 
 	handleSaveApply: function(ev, mode) {
-		return this.super('handleSaveApply', [ ev, mode ]).then(function() {
-			return reloadWithRetry(2);
+		var self = this;
+		return nimbusApi.status().catch(function() { return null; }).then(function(preSt) {
+			var wasRunning = Boolean(preSt && preSt.running === true);
+			return self.super('handleSaveApply', [ ev, mode ]).then(function() {
+				if (wasRunning)
+					return waitForProcdReload(8);
+				return uci.load('nimbus').then(function() {
+					var wantEnabled = (uci.get('nimbus', 'global', 'enabled') === '1');
+					var inLockdown = Boolean(preSt && preSt.state === 'lockdown');
+					if (wantEnabled || inLockdown)
+						return reloadWithRetry(8);
+				});
+			});
 		});
 	}
 });

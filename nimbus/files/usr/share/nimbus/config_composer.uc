@@ -843,10 +843,12 @@ function save_composer(composer, path) {
 	if (!new_sha)
 		return fail(common.ERR_INTERNAL, 'failed to compute composer SHA256');
 
-	let st_old = fs.stat(path);
+	let st_old = fs.lstat(path);
+	if (st_old && st_old.type != 'file')
+		return fail(common.ERR_INVALID_ARG, sprintf('composer path is not a regular file: %s', path));
 	if (st_old && st_old.type == 'file') {
-		let old_sha = common.sha256_file(path);
-		if (old_sha != null && old_sha == new_sha) {
+		let old_text = fs.readfile(path);
+		if (old_text === text) {
 			return {
 				ok: true,
 				changed: false,

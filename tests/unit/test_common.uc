@@ -33,7 +33,11 @@ check(common.DNS_BACKUP_FILE == '/etc/nimbus/dns_backup.json', 'DNS_BACKUP_FILE 
 check(common.CRONTABS_ROOT == '/etc/crontabs/root', 'CRONTABS_ROOT constant');
 check(common.CT_BYPASS_BIT == 0x10, 'CT_BYPASS_BIT constant');
 check(common.CT_PROXY_BIT == 0x20, 'CT_PROXY_BIT constant');
+check(common.CT_BLOCK_BITS == 0x30, 'CT_BLOCK_BITS constant');
 check(common.CT_MARK_MASK == 0x30, 'CT_MARK_MASK constant');
+check(common.LIST_SETS_NFT_FILE == '/var/run/nimbus/list_sets.nft', 'LIST_SETS_NFT_FILE constant');
+check(common.DNSMASQ_ACL_FILENAME == '99-nimbus-acl.conf', 'DNSMASQ_ACL_FILENAME constant');
+check(common.DOM_SET_TIMEOUT_SEC == 7200, 'DOM_SET_TIMEOUT_SEC constant');
 check(common.RULE_PRIO_PROXY == 1000, 'RULE_PRIO_PROXY constant');
 check(index(common.RESERVED_V4, '198.18.0.0/15') < 0, 'RESERVED_V4 excludes fakeip range');
 check(index(common.RESERVED_V6, 'fc00::/7') >= 0, 'RESERVED_V6 includes fc00::/7');
@@ -139,12 +143,19 @@ check(type(sample_uci) == 'string' && length(sample_uci) > 0, 'repo default uci 
 common.atomic_write(uci_conf + '/nimbus', sample_uci, 0644);
 let all_uci = common.uci_get_all('nimbus', uci_conf, uci_save);
 check(!exists(all_uci?.global || {}, 'config_mode'), 'default UCI omits legacy global.config_mode');
+check(!exists(all_uci || {}, 'whitelist'), 'default UCI omits legacy whitelist section');
 check(all_uci?.global?.proxy_mode == 'tproxy_redirect', 'uci_get_all reads global.proxy_mode');
 check(all_uci?.global?.fail_open == '0', 'uci_get_all reads global.fail_open');
 check(all_uci?.proxy?.outbound_mark == '0xff', 'uci_get_all reads proxy.outbound_mark');
 check(all_uci?.proxy?.route_table == '100', 'uci_get_all reads proxy.route_table');
 check(all_uci?.proxy?.sniff == '0', 'uci_get_all reads proxy.sniff');
-check(all_uci?.custom_direct?.filename == 'custom_direct.txt', 'uci_get_all reads custom_direct');
+check(all_uci?.access?.enabled == '1' && all_uci?.access?.default_policy == 'proxy' &&
+	all_uci?.access?.lan_device_mode == 'default_proxy', 'uci_get_all reads access global defaults');
+check(all_uci?.custom_direct?.filename == 'custom_direct.txt' &&
+	all_uci?.custom_direct?.format == 'ip', 'uci_get_all reads custom_direct with format=ip');
+check(all_uci?.rule_custom_direct?.match_type == 'list' &&
+	all_uci?.rule_custom_direct?.list_id == 'custom_direct' &&
+	all_uci?.rule_custom_direct?.policy == 'bypass', 'uci_get_all reads default access_rule sections');
 
 // 8. hex_u32_parse & format_hex_u32
 check(common.hex_u32_parse('0xff') == 255, 'hex_u32_parse 0xff');
@@ -244,29 +255,29 @@ check(common.sha256_file(work_dir + '/nonexistent') == null, 'sha256_file missin
 
 // 11. cron_sync_tag
 let crontab = work_dir + '/crontab';
-check(common.cron_sync_tag('nimbus-whitelist', null, crontab).changed === false, 'cron_sync_tag noop on missing file');
+check(common.cron_sync_tag('nimbus-list-sync', null, crontab).changed === false, 'cron_sync_tag noop on missing file');
 check(fs.stat(crontab) == null, 'cron_sync_tag does not create file when removing');
 
 check(common.atomic_write(crontab, '0 3 * * * /sbin/other\n0 * * * * /usr/bin/sub # nimbus-profile\n', 0600), 'seed crontab');
-let c1 = common.cron_sync_tag('nimbus-whitelist', '30 4 * * * /usr/bin/wl', crontab);
-check(c1.ok === true && c1.changed === true, 'cron_sync_tag adds whitelist line');
-let c2 = common.cron_sync_tag('nimbus-whitelist', '30 4 * * * /usr/bin/wl # nimbus-whitelist', crontab);
+let c1 = common.cron_sync_tag('nimbus-list-sync', '30 4 * * * /usr/bin/lsync', crontab);
+check(c1.ok === true && c1.changed === true, 'cron_sync_tag adds list-sync line');
+let c2 = common.cron_sync_tag('nimbus-list-sync', '30 4 * * * /usr/bin/lsync # nimbus-list-sync', crontab);
 check(c2.ok === true && c2.changed === false, 'cron_sync_tag is idempotent');
 let cron_txt = fs.readfile(crontab);
 check(index(cron_txt, '0 3 * * * /sbin/other') >= 0, 'cron_sync_tag preserves unrelated lines');
 check(index(cron_txt, '# nimbus-profile') >= 0, 'cron_sync_tag preserves other nimbus tags');
-check(index(cron_txt, '30 4 * * * /usr/bin/wl # nimbus-whitelist') >= 0, 'cron_sync_tag wrote tagged line');
+check(index(cron_txt, '30 4 * * * /usr/bin/lsync # nimbus-list-sync') >= 0, 'cron_sync_tag wrote tagged line');
 
-let c3 = common.cron_sync_tag('nimbus-whitelist', '15 5 * * * /usr/bin/wl2', crontab);
+let c3 = common.cron_sync_tag('nimbus-list-sync', '15 5 * * * /usr/bin/lsync2', crontab);
 check(c3.ok === true && c3.changed === true, 'cron_sync_tag updates changed schedule');
 let cron_txt2 = fs.readfile(crontab);
-check(index(cron_txt2, '15 5 * * * /usr/bin/wl2 # nimbus-whitelist') >= 0, 'cron_sync_tag updated line present');
-check(index(cron_txt2, '30 4 * * * /usr/bin/wl') < 0, 'cron_sync_tag removed old line');
+check(index(cron_txt2, '15 5 * * * /usr/bin/lsync2 # nimbus-list-sync') >= 0, 'cron_sync_tag updated line present');
+check(index(cron_txt2, '30 4 * * * /usr/bin/lsync') < 0, 'cron_sync_tag removed old line');
 
-let c4 = common.cron_sync_tag('nimbus-whitelist', null, crontab);
+let c4 = common.cron_sync_tag('nimbus-list-sync', null, crontab);
 check(c4.ok === true && c4.changed === true, 'cron_sync_tag removes tagged line');
 let cron_txt3 = fs.readfile(crontab);
-check(index(cron_txt3, 'nimbus-whitelist') < 0 && index(cron_txt3, 'nimbus-profile') >= 0, 'cron_sync_tag removal keeps other lines');
+check(index(cron_txt3, 'nimbus-list-sync') < 0 && index(cron_txt3, 'nimbus-profile') >= 0, 'cron_sync_tag removal keeps other lines');
 check((fs.stat(crontab).mode & 0777) == 0600, 'cron_sync_tag keeps 0600 mode');
 let common_src = fs.readfile((getenv('NIMBUS_REPO_ROOT') || '/work') + '/nimbus/files/usr/share/nimbus/common.uc') || '';
 check(index(common_src, "system([ '/etc/init.d/cron', 'reload' ], 5000)") >= 0,
@@ -348,15 +359,86 @@ let self_gid = common.read_pid_gid(mock_pid);
 check(type(self_gid) == 'int' && self_gid >= 0, 'read_pid_gid reads live process effective GID from /proc/<pid>/status');
 check(common.read_pid_gid(work_dir + '/nonexistent.pid') == null, 'read_pid_gid returns null when PID file missing');
 
-// 15. is_proxy_local, mask_cidr_bytes, cidr_bytes_match_prefix
+// 15. is_proxy_local, mask_cidr_bytes, cidr_bytes_match_prefix, and Access Control parsers
 check(common.is_proxy_local({ global: { proxy_local: '1' } }) === true &&
-	common.is_proxy_local({ global: { proxy_local: '0', router_proxy: '1' } }) === false &&
-	common.is_proxy_local({ global: { router_proxy: '1' } }) === true &&
+	common.is_proxy_local({ global: { proxy_local: '0' } }) === false &&
 	common.is_proxy_local({ global: {} }) === false,
-	'is_proxy_local gives proxy_local precedence over legacy router_proxy');
+	'is_proxy_local evaluates global.proxy_local strictly');
 check(arrtoip(common.mask_cidr_bytes(iptoarr('192.168.10.254'), 24)) == '192.168.10.0' &&
 	arrtoip(common.mask_cidr_bytes(iptoarr('2409:8a1e:1:2:c2d4::1'), 64)) == '2409:8a1e:1:2::' &&
 	common.cidr_bytes_match_prefix(iptoarr('128.0.0.0'), iptoarr('192.168.0.0'), 1) === true,
 	'mask_cidr_bytes and cidr_bytes_match_prefix mask host bits and match prefixes accurately');
+
+let dom_ok = common.parse_domain_list('*.Example.COM., .icloud.com\nsub_1.test-domain.org, *.example.com');
+check(dom_ok.ok === true && length(dom_ok.domains) == 3 &&
+	dom_ok.domains[0] == 'example.com' &&
+	dom_ok.domains[1] == 'icloud.com' &&
+	dom_ok.domains[2] == 'sub_1.test-domain.org',
+	'parse_domain_list normalizes leading */., trailing ., case, and deduplicates');
+for (let bad_dom in [ '1.2.3.4', '2400:3200::1', 'localhost', 'foo..bar.com', '-bad.com', 'bad-.com', 'foo.123', 'bad/path.com' ]) {
+	check(common.parse_domain_list(bad_dom).ok === false,
+		sprintf('parse_domain_list rejects invalid domain "%s"', bad_dom));
+}
+
+let port_ok = common.parse_port_list('80, 443\n6881-6999, 8080-8080, 443');
+check(port_ok.ok === true && length(port_ok.ports) == 4 &&
+	port_ok.ports[0] == '80' && port_ok.ports[2] == '6881-6999' && port_ok.ports[3] == '8080',
+	'parse_port_list normalizes single-port ranges and deduplicates');
+for (let bad_p in [ '0', '65536', '7000-6000', 'abc', '80-abc' ]) {
+	check(common.parse_port_list(bad_p).ok === false,
+		sprintf('parse_port_list rejects invalid port/range "%s"', bad_p));
+}
+
+let ip_ok = common.parse_ip_cidr_list('1.1.1.1/32, 192.168.1.99/24\n2400:3200::9/32');
+check(ip_ok.ok === true && ip_ok.v4[0] == '1.1.1.1' && ip_ok.v4[1] == '192.168.1.0/24' &&
+	ip_ok.v6[0] == '2400:3200::/32',
+	'parse_ip_cidr_list canonicalizes host/CIDR prefixes across IPv4 and IPv6');
+check(common.parse_ip_cidr_list('0.0.0.0/0').ok === false &&
+	common.parse_ip_cidr_list('::/0').ok === false,
+	'parse_ip_cidr_list rejects /0 default routes');
+
+let mac_ok = common.parse_mac_list('AA:BB:CC:DD:EE:FF, aa:bb:cc:dd:ee:ff, 11:22:33:44:55:66');
+check(mac_ok.ok === true && length(mac_ok.macs) == 2 && mac_ok.macs[0] == 'aa:bb:cc:dd:ee:ff',
+	'parse_mac_list validates, lowercases, and deduplicates MAC addresses');
+check(common.parse_mac_list('AA:BB:CC:DD:EE:GG').ok === false, 'parse_mac_list rejects invalid hex MAC');
+
+// 15. Adversarial hardening regressions: multi-block pure SHA-256 parity, strict cron grammar, live proxy URL detection, log_msg symlink guard
+let long_str = '';
+for (let i = 0; i < 60; i++)
+	long_str += sprintf('block-%03d-0123456789abcdef\n', i);
+let long_file = work_dir + '/long_sha.txt';
+check(common.atomic_write(long_file, long_str, 0600), 'write multi-block sha256 test file');
+check(common.sha256_str('') == 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' &&
+	common.sha256_str(long_str) == common.sha256_file(long_file),
+	'in-memory pure SHA-256 matches sha256sum across empty and multi-block payloads');
+
+check(common.is_valid_cron_expr('30 4 * * *') === true &&
+	common.is_valid_cron_expr('*/15 0-23/2 1,15 1-12 0-7') === true,
+	'is_valid_cron_expr accepts valid cron expressions');
+for (let bad_cron in [ '* * * * */0', '99 0 * * *', '0 24 * * *', '0 0 0 * *', '0 0 1 13 *', '0 0 1 1 8', '10-2 * * * *', '5/15 * * * *', '--- * * * *' ]) {
+	check(common.is_valid_cron_expr(bad_cron) === false, sprintf('is_valid_cron_expr rejects malformed cron "%s"', bad_cron));
+}
+
+let proxy_cfg_file = work_dir + '/proxy_cfg.json';
+let proxy_st_file = work_dir + '/proxy_st.json';
+let proxy_pid_file = work_dir + '/proxy.pid';
+let my_pid = fs.readlink('/proc/self') || '2';
+check(common.write_json_atomic(proxy_cfg_file, {
+	inbounds: [
+		{ type: 'mixed', listen: '127.0.0.1', listen_port: 7890, users: [ { username: 'u', password: 'p' } ] },
+		{ type: 'socks', listen: '::1', listen_port: 1080 }
+	]
+}, 0600), 'write proxy config fixture');
+check(common.write_state({ state: 'lockdown' }, proxy_st_file), 'seed lockdown state for proxy URL check');
+check(common.atomic_write(proxy_pid_file, my_pid + '\n', 0600), 'seed live PID for proxy URL check');
+check(common.detect_local_proxy_url({ config_file: proxy_cfg_file, state_file: proxy_st_file, pid_file: proxy_pid_file }) == null,
+	'detect_local_proxy_url returns null when service state is not running');
+check(common.write_state({ state: 'running' }, proxy_st_file), 'seed running state for proxy URL check');
+check(common.detect_local_proxy_url({ config_file: proxy_cfg_file, state_file: proxy_st_file, pid_file: proxy_pid_file }) == 'socks5h://[::1]:1080',
+	'detect_local_proxy_url skips authenticated inbound and formats IPv6 ::1 loopback URL');
+
+let sym_log_msg = work_dir + '/sym_log_msg.log';
+fs.symlink(work_dir + '/target.log', sym_log_msg);
+check(common.log_msg('info', 'blocked', sym_log_msg) === false, 'log_msg refuses to follow symlink log path');
 
 printf('test_common.uc: %d assertions passed\n', passed);

@@ -197,10 +197,10 @@ let t_status = cm.get_task_status({ task_file: task_file });
 check(t_status.state == 'done' && t_status.progress == 100 && t_status.installed_version == '1.14.4',
 	'core_task.json records state=done, progress=100, installed_version=1.14.4');
 
-// 5. Test "upload" installation from /tmp/nimbus-core-upload.tar.gz and cleanup on both failure and success
-let upload_tgz = cm.LEGACY_UPLOAD_PATH;
+// 5. Test "upload" installation from /tmp/nimbus-upload.bin and cleanup on both failure and success
+let upload_tgz = common.UPLOAD_BIN_PATH;
 check(system([ '/bin/cp', '-f', built_tgz, upload_tgz ]) == 0 && fs.stat(upload_tgz) != null,
-	'stage /tmp/nimbus-core-upload.tar.gz');
+	'stage /tmp/nimbus-upload.bin');
 
 let target_bin_upload = work_dir + '/etc_nimbus_bin/sing-box-uploaded';
 let up_ok = cm.install_core({
@@ -214,9 +214,9 @@ let up_ok = cm.install_core({
 	target_free_bytes: 200 * 1024 * 1024
 });
 check(up_ok.ok === true && up_ok.installed_version == '1.14.4' && fs.stat(target_bin_upload) != null,
-	'install_core (source=upload) extracts /tmp/nimbus-core-upload.tar.gz and installs binary');
+	'install_core (source=upload) extracts /tmp/nimbus-upload.bin and installs binary');
 check(fs.stat(upload_tgz) == null && fs.stat(dl_work_dir) == null,
-	'install_core (source=upload) cleans up /tmp/nimbus-core-upload.tar.gz and temp dir');
+	'install_core (source=upload) cleans up /tmp/nimbus-upload.bin and temp dir');
 
 // Test broken upload cleanup
 check(common.atomic_write(upload_tgz, '#!/bin/sh\nexit 1\n', 0755), 'stage broken uploaded binary');
@@ -233,7 +233,7 @@ let up_fail = cm.install_core({
 check(up_fail.ok === false && up_fail.code == common.ERR_VALIDATE_FAILED,
 	'install_core (source=upload) rejects binary that fails version verification');
 check(fs.stat(upload_tgz) == null && fs.stat(dl_work_dir) == null,
-	'install_core (source=upload) cleans up /tmp/nimbus-core-upload.tar.gz even when verification fails');
+	'install_core (source=upload) cleans up /tmp/nimbus-upload.bin even when verification fails');
 
 // 6. Verify unsupported source is rejected in v1.0
 let bad_src = cm.install_core({ source: 'custom_url' });
@@ -299,7 +299,7 @@ let reg_fail_reload = cm.install_core({
 			warnings: [ 'lockdown dns warning' ],
 			effective: { redirect_port: 7891, tproxy_port: 7892 },
 			apis: { clash_api: { detected: true } },
-			whitelist: { enabled: true, v4_count: 5, v6_count: 2 },
+			access: { enabled: true, v4_count: 5, v6_count: 2 },
 			core: { bin_path: reg_bin, version: '1.14.3', bin_sha256: 'old_sha' }
 		}, reg_state_file);
 		return false;
@@ -316,11 +316,11 @@ check(st_after_fail_reload.state == 'lockdown' &&
 	st_after_fail_reload.warnings[0] == 'lockdown dns warning' &&
 	st_after_fail_reload.effective?.redirect_port == 7891 &&
 	st_after_fail_reload.apis?.clash_api?.detected === true &&
-	st_after_fail_reload.whitelist?.v4_count == 5 &&
+	st_after_fail_reload.access?.v4_count == 5 &&
 	st_after_fail_reload.core?.bin_path == reg_bin &&
 	st_after_fail_reload.core?.version == '1.14.4' &&
 	st_after_fail_reload.core?.bin_sha256 == 'old_sha',
-	'install_core preserves lockdown state, warnings, effective, apis, whitelist, and core.bin_sha256 after failed reload');
+	'install_core preserves lockdown state, warnings, effective, apis, access, and core.bin_sha256 after failed reload');
 
 // 8b. Successful reload updates config_hash, warnings, apis, core.bin_sha256; install_core preserves all of them
 check(common.write_state({

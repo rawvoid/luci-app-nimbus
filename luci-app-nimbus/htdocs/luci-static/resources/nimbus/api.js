@@ -87,15 +87,69 @@ var callProfileUpdate = rpc.declare({
 	params: [ 'section_id' ]
 });
 
-var callListStatus = rpc.declare({
+var callAccessStatus = rpc.declare({
 	object: 'luci.nimbus',
-	method: 'list_status'
+	method: 'access_status'
 });
 
-var callWhitelistConfigSave = rpc.declare({
+var callAccessPolicySave = rpc.declare({
 	object: 'luci.nimbus',
-	method: 'whitelist_config_save',
-	params: [ 'enabled', 'auto_update', 'update_cron' ]
+	method: 'access_policy_save',
+	params: [
+		'enabled',
+		'default_policy',
+		'lan_device_mode',
+		'auto_update',
+		'update_cron'
+	]
+});
+
+var callAccessRuleSave = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'access_rule_save',
+	params: [
+		'section_id',
+		'name',
+		'enabled',
+		'match_type',
+		'proto',
+		'ips',
+		'ports',
+		'domains',
+		'list_id',
+		'policy'
+	]
+});
+
+var callAccessRuleDelete = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'access_rule_delete',
+	params: [ 'section_id' ]
+});
+
+var callAccessDeviceSave = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'access_device_save',
+	params: [
+		'section_id',
+		'name',
+		'enabled',
+		'mac',
+		'ip',
+		'policy'
+	]
+});
+
+var callAccessDeviceDelete = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'access_device_delete',
+	params: [ 'section_id' ]
+});
+
+var callAccessReorder = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'access_reorder',
+	params: [ 'target', 'section_ids' ]
 });
 
 var callListSourceSave = rpc.declare({
@@ -105,6 +159,7 @@ var callListSourceSave = rpc.declare({
 		'section_id',
 		'name',
 		'type',
+		'format',
 		'enabled',
 		'family',
 		'filename',
@@ -307,27 +362,80 @@ return baseclass.extend({
 		return callProfileUpdate(sectionId || '');
 	},
 
-	listStatus: function() {
-		return callListStatus();
+	accessStatus: function() {
+		return callAccessStatus();
 	},
 
-	whitelistConfigSave: function(enabled, autoUpdate, updateCron) {
-		return callWhitelistConfigSave(
-			enabled === true,
-			autoUpdate === true,
-			updateCron || '30 4 * * *'
+	accessPolicySave: function(policy) {
+		var p = policy || {};
+		return callAccessPolicySave(
+			p.enabled !== false,
+			p.default_policy || 'proxy',
+			p.lan_device_mode || 'default_proxy',
+			p.auto_update !== false,
+			p.update_cron || '30 4 * * *'
 		);
+	},
+
+	accessRuleSave: function(rule) {
+		var r = rule || {};
+		var toText = function(v) {
+			if (Array.isArray(v))
+				return v.join('\n');
+			return v != null ? String(v) : '';
+		};
+		return callAccessRuleSave(
+			r.section_id || '',
+			r.name || '',
+			r.enabled !== false,
+			r.match_type || 'ip',
+			r.proto || 'all',
+			toText(r.ips),
+			toText(r.ports),
+			toText(r.domains),
+			r.list_id || '',
+			r.policy || 'bypass'
+		);
+	},
+
+	accessRuleDelete: function(sectionId) {
+		return callAccessRuleDelete(sectionId || '');
+	},
+
+	accessDeviceSave: function(dev) {
+		var d = dev || {};
+		return callAccessDeviceSave(
+			d.section_id || '',
+			d.name || '',
+			d.enabled !== false,
+			d.mac || '',
+			d.ip || '',
+			d.policy || 'bypass'
+		);
+	},
+
+	accessDeviceDelete: function(sectionId) {
+		return callAccessDeviceDelete(sectionId || '');
+	},
+
+	accessReorder: function(target, sectionIds) {
+		var ids = Array.isArray(sectionIds)
+			? sectionIds.join(',')
+			: (sectionIds != null ? String(sectionIds) : '');
+		return callAccessReorder(target || 'rule', ids);
 	},
 
 	listSourceSave: function(src) {
 		var s = src || {};
 		var isLocal = (s.type || 'local') === 'local';
+		var fmt = (s.format === 'domain') ? 'domain' : 'ip';
 		return callListSourceSave(
 			s.section_id || '',
 			s.name || '',
 			isLocal ? 'local' : 'url',
+			fmt,
 			s.enabled !== false,
-			s.family || 'auto',
+			fmt === 'domain' ? 'auto' : (s.family || 'auto'),
 			isLocal ? (s.filename || '') : '',
 			isLocal ? '' : (s.url || ''),
 			isLocal ? false : (s.via_proxy === true)

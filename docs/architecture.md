@@ -37,7 +37,7 @@
 |  +-------------------+  +-------------------+  +-------------------+  |
 |  | table inet nimbus |  | Policy Routing    |  | dnsmasq (UCI)     |  |
 |  | (完全独立于 fw4)  |  | ip -4/-6 rule     |  | 备份/接管/无损还原 |  |
-|  | 双栈白名单 Set    |  | table 100 (TPROXY)|  |                   |  |
+|  | 双栈访问控制 Set  |  | table 100 (TPROXY)|  | 域名分流/拦截      |  |
 |  +---------+---------+  +---------+---------+  +---------+---------+  |
 |            |                      |                      |            |
 |            +----------+-----------+----------------------+            |
@@ -63,7 +63,7 @@
 仓库根目录符合 OpenWrt Feed 规范，对外产出全架构通用包（`PKGARCH:=all`）：
 
 ### 2.1 `nimbus`（核心服务包）
-- **职责**：UCI 默认配置、服务生命周期管理、防火墙独立表、策略路由、DNS 托管、多源白名单与订阅热更新、内核下载与校验、`rpcd` ucode 接口。
+- **职责**：UCI 默认配置、服务生命周期管理、防火墙独立表、策略路由、DNS 托管、内核态访问控制（多源列表与域名规则）与订阅热更新、内核下载与校验、`rpcd` ucode 接口。
 - **独立性**：不依赖任何 LuCI 组件，可在无 Web 界面的 OpenWrt 固件上通过 UCI 与 `ubus` 完整运行。
 - **包依赖声明**：
   - **运行时依赖**：`ucode`、`ucode-mod-fs`、`ucode-mod-uci`、`ucode-mod-ubus`、`ucode-mod-uloop`、`rpcd-mod-ucode`、`nftables-json`（强依赖，用于 `nft -j`；不兼容 `nftables-nojson`）、`ip-full`（通过 OpenWrt `ALTERNATIVES` 优先级 `300` 与 `ip-tiny` 无冲突共存，规避 OpenWrt 25.12 `apk` 虚拟 `+ip` 解析歧义）、`ca-bundle`、`curl`。
@@ -88,22 +88,21 @@
 | **入站监听接口** | 用户选定的 LAN 逻辑接口（默认 `lan`，解析为 `br-lan`） | 同左（通常仅有一个 `lan` 接口） |
 | **LAN 子网动态绕行** | 提取 `lan_interfaces` 的全部 IPv4/IPv6 前缀写入 `lan_v4` / `lan_v6` Set，防止 LAN 内 IPv6 GUA 互访及 `proxy_local='1'` 场景被劫持或形成环路 | 同左（尤其针对旁路由无 `wan6`、IPv6 GUA 无法经 `wan_v6` 覆盖的场景） |
 | **出口公网 IP 动态绕行** | 监听 `wan` / `wan6` 的 `hotplug.d/iface` 事件，自动提取公网 IPv4、IPv6 及 PD 前缀写入 `wan_v4` / `wan_v6` Set | 无 `wan`/`wan6` 时静默跳过，不报错、不阻塞启动；保留段、`lan_v4`/`lan_v6` 与 `fib daddr type local` 自动覆盖局域网与本机通信 |
-| **Flow Offloading 协同** | 白名单流量在 `prerouting` 直接 `return` 进入 `forward`，完整保留 `fw4` 软/硬件加速；代理 TCP/UDP 流量进入本机处理 | 单臂转发流量走 `lan -> lan`；白名单直接回送上级主路由 |
+| **Flow Offloading 协同** | 直连绕行流量在 `prerouting` 直接 `return` 进入 `forward`，完整保留 `fw4` 软/硬件加速；代理 TCP/UDP 流量进入本机处理 | 单臂转发流量走 `lan -> lan`；直连绕行流量直接回送上级主路由 |
 | **ICMP Redirect 与 RPF 处理** | 保持系统默认 | IPv4 设 `all` 与各 LAN 物理设备 `send_redirects=0`（绝不修改 `all.rp_filter`；仅在开启严格 RPF 时为 LAN 设备设 `rp_filter=2` 宽松模式）；IPv6 启用时在 `table inet nimbus` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` |
 | **防火墙与 DNS 边界检测** | 不改写 `/etc/config/firewall`：只读检测 LAN Zone `input`（含 `defaults.input` 继承与物理 `device`）、`syn_flood` 限速及 IPv6 `localservice` 风险并写入 `warnings` | 同左，额外检测 `defaults.drop_invalid='1'` 与未开 `masq` 的非对称直连冲突 |
 
 ### 3.2 `tproxy_redirect` 数据面处理流水线（v1.1 预留 `tun` 扩展位）
 
-在 `table inet nimbus` 中按以下统一顺序筛选流量：
-1. 协议/单栈协议族守卫、入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 保护（`ct status dnat return` / `ct direction reply return`）及本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`
-2. `ct mark`（`0x10`/`0x20`，掩码 `0x30`，写入前清掩码 `ct mark & 0xffffffcf`）首包决策快速路径（UDP TPROXY 链，**严格位于 `fib` 之后**）
-3. 有序局域网设备分流（`lan_device` 按 `.index` 自上而下优先匹配，`lan_device_mode` 默认策略兜底）
-4. Fake-IP 自动识别优先通道（跳过端口过滤、保留段与白名单，直进代理还原真实域名）
-5. 端口过滤（`port_filter_mode`: `all` / `include` / `exclude`）
-6. 保留段 / 局域网子网（`lan_v4`/`lan_v6`） / WAN 公网 IP / 远程与手动白名单（`bypass_v4`/`bypass_v6`）命中 `return`
+访问控制（Access Control）100% 在内核态（`table inet nimbus` + `dnsmasq` 动态分流/拦截）闭环，**不改写任何用户态 `sing-box` 路由规则**。在 `table inet nimbus` 中通过单一裁决链 `prerouting_acl` + 2-bit `ct mark`（`0x10` 直连、`0x20` 送入代理、`0x30` 阻断，掩码 `0x30`）按以下顺序筛选流量：
+1. 协议族守卫、入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 保护（`ct status dnat return` / `ct direction reply return`）、本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMPv6 NDP/差错报文放行
+2. `ct mark`（`0x10`/`0x20`/`0x30`，掩码 `0x30`，写入前清掩码 `ct mark & 0xffffffcf`）首包裁决高速快路径（第 2 包起 99.9% 流量单指令返回，直连流完整进入 `fw4` Flow Offloading）
+3. 有序局域网设备控制（`lan_device` 按 `.index` 自上而下优先匹配：`bypass` 直连、`block` 阻断外网、`proxy` 进入流量规则管道；未命中按 `access.lan_device_mode` 兜底）
+4. Fake-IP 自动识别优先通道（直进代理还原真实域名）与内置保留段 / WAN 公网 IP 绕行
+5. 有序访问控制流量规则（`access_rule` 按 `.index` 自上而下 First-Match Wins：支持 IP/CIDR、批量端口/范围、IP+端口、经 `dnsmasq nftset` 驱动的域名及 `ip`/`domain` 列表源，统一三态动作 `bypass` / `proxy` / `block`）与 `access.default_policy` 默认兜底策略
 
-末尾导流动作：
-- **`tproxy_redirect`**：优先复用配置中已有的 `redirect`/`tproxy` 入站（缺失自动补齐，运行期剥离冲突 `tun` 并递归重映射 tag）；TCP 走 `dstnat + 2` 链 `redirect`，UDP 走 `dstnat + 2` 链经 `tproxy_udp_v4/v6` 子链（`tproxy` 落空即 `drop`）+ 策略路由指向 `local default dev lo`。
+末尾导流与阻断动作：
+- **`tproxy_redirect`**：新建 TCP 代理流（`ct mark == 0x20`）由 4 行极简链 `prerouting_tcp`（`dstnat + 3`）执行 `redirect`；UDP 代理流经 `tproxy_udp_v4/v6` 子链（`tproxy` 落空即 `drop`）+ 策略路由指向 `local default dev lo`；阻断流（`ct mark == 0x30`）由 `forward_acl`（`filter - 1`）即时返回 `TCP RST` / `ICMP admin-prohibited` 拒绝响应。
 - **v1.1+ 扩展预留**：保留 `proxy_mode` 枚举及 `status.effective.tun_iface` / `counters.tun_*` 字段位，后续按需扩展 `tun` 导流分支。
 
 ---
@@ -129,8 +128,8 @@
           |  (停进程、删表、清路由、            +-----+-----+           |
           |   还原 dnsmasq)                           |  ^              |
           |                                           |  | 重载成功       |
-          |              白名单原子热更新 (无状态切换)  |  | (配置/内核)    |
-          |              [nft -f 事务刷新 Set]         |  |              |
+          |              访问控制热更新 (无状态切换)  |  | (配置/内核)    |
+          |              [nft -f / dnsmasq 差分同步]  |  |              |
           |                                           |  |              |
           |          supervisor.uc 内核重启耗尽 /      |  |              |
           |          配置重载校验失败                  v  |              v
@@ -145,20 +144,20 @@
                                                    | (Kill Switch)   |
                                                    +-----------------+
                                                      仅 Hook forward 链,
-                                                     阻断非白名单 LAN 转发,
+                                                     阻断非直连放行 LAN 转发,
                                                      始终放行路由器管理
 ```
 
 ### 4.1 状态转换与原子动作
 
-| 转换场景 | `sing-box` 进程（经 `supervisor.uc`） | `table inet nimbus` | 策略路由 | `dnsmasq` |
+| **转换场景** | **`sing-box` 进程（经 `supervisor.uc`）** | **`table inet nimbus`** | **策略路由** | **`dnsmasq`** |
 | :--- | :--- | :--- | :--- | :--- |
-| **`STOPPED -> PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 备份原 UCI 后写入托管配置并 `reload` |
-| **`RUNNING` 白名单更新** | 不重启、无感知 | 单事务 `nft -f` 仅 `flush` + `add element` 更新 `bypass_v4/v6` | 不变 | 不变 |
+| **`STOPPED -> PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`，保留未过期动态域名 IP） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 按需备份原 UCI、生成 `tmpfs` 访问控制域名片段（`dnsmasq --test` 预检）并同步接管配置 |
+| **`RUNNING` 访问控制与列表源更新** | **不重启、零感知** | IP 列表源变更走单事务 `nft -f` 刷新 `@src_<id>_v4/v6`；规则结构变更原子重建规则表并自动保留存量动态域名 Set | 不变 | `99-nimbus-acl.conf` `SHA256` 未变时不触碰；变化时经 `--test` 预检后重启生效 |
 | **`RUNNING` 期间内核瞬时崩溃（`supervisor.uc` 重试窗口内）** | `supervisor.uc` 按退避策略自动重新拉起并更新 `sing-box.pid` | 维持 `running` 规则不撤除（流量指向无监听本机端口，零泄漏窗口） | 维持 | 维持 |
-| **进入 `LOCKDOWN`（`fail_open=0`，启动失败 / 崩溃耗尽 / 重载校验失败）** | `supervisor.uc` 清理 `sing-box.pid`、调用 Fail Handler 后退出（不触发 `procd respawn`） | 原子切换为 `lockdown` 表（在 `forward` 链对非白名单流量执行 `reject`；不拦截 `input`，LAN 管理流量始终可达） | 清理代理策略路由 | 维持现状，不回退至 ISP DNS（见下述自救说明） |
-| **故障回落直连（`fail_open=1`）** | 已退出或停止，`sing-box.pid` 已清理 | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 从快照无损还原 `dnsmasq` UCI 并 `reload` |
-| **用户手动停止** | `procd` 向 `supervisor.uc` 发送 `SIGTERM`；`supervisor.uc` 标记主动停机并转发 `SIGTERM` 给 `sing-box`，不触发 Fail Handler | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 从快照无损还原 `dnsmasq` UCI 并 `reload` |
+| **进入 `LOCKDOWN`（`fail_open=0`，启动失败 / 崩溃耗尽 / 重载校验失败）** | `supervisor.uc` 清理 `sing-box.pid`、调用 Fail Handler 后退出（不触发 `procd respawn`） | 原子切换为 `lockdown` 表（复用同一套有序规则：直连放行、代理与阻断一律 `reject`，保留动态域名 Set；不拦截 `input`，LAN 管理流量始终可达） | 清理代理策略路由 | 维持现状，不回退至 ISP DNS（直连域名规则经直连 DNS 仍可正常解析） |
+| **故障回落直连（`fail_open=1`）** | 已退出或停止，`sing-box.pid` 已清理 | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
+| **用户手动停止** | `procd` 向 `supervisor.uc` 发送 `SIGTERM`；`supervisor.uc` 标记主动停机并转发 `SIGTERM` 给 `sing-box`，不触发 Fail Handler | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
 
 > **关于 `LOCKDOWN` + `dns.mode='singbox'` 的本机 DNS 说明**：`LOCKDOWN` 期间保持 `dnsmasq` 指向本机 `sing-box`（`noresolv='1'`）可彻底防止 LAN 侧 DNS 泄漏至运营商。其副作用是路由器本机 `/etc/resolv.conf` 同样指向 `127.0.0.1` (`dnsmasq`)，因此在 `LOCKDOWN` 状态下路由器自身无法解析外部域名（无法直接从 GitHub 拉取新内核或订阅）。前端 `overview` 页的 `LOCKDOWN` 告警横幅必须明确提示：如需通过网络修复或切换直连，请先点击“停止服务”还原 `dnsmasq`。
 
@@ -171,8 +170,8 @@
 | `/etc/config/nimbus` | Flash | UCI 用户配置 | 仅用户修改配置时写入；不存放动态状态 |
 | `/etc/nimbus/composers/` | Flash | 多套编排配置蓝图 `<filename>`（权限 `0600`，含手动出站/复写 JSON 与各订阅源提取策略） | 经 `sing-box check` 预校验且内容变化时单次原子替换 |
 | `/etc/nimbus/profiles/` | Flash | 远程订阅与本地只读 JSON 文件（任意条目均可被编排提取节点；启用 `as_config='1'` 者可直接作为 `active_profile` 独立运行） | 订阅更新在 `/tmp` 按 `as_config` 及当前生效配置引用情况预校验通过且 `SHA256` 变化时原子替换 |
-| `/etc/nimbus/lists/local/` | Flash | 多个独立手动白名单 `.txt` 文件 | 用户保存并通过格式校验后原子写入 |
-| `/etc/nimbus/lists/cache/` | Flash | 远程白名单源离线缓存 `<section_id>.txt` | `curl -z` 增量拉取，校验通过且 `SHA256` 变化时原子替换；上次更新时间直接读 `mtime` |
+| `/etc/nimbus/lists/local/` | Flash | 多个独立本地列表源 `.txt` 文件（支持 IP/CIDR 或域名格式） | 用户保存并通过格式校验且内容变化后原子写入 |
+| `/etc/nimbus/lists/cache/` | Flash | 远程列表源离线缓存 `<section_id>.txt` | `curl -z` 增量拉取，校验通过且 `SHA256` 变化时原子替换；上次更新时间直接读 `mtime` |
 | `/etc/nimbus/bin/` | Flash（可自定义外挂盘或 `/tmp`） | `sing-box` 二进制文件 | 仅在用户安装/升级内核时写入；操作前执行两阶段空间检查 |
 | `/etc/nimbus/dns_backup.json` | Flash | `dnsmasq` 接管前原始 UCI 快照 | 首次接管写入，还原后删除 |
 | `/var/run/nimbus/` | **RAM (`tmpfs`)** | `sing-box -D /var/run/nimbus` 工作目录（承接相对路径 `cache.db` 与 `dashboard/`）、`config.json`（`0600`）、`state.json`（`0600`，不含明文密钥）、`sing-box.pid`、`*.nft`、`core_task.json`、`nimbus.lock` | 全部驻留内存；用户 JSON 中显式绝对路径原样保留 |
@@ -205,7 +204,7 @@
 
 ### 6.3 `hotplug.d/iface/90-nimbus` 事件自愈
 监听网络接口的 `ifup` / `ifupdate` / `ifdown` 事件：
-- **WAN/WAN6 与 LAN 接口/前缀变更**：主路由模式提取最新公网 `wan_v4` / `wan_v6`；所有模式均刷新 `lan_interfaces` 的最新 `lan_ifaces` 设备集合与 `lan_v4` / `lan_v6` 前缀，执行单事务 `nft -f` 原子刷新对应 Set，不重启 `sing-box`。若检测到 `table inet nimbus` 已被外部清空，自动重放 `/var/run/nimbus/rules.nft`（及最新 `/var/run/nimbus/bypass_sets.nft`）完成主表自愈。
+- **WAN/WAN6 与 LAN 接口/前缀变更**：主路由模式提取最新公网 `wan_v4` / `wan_v6`；所有模式均刷新 `lan_interfaces` 的最新 `lan_ifaces` 设备集合与 `lan_v4` / `lan_v6` 前缀，执行单事务 `nft -f` 原子刷新对应 Set，不重启 `sing-box`。若检测到 `table inet nimbus` 已被外部清空，自动重放 `/var/run/nimbus/rules.nft`（及最新 `/var/run/nimbus/list_sets.nft` 与 `/var/run/nimbus/wan_sets.nft`）完成主表自愈。
 - **策略路由自愈**：当 `state.json` 处于 `running` 态时，检查 `ip -4/-6 rule` 与表 `100` 路由是否被 `netifd` 重载清除，缺失则自动补回。
 
 ---

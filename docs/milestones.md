@@ -49,11 +49,11 @@
 ### 交付物
 - `nimbus/files/usr/share/nimbus/config_builder.uc`
 - `tests/fixtures/` 配置样本集：
-  - `minimal_1.12.json`（无透明入站、新版 `dns.servers[type=fakeip]`）
-  - `with_tun_and_rules.json`（含 `tun` 入站及 `route.rules`/`dns.rules` 引用 `tun-in`）
-  - `with_user_tproxy_redirect.json`（已有用户自定义端口的 `redirect` 与 `tproxy`、自定义 `route.default_mark`）
-  - `with_singbox_api_dashboard.json`（含 `services[].type == "api"`，覆盖 `dashboard` 为 `true`/字符串/对象三种形态与 `tls`）
-  - `with_clash_api.json`（含 `experimental.clash_api` 与现代 `dns.servers[type=fakeip]`）
+  - `v114_modern.json` / `v111_legacy.json`（无透明入站、新版 `dns.servers[type=fakeip]` 及旧版配置迁移/兼容探测）
+  - `tun_conflict.json`（含 `tun` 入站及 `route.rules`/`dns.rules` 引用 `tun-in`）
+  - `user_custom_inbounds.json`（已有用户自定义端口的 `redirect` 与 `tproxy`、自定义 `route.default_mark`）
+  - `dual_api_v115.json`（含 `services[].type == "api"` 多种 `dashboard` 形态与 `experimental.clash_api`）
+  - `sub_nodes_a.json` / `sub_nodes_b.json`（多源节点提取与编排测试样本）
 - `tests/unit/test_config_builder.uc`
 
 ### 验收标准
@@ -71,19 +71,19 @@
 **目标**：打通独立防火墙表 `table inet nimbus` 双态生成、双栈策略路由、`procd` + `supervisor.uc` 托管、Fail-Closed 状态机与接口事件自愈。
 
 ### 交付物
-- `nimbus/files/usr/share/nimbus/nft_manager.uc`（双态规则生成、`lan_v4`/`lan_v6` 绕行、`port_filter_mode` 含空集 `include` 安全放行、`ct mark` 首包按位缓存、设备分流规则优先于 `lan_device_mode` 默认策略按序匹配、`lockdown` 下 `default_bypass` 范围隔离、`bypass_sets.nft` / `wan_sets.nft` 原子热更新、计数器 JSON 解析、LAN Zone `input` 诊断检测）
+- `nimbus/files/usr/share/nimbus/nft_manager.uc`（双态规则生成、`lan_v4`/`lan_v6` 绕行、统一 `prerouting_acl` + `prerouting_tcp` + `forward_acl` 管道、`ct mark` 2-bit 三态缓存、设备控制规则优先于 `lan_device_mode` 默认策略按序匹配、动态域名超时集合 `dom_*` 快照平滑迁移、`list_sets.nft` / `wan_sets.nft` 原子热更新、计数器 JSON 解析、LAN Zone `input` 诊断检测）
 - `nimbus/files/usr/share/nimbus/route_manager.uc`（IPv4/IPv6 `tproxy_redirect` 策略路由、`sysctl` 调优、幂等清理与自愈）
 - `nimbus/files/usr/share/nimbus/supervisor.uc`（纯 `ucode` + `uloop` 监督器：管理 `sing-box.pid`、区分 `SIGTERM` 主动停机与异常崩溃重试窗口、耗尽触发 Fail Handler、`30s` 定时器对 `/var/log/nimbus.log` 实施 512KB->256KB 滞回截断）
 - `nimbus/files/etc/init.d/nimbus`（`USE_PROCD=1`、托管 `supervisor.uc` 且不开 `procd respawn`、自动计算 `GOMEMLIMIT`、`-D /var/run/nimbus`、`RLIMIT_NOFILE=65535`、校验失败 Fail Handler、比对 `config.json` `SHA256` 的差异化 `reload_service` 与 `procd_add_reload_trigger`）
-- `nimbus/files/etc/hotplug.d/iface/90-nimbus`（WAN/WAN6 与 LAN 前缀变更热刷 `wan_v4`/`wan_v6`/`lan_v4`/`lan_v6` Set 与策略路由自愈，受互斥锁保护）
+- `nimbus/files/etc/hotplug.d/iface/90-nimbus`（WAN/WAN6 与 LAN 前缀变更热刷 `wan_v4`/`wan_v6`/`lan_v4`/`lan_v6` Set、重放 `list_sets.nft`、WAN DNS 变更同步及策略路由自愈，受互斥锁保护）
 - `tests/unit/test_nft_manager.uc`、`tests/unit/test_supervisor.uc`
 
 ### 验收标准
-- [ ] 生成的 `tproxy_redirect`、`lockdown` 双态 `nftables` 规则在各类边界组合（空 Set、单栈 IPv4/IPv6、`proxy_local=0/1`、`hijack_lan_dns=0/1`、`lan_device_mode=default_proxy/default_bypass` 及旧值兼容与空/交错/排序规则、`port_filter_mode=all/include/exclude` 空/非空）下均不输出非法 `elements = { }` 且无范围泄漏
+- [ ] 生成的 `tproxy_redirect`、`lockdown` 双态 `nftables` 规则在各类边界组合（空 Set、单栈 IPv4/IPv6、`proxy_local=0/1`、`hijack_lan_dns=0/1`、`lan_device_mode=default_proxy/default_bypass` 及 `bypass`/`proxy`/`block` 设备规则、`ip`/`port`/`ip_port`/`domain`/`list` 访问控制规则）下均不输出非法 `elements = { }` 且无范围泄漏
 - [ ] 所有生成的规则文件通过真实 `sudo nft -c -f` 语法校验
-- [ ] `prerouting_dns`（`dstnat + 1`）与 `prerouting_tcp`（`dstnat + 2`）均含 `ct status dnat return` 与 `fib daddr type local return`
-- [ ] `prerouting_udp` 正确实现 `ct mark & 0x30` 按位缓存及 `port_filter_mode='include'` 空集安全放行
-- [ ] `lockdown` 规则仅 Hook `forward` 链，不拦截 `input`，无条件放行 `icmpv6`，并正确保留直连规则与 `default_bypass` 未命中直连设备通路
+- [ ] `prerouting_dns`（`dstnat + 1`）与 `prerouting_tcp`（`dstnat + 3`）均含 `ct status dnat return` 与 `fib daddr type local return`
+- [ ] `prerouting_acl`（`dstnat + 2`）与 `forward_acl`（`filter - 1`）正确实现 `ct mark & 0x30`（`0x10` 直连 / `0x20` 代理 / `0x30` 阻断）统一状态传递
+- [ ] `lockdown` 规则仅 Hook `forward` 链，不拦截 `input`，无条件放行 `icmpv6`，并严格继承有序设备与流量规则（仅 `bypass` 放行，`proxy` 与 `block` 均拒绝）
 - [ ] `supervisor.uc` 单元测试验证 `SIGTERM` 退出不触发 Fail Handler，崩溃耗尽后触发 `LOCKDOWN`/`fail_open=1` 且不重新拉起，超过 512KB 日志滞回截断为 256KB
 - [ ] `init.d` `reload_service` 在仅变更不影响 `config.json` 的配置时跳过重启 `sing-box`
 - [ ] `topology='side'` 且无 `wan`/`wan6` 接口时不报错、自动绕行 `lan_v4`/`lan_v6` 并关闭 LAN 口 `send_redirects`
@@ -93,20 +93,20 @@
 
 ## M4：外围子系统 (`dns_manager.uc` / `list_updater.uc` / `profile_updater.uc` / `core_manager.uc`)
 
-**目标**：实现 `dnsmasq` 无损备份接管与还原、多源白名单与订阅配置清洗校验热更新、无系统依赖的 `sing-box` 内核自动拉取校验安装。
+**目标**：实现 `dnsmasq` 无损备份接管与域名访问控制编译还原、多源 IP/域名列表与订阅配置清洗校验热更新、无系统依赖的 `sing-box` 内核自动拉取校验安装。
 
 ### 交付物
-- `nimbus/files/usr/share/nimbus/dns_manager.uc`（`/etc/nimbus/dns_backup.json` 幂等备份、`'singbox'` `127.0.0.1#<port>` 接管、`'custom'` 接管、`'none'`/停机/卸载还原）
-- `nimbus/files/usr/share/nimbus/list_updater.uc`（统一 IPv4/IPv6/CIDR/注释解析器、`curl -z` 增量拉取、`SHA256` 变化写盘、多本地文件与远程缓存合并后触发 `nft -f` 热刷新与 `state.json` 计数同步、`# nimbus-whitelist` `crond` 定时任务同步）
+- `nimbus/files/usr/share/nimbus/dns_manager.uc`（`/etc/nimbus/dns_backup.json` 幂等备份、`'singbox'` `127.0.0.1#<port>` 接管、`'custom'` 接管、`99-nimbus-acl.conf` 自顶向下子域遮蔽编译与 `dnsmasq --test` 预检、`'none'`/停机/卸载还原）
+- `nimbus/files/usr/share/nimbus/list_updater.uc`（统一 `ip`/`domain` 列表解析器、`curl -z` 增量拉取、`SHA256` 变化写盘、按类型触发 `nft -f` 集合快路径或全量访问控制热刷新与 `state.json` 计数同步、`# nimbus-list-sync` `crond` 定时任务同步）
 - `nimbus/files/usr/share/nimbus/profile_updater.uc`（订阅配置拉取、隔离 `-D /tmp/nimbus-check-dir` `sing-box check` 预校验、`SHA256` 差异写盘、激活配置平滑重载、`# nimbus-profile` 每小时 `crond` 分发器）
 - `nimbus/files/usr/share/nimbus/core_manager.uc`（`DISTRIB_ARCH` + `musl` 软/硬浮点 ABI 前置选包、GitHub Release API 查询与 `mirror_prefix`/`download_via_proxy`、下载前与解压后两阶段空间检查、SHA256 校验、`<tmp_bin> version` 可执行验证、原子替换、本地上传安装与异步任务状态 `/var/run/nimbus/core_task.json` 写入）
-- `tests/fixtures/` 白名单、订阅与 Release JSON 样本（含 `#`/`//`/`;` 注释、行尾注释、CRLF、混排 IPv4/IPv6、HTML 错误页、非法 CIDR 行）
+- `tests/fixtures/` 列表、订阅与 Release JSON 样本（含 `#`/`//`/`;` 注释、行尾注释、CRLF、混排 IPv4/IPv6、域名/hosts 列表、HTML 错误页、非法 CIDR 行）
 - `tests/unit/test_list_updater.uc`、`tests/unit/test_profile_updater.uc`、`tests/unit/test_core_manager.uc`、`tests/unit/test_dns_manager.uc`
 
 ### 验收标准
-- [ ] 白名单解析器能准确解析带多行 `#` 头部注释的 Chnroutes/BGP 导出文件，正确分拣 IPv4/IPv6；遇到 HTML 错误页或非法 CIDR 时拒绝覆写并返回准确行号
-- [ ] 远程白名单与订阅内容未变化（`SHA256` 一致）时不触发缓存/配置文件写盘；订阅校验失败不覆盖原文件
-- [ ] `dns_manager.uc` 连续多次重载不覆写已有 `/etc/nimbus/dns_backup.json`，还原后 `dhcp.@dnsmasq[0]` 恢复至接管前状态并删除快照文件
+- [ ] 列表解析器能准确解析带多行 `#` 头部注释的 Chnroutes/BGP 导出文件与域名/hosts 列表，正确分拣 IPv4/IPv6/域名；遇到 HTML 错误页或非法条目时拒绝覆写并返回准确行号
+- [ ] 远程列表源与订阅内容未变化（`SHA256` 一致）时不触发缓存/配置文件写盘；订阅校验失败不覆盖原文件
+- [ ] `dns_manager.uc` 连续多次重载不覆写已有 `/etc/nimbus/dns_backup.json`，还原后 `dhcp.@dnsmasq[0]` 恢复至接管前状态并清理 `99-nimbus-acl.conf` 与快照文件
 - [ ] `core_manager.uc` 覆盖 `x86_64`、`aarch64_*`、`arm_cortex-a7*`（含软/硬浮点 ABI 前置区分）、`mipsel_*`、`riscv64_*` 全部架构映射单测，以及下载前/解压后两阶段空间不足和校验失败中止安装测试
 - [ ] 所有外部进程调用均使用参数数组，无命令拼接注入风险
 
@@ -114,16 +114,16 @@
 
 ## M5：`rpcd` 接口层与权限收口 (`luci.nimbus.uc` / `acl.d` / `menu.d`)
 
-**目标**：按 `docs/rpc-contract.md` 完整暴露 `luci.nimbus` ubus 对象（原 v1.0 为 9 只读 + 14 写 = 23 个方法，Composer 扩展后共 13 只读 + 16 写 = 29 个方法），并收口最小权限声明与菜单配置。
+**目标**：按 `docs/rpc-contract.md` 完整暴露 `luci.nimbus` ubus 对象（共 15 只读 + 21 写 = 36 个方法），并收口最小权限声明与菜单配置。
 
 ### 交付物
-- `nimbus/files/usr/share/rpcd/ucode/luci.nimbus.uc`（实现全部 23 个读写 RPC 方法）
+- `nimbus/files/usr/share/rpcd/ucode/luci.nimbus.uc`（实现全部 36 个读写 RPC 方法）
 - `luci-app-nimbus/root/usr/share/rpcd/acl.d/luci-app-nimbus.json`
 - `luci-app-nimbus/root/usr/share/luci/menu.d/luci-app-nimbus.json`
-- `tests/unit/test_rpc_contract.uc`（契约级单测：校验全部接口返回结构、错误码、文件名路径穿越拦截、`256KB` 直传上限、`profile_delete`/`list_delete` 原子删除与 `E_CONFLICT`、非阻塞抢锁 `E_LOCKED`、`api_secret` 权限隔离）
+- `tests/unit/test_rpc_contract.uc`（契约级单测：校验全部接口返回结构、错误码、文件名路径穿越拦截、`256KB` 直传上限、`profile_delete`/`list_delete` 原子删除与 `E_CONFLICT`、`access_reorder` 有序重排、非阻塞抢锁 `E_LOCKED`、`api_secret` 权限隔离）
 
 ### 验收标准
-- [ ] 全部 23 个 RPC 方法名称、入参与返回 JSON 结构与 `docs/rpc-contract.md` 100% 一致
+- [ ] 全部 36 个 RPC 方法名称、入参与返回 JSON 结构与 `docs/rpc-contract.md` 100% 一致
 - [ ] 恶意文件名（`../etc/shadow`、`a/b.json`、`test.sh`）在 `profile_*` 与 `list_*` 接口中被严格拦截并返回 `E_INVALID_ARG`
 - [ ] 写方法使用非阻塞 `f.lock('xn')` 抢锁，长耗时 RPC 通过 `uloop.process` 异步派发，不阻塞 `rpcd` 主循环；`core_install` 脱离主请求并干净收割，无僵尸进程
 - [ ] `status` 实时聚合 `state.json`、`sing-box.pid`、`ubus`、`/proc/<pid>/status`、`nft -j` 计数器及双 API 探测结果，且不泄露明文 `secret`（仅通过写权限 `api_secret` 按需读取）
@@ -133,15 +133,16 @@
 
 ## M6：LuCI 前端视图、双格式发布流水线与实机联调
 
-**目标**：交付全部 6 个纯客户端 JS LuCI 页面、中英双语翻译、`.ipk` + `.apk` 双轨签名发布与 GitHub Pages 源流水线，并在真实 OpenWrt 环境中完成全链路功能与安全验收。
+**目标**：交付全部 7 个纯客户端 JS LuCI 页面、中英双语翻译、`.ipk` + `.apk` 双轨签名发布与 GitHub Pages 源流水线，并在真实 OpenWrt 环境中完成全链路功能与安全验收。
 
 ### 交付物
 - `luci-app-nimbus/htdocs/luci-static/resources/nimbus/api.js`（统一 `rpc.declare` 封装与错误处理）
-- 6 个 LuCI 页面视图（`luci-app-nimbus/htdocs/luci-static/resources/view/nimbus/`）：
-  - `overview.js`：运行状态卡片（含 `lockdown` 醒目告警与 `dns.mode='singbox'` 本机解析恢复提示）、启停/重载按钮、真实进程 PID/运行时长/RSS 内存、生效模式与入站来源、双栈白名单条目与实时流量计数器、**原生 `sing-box API` Dashboard/Remote Control 卡片与 `clash_api` 快捷入口**（点击复制配置时按需调用 `api_secret`）、诊断警告区
-  - `settings.js`：全局设置、数据面参数（含 `port_filter_mode` 端口规则）、DNS 托管、局域网设备分流表（带 `getHostHints` 主机/MAC 自动联想）
-  - `profiles.js`：纯 RPC 驱动的配置/订阅列表与元数据增删改、在线 JSON 编辑器弹窗（保存即校验）、文件上传导入、订阅立即更新、一键激活切换
-  - `whitelists.js`：纯 RPC 驱动的全局定时开关、多源列表（远程 URL 源 + 多个独立本地列表）增删改、本地列表弹窗文本编辑与导入（校验失败高亮展示具体错误行号与原因）、保存后提示“已原子热更新”、远程源一键刷新
+- 7 个 LuCI 页面视图（`luci-app-nimbus/htdocs/luci-static/resources/view/nimbus/`）：
+  - `overview.js`：运行状态卡片（含 `lockdown` 醒目告警与 `dns.mode='singbox'` 本机解析恢复提示）、启停/重载按钮、真实进程 PID/运行时长/RSS 内存、生效模式与入站来源、访问控制概览与实时流量计数器、**原生 `sing-box API` Dashboard/Remote Control 卡片与 `clash_api` 快捷入口**（点击复制配置时按需调用 `api_secret`）、诊断警告区
+  - `settings.js`：全局设置、数据面与策略路由参数、DNS 托管
+  - `access.js`：纯内核态三分栏访问控制视图（有序流量规则 `IP / 端口 / IP+端口 / 域名 / 列表源` + `直连 / 代理 / 阻断`、局域网设备分流与禁网控制带 `getHostHints` 在线主机填充、支持 `ip` 与 `domain` 双格式的本地/远程 `.txt` 列表源热更新）
+  - `subscriptions.js`：纯 RPC 驱动的订阅与本地 JSON 文件管理、在线编辑器、上传导入与立即拉取
+  - `config.js` + `composer.js`：多套 `sing-box` 1.14 编排配置与独立配置实时合成预览校验
   - `core.js`：本机架构/磁盘空间/已安装版本卡片、GitHub 仓库/通道/镜像设置、检查更新、GitHub 一键下载安装与本地上传安装、轮询进度条
   - `logs.js`：内存日志查看器（支持行数选择、自动刷新、清空日志）
 - 国际化文件：`luci-app-nimbus/po/templates/nimbus.pot` 与 `luci-app-nimbus/po/zh_Hans/nimbus.po`
@@ -153,8 +154,8 @@
 - [ ] **实机 / VM 端到端验证清单**（覆盖至少一套 `opkg` 环境 OpenWrt 23.05/24.10 与一套 `apk` 环境 OpenWrt 25.12+）：
   1. 通过 GitHub Pages 软件源直接 `opkg install luci-app-nimbus` / `apk add luci-app-nimbus` 安装成功
   2. 在 `Core` 页无代理冷启动（或经镜像）一键拉取并安装 `sing-box` 二进制成功
-  3. 上传只读 JSON 配置跑通 `tproxy_redirect` 模式，验证 IPv4 + IPv6 代理正常、`port_filter_mode` + `ct mark` 按位缓存生效、白名单直连命中且保留 Flow Offloading、Fake-IP 正常走代理
-  4. 在 `Whitelists` 页新建多个本地手动列表粘贴带 `#` 注释的 CIDR 保存，验证不断流原子热更新生效；故意输入错误 CIDR 验证弹窗精准报行号且不破坏原规则
+  3. 上传只读 JSON 配置跑通 `tproxy_redirect` 模式，验证 IPv4 + IPv6 代理正常、统一 `ct mark` 三态缓存生效、直连规则命中且保留 Flow Offloading、Fake-IP 正常走代理
+  4. 在 `Access Control` 页测试 IP/端口/域名/设备 `直连 / 代理 / 阻断` 规则排序与列表热更新生效（零 `sing-box` 重启）；故意输入错误条目验证弹窗精准报行号且不破坏原规则
   5. 验证 `dnsmasq` 接管至 `sing-box`、切回 `none` 后以及通过 `opkg remove` / `apk del` 卸载 `nimbus` 时 `/etc/config/dhcp` 原样无损还原
   6. 模拟强杀 `sing-box` 进程耗尽重试窗口或载入错误配置：验证 `fail_open='0'` 时自动切入 `lockdown`，LAN 设备非白名单外网立即被阻断（零真实 IP 泄漏），同时 SSH 与 LuCI 仍可正常登录管理
   7. 验证 `Overview` 页正确识别并一键打开新版 `sing-box API` 内置 Dashboard 与 `clash_api` 面板（点击复制配置时再拉取 `api_secret`）

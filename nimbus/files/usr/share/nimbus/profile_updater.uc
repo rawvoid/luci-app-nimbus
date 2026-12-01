@@ -75,29 +75,6 @@ function list_profiles(uci_cfg, opts) {
 	};
 }
 
-function detect_local_proxy_url(opts) {
-	let options = opts || {};
-	if (type(options.proxy_url) == 'string' && length(options.proxy_url) > 0)
-		return options.proxy_url;
-
-	let cfg = common.read_json(options.config_file || common.CONFIG_FILE);
-	if (type(cfg?.inbounds) != 'array')
-		return null;
-
-	for (let inb in cfg.inbounds) {
-		if (type(inb) != 'object')
-			continue;
-		let p = inb.listen_port;
-		if (type(p) != 'int' || p < 1 || p > 65535)
-			continue;
-		if (inb.type == 'mixed' || inb.type == 'http')
-			return sprintf('http://127.0.0.1:%d', p);
-		if (inb.type == 'socks')
-			return sprintf('socks5h://127.0.0.1:%d', p);
-	}
-	return null;
-}
-
 function download_subscription_to_tmp(url, tmp_path, sec, opts) {
 	let options = opts || {};
 	if (type(options.fetcher) == 'function')
@@ -110,6 +87,9 @@ function download_subscription_to_tmp(url, tmp_path, sec, opts) {
 	let argv = [
 		options.curl_bin || 'curl',
 		'-fsSL',
+		'--proto', '=http,https',
+		'--proto-redir', '=http,https',
+		'--max-filesize', '' + (options.max_filesize || 10485760),
 		'--connect-timeout', '' + (options.connect_timeout || CURL_CONNECT_TIMEOUT),
 		'--max-time', '' + (options.max_time || CURL_MAX_TIME),
 		'-A', ua,
@@ -117,7 +97,7 @@ function download_subscription_to_tmp(url, tmp_path, sec, opts) {
 	];
 
 	if (sec?.via_proxy == '1' || sec?.via_proxy === true) {
-		let proxy_url = detect_local_proxy_url(options);
+		let proxy_url = common.detect_local_proxy_url(options);
 		if (proxy_url) {
 			push(argv, '--proxy');
 			push(argv, proxy_url);
@@ -240,6 +220,7 @@ function update_profiles(section_id, opts) {
 		}
 	}
 
+	let staged_commits = [];
 	let results = [];
 	let active_changed = false;
 	let all_ok = true;
@@ -368,42 +349,12 @@ function update_profiles(section_id, opts) {
 		let new_hash = common.sha256_file(tmp_path);
 		fs.unlink(tmp_path);
 
-		let target_path = profiles_dir + '/' + fname;
-		let old_hash = common.sha256_file(target_path);
-		let changed = (old_hash == null || new_hash != old_hash);
-
-		if (changed) {
-			if (!common.atomic_write(target_path, raw, 0644)) {
-				push_fail(id, sprintf('failed to write profile file: %s', target_path));
-				continue;
-			}
-			if (is_used)
-				active_changed = true;
-		}
-
-		let st_file = fs.stat(target_path);
-		let status_str = changed ? 'updated' : 'unchanged';
-		let size_b = st_file ? st_file.size : length(raw);
-		let mtime_v = st_file ? st_file.mtime : time();
-
-		sub_meta_updates[id] = {
-			sha256: new_hash,
-			status: status_str,
-			changed: changed,
-			size_bytes: size_b,
-			mtime: mtime_v,
-			updated_at: time(),
-			error: null
-		};
-
-		push(results, {
+		push(staged_commits, {
 			id: id,
-			status: status_str,
-			changed: changed,
-			sha256: new_hash,
-			size_bytes: size_b,
-			mtime: mtime_v,
-			error: null
+			fname: fname,
+			raw: raw,
+			new_hash: new_hash,
+			is_used: is_used
 		});
 	}
 
@@ -421,7 +372,63 @@ function update_profiles(section_id, opts) {
 		}
 	}
 
+	// Re-read UCI under lock to prevent TOCTOU writes to deleted/modified profiles
+	let fresh_uci = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	for (let sc in staged_commits) {
+		let cur_sec = fresh_uci?.[sc.id];
+		if (type(cur_sec) != 'object' || cur_sec['.type'] != 'profile' ||
+			(cur_sec.type || 'local') != 'subscription' || cur_sec.filename != sc.fname) {
+			continue;
+		}
+
+		let target_path = profiles_dir + '/' + sc.fname;
+		let old_hash = common.sha256_file(target_path);
+		let changed = (old_hash == null || sc.new_hash != old_hash);
+
+		if (changed) {
+			if (!common.atomic_write(target_path, sc.raw, 0600)) {
+				push_fail(sc.id, sprintf('failed to write profile file: %s', target_path));
+				continue;
+			}
+			if (sc.is_used)
+				active_changed = true;
+		}
+
+		let st_file = fs.stat(target_path);
+		let status_str = changed ? 'updated' : 'unchanged';
+		let size_b = st_file ? st_file.size : length(sc.raw);
+		let mtime_v = st_file ? st_file.mtime : time();
+
+		sub_meta_updates[sc.id] = {
+			sha256: sc.new_hash,
+			status: status_str,
+			changed: changed,
+			size_bytes: size_b,
+			mtime: mtime_v,
+			updated_at: time(),
+			error: null
+		};
+
+		push(results, {
+			id: sc.id,
+			status: status_str,
+			changed: changed,
+			sha256: sc.new_hash,
+			size_bytes: size_b,
+			mtime: mtime_v,
+			error: null
+		});
+	}
+
 	let st = common.read_state(state_path) || {};
+	if (!st.state)
+		st.state = 'stopped';
+	if (type(st.sub_meta) == 'object') {
+		for (let mk in keys(st.sub_meta)) {
+			if (type(fresh_uci?.[mk]) != 'object' || fresh_uci[mk]['.type'] != 'profile')
+				delete st.sub_meta[mk];
+		}
+	}
 	st.sub_meta = common.merge_meta_updates(st.sub_meta, sub_meta_updates);
 	common.write_state(st, state_path);
 
@@ -468,24 +475,24 @@ function sync_cron(uci_cfg, opts) {
 	}
 
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let want_cron = (options.enabled != null)
+	let g = uci_data?.global || {};
+	let global_enabled = exists(options, 'global_enabled')
+		? options.global_enabled
+		: (exists(g, 'enabled') ? g.enabled : '1');
+	let want_cron = (global_enabled != '0' && global_enabled !== false) && ((options.enabled != null)
 		? (options.enabled == '1' || options.enabled === true)
-		: has_auto_update_subscriptions(uci_data);
+		: has_auto_update_subscriptions(uci_data));
 
 	let tag = options.cron_tag || CRON_TAG;
-	let alt_tag = (tag == 'nimbus-sub-sync') ? 'nimbus-profile' : 'nimbus-sub-sync';
 	let crontab_path = options.crontab_path || options.crontab_file || common.CRONTABS_ROOT;
 	let expr = options.cron_expr || CRON_EXPR;
 	let cmd = options.cron_cmd || CRON_CMD;
 	let line = want_cron ? sprintf('%s %s', expr, cmd) : null;
 
-	let alt_res = (alt_tag != tag)
-		? common.cron_sync_tag(alt_tag, null, crontab_path)
-		: { ok: true, changed: false };
 	let main_res = common.cron_sync_tag(tag, line, crontab_path);
 	return {
-		ok: (alt_res.ok !== false && main_res.ok === true),
-		changed: (alt_res.changed === true || main_res.changed === true),
+		ok: (main_res.ok === true),
+		changed: (main_res.changed === true),
 		...(main_res.error ? { error: main_res.error } : {})
 	};
 }

@@ -16,27 +16,27 @@ function check(cond, msg) {
 }
 
 let repo_root = getenv('NIMBUS_REPO_ROOT') || '/work';
-let dirty_fixture = repo_root + '/tests/fixtures/whitelist_dirty.txt';
+let dirty_fixture = repo_root + '/tests/fixtures/list_dirty.txt';
 let tmp_root = getenv('TMPDIR') || '/tmp';
 let work_dir = sprintf('%s/list_test_%d', tmp_root, time());
 check(common.ensure_dir(work_dir, 0755), 'create work_dir');
 
-// 1. Parse and clean dirty fixture (comments, CRLF, :port, [ipv6]:port, domains, deduplication, and /0 + loopback + reserved + invalid CIDR rejection)
+// 1. Parse and clean dirty IP fixture (comments, CRLF, :port, [ipv6]:port, deduplication, and /0 + loopback + reserved + domain + invalid CIDR rejection)
 let dirty_raw = fs.readfile(dirty_fixture);
-check(type(dirty_raw) == 'string' && length(dirty_raw) > 0, 'read tests/fixtures/whitelist_dirty.txt');
+check(type(dirty_raw) == 'string' && length(dirty_raw) > 0, 'read tests/fixtures/list_dirty.txt');
 
-let strict_res = lu.parse_list_content(dirty_raw, 'auto');
+let strict_res = lu.parse_list_content(dirty_raw, { format: 'ip', family: 'auto', strict: true });
 check(strict_res.ok === false && strict_res.code == common.ERR_VALIDATE_FAILED,
-	'strict parse_list_content rejects dirty fixture containing /0, reserved, and malformed lines');
-check(length(strict_res.invalid_lines) == 10 && strict_res.invalid_count == 15,
-	'parse_list_content caps invalid_lines at 10 while recording all 15 invalid lines');
-check(strict_res.invalid_lines[0].line == 20 && strict_res.invalid_lines[0].text == '0.0.0.0/0',
-	'first invalid line accurately identifies 0.0.0.0/0 at line 20');
-check(strict_res.invalid_lines[1].line == 21 && strict_res.invalid_lines[1].text == '::/0',
-	'second invalid line accurately identifies ::/0 at line 21');
+	'strict parse_list_content(format=ip) rejects dirty fixture containing domains, /0, reserved, and malformed lines');
+check(length(strict_res.invalid_lines) == 10 && strict_res.invalid_count == 17,
+	'parse_list_content caps invalid_lines at 10 while recording all 17 invalid IP lines');
+check(strict_res.invalid_lines[0].line == 16 && strict_res.invalid_lines[0].text == 'baidu.com',
+	'first invalid line in ip mode accurately identifies domain line 16');
+check(strict_res.invalid_lines[2].line == 20 && strict_res.invalid_lines[2].text == '0.0.0.0/0',
+	'invalid_lines accurately identifies 0.0.0.0/0 at line 20');
 
-let clean_res = lu.clean_list_content(dirty_raw, 'auto');
-check(clean_res.ok === true, 'clean_list_content succeeds on dirty fixture');
+let clean_res = lu.clean_list_content(dirty_raw, { format: 'ip', family: 'auto' });
+check(clean_res.ok === true, 'clean_list_content(format=ip) succeeds on dirty fixture');
 check(clean_res.v4_count == 4 &&
 	clean_res.v4[0] == '1.0.1.0/24' &&
 	clean_res.v4[1] == '1.0.2.0/23' &&
@@ -48,63 +48,123 @@ check(clean_res.v6_count == 3 &&
 	clean_res.v6[1] == '2400:3200::1' &&
 	clean_res.v6[2] == '2408:8000::/20',
 	'clean_list_content extracts 3 deduplicated public IPv6 entries and strips [ipv6]:443 brackets/port');
-check(clean_res.domain_count == 2 &&
-	clean_res.domains[0] == 'baidu.com' &&
-	clean_res.domains[1] == 'sub.example.com',
-	'clean_list_content extracts 2 valid domains and strips :8443 port');
+check(clean_res.domain_count == 0, 'format=ip never populates domain_count');
 
-// Verify none of the rejected /0, loopback, private, Fake-IP, or malformed entries leaked into v4/v6/domains
-let all_entries = [ ...clean_res.v4, ...clean_res.v6, ...clean_res.domains ];
+let all_entries = [ ...clean_res.v4, ...clean_res.v6 ];
 for (let bad in [
-	'0.0.0.0/0', '::/0', '1.2.3.4/0', '127.0.0.1', '::1', '10.0.0.1',
+	'baidu.com', '0.0.0.0/0', '::/0', '1.2.3.4/0', '127.0.0.1', '::1', '10.0.0.1',
 	'172.16.5.0/24', '192.168.1.0/24', '169.254.1.1', '198.18.0.1',
 	'fe80::1', 'fc00::1', '1.2.3.999/24', '1.2.3.4/33', '2400:3200::/129'
 ]) {
-	check(index(all_entries, bad) < 0, sprintf('rejected entry "%s" did not leak into cleaned output', bad));
+	check(index(all_entries, bad) < 0, sprintf('rejected entry "%s" did not leak into cleaned IP output', bad));
 }
 
-// 2. HTML error page detection and CRLF handling
-let html_res = lu.parse_list_content('1.0.1.0/24\r\n<!DOCTYPE html>\r\n<html><body>502 Bad Gateway</body></html>\r\n', 'auto');
+// 2. Typed Domain list parsing (plain domains, hosts 0.0.0.0/127.0.0.1, localhost ignored, ||domain^ Adblock)
+let domain_sample =
+	'# Domain blocklist / direct list\r\n' +
+	'127.0.0.1 localhost\r\n' +
+	'::1 ip6-localhost\r\n' +
+	'0.0.0.0 Ads.Example.COM # hosts line\r\n' +
+	'127.0.0.1 tracker.example.net\r\n' +
+	'||telemetry.vendor.org^\r\n' +
+	'*.apple.com\r\n' +
+	'.icloud.com.\r\n' +
+	'ads.example.com\r\n';
+let dom_parsed = lu.parse_list_content(domain_sample, { format: 'domain', strict: true });
+check(dom_parsed.ok === true && dom_parsed.format == 'domain' && dom_parsed.domain_count == 5 &&
+	dom_parsed.domains[0] == 'ads.example.com' &&
+	dom_parsed.domains[1] == 'tracker.example.net' &&
+	dom_parsed.domains[2] == 'telemetry.vendor.org' &&
+	dom_parsed.domains[3] == 'apple.com' &&
+	dom_parsed.domains[4] == 'icloud.com',
+	'parse_list_content(format=domain) parses plain, hosts, Adblock, wildcard, and ignores localhost');
+
+let dom_bad = lu.parse_list_content('apple.com\n1.2.3.4\n-bad.domain.com\n', { format: 'domain', strict: true });
+check(dom_bad.ok === false && dom_bad.invalid_count == 2 && dom_bad.invalid_lines[0].line == 2,
+	'strict domain parser rejects raw IP addresses and malformed labels with line numbers');
+
+// 3. HTML error page detection and family filtering ('ipv4' vs 'ipv6')
+let html_res = lu.parse_list_content('1.0.1.0/24\r\n<!DOCTYPE html>\r\n<html><body>502 Bad Gateway</body></html>\r\n',
+	{ format: 'ip', family: 'auto', strict: true });
 check(html_res.ok === false && html_res.is_html === true && html_res.invalid_lines[0].line == 2,
 	'HTML error page is rejected with accurate line number');
-check(lu.clean_list_content('<html><body>error</body></html>', 'auto').ok === false,
-	'clean_list_content also rejects HTML error pages');
+check(lu.clean_list_content('<html><body>error</body></html>', { format: 'domain' }).ok === false,
+	'clean_list_content also rejects HTML error pages in domain mode');
 
-// 3. Family filtering ('ipv4' vs 'ipv6')
-let v4_only_bad = lu.parse_list_content('1.0.1.0/24\n2400:3200::/32\n', 'ipv4');
+let v4_only_bad = lu.parse_list_content('1.0.1.0/24\n2400:3200::/32\n', { format: 'ip', family: 'ipv4', strict: true });
 check(v4_only_bad.ok === false && v4_only_bad.invalid_lines[0].line == 2,
 	'ipv4-only list rejects IPv6 entry in strict mode');
-let v6_only_ok = lu.parse_list_content('2400:3200::/32\r\n[2400:3200::2]:443\r\n', 'ipv6');
+let v6_only_ok = lu.parse_list_content('2400:3200::/32\r\n[2400:3200::2]:443\r\n', { format: 'ip', family: 'ipv6', strict: true });
 check(v6_only_ok.ok === true && v6_only_ok.v6_count == 2 && v6_only_ok.v4_count == 0,
 	'ipv6-only list accepts valid IPv6 CIDR and [ipv6]:port with CRLF');
 
-// 4. Local list saving, validation failure preservation, and remote SHA256 cache update
+// 4. Local list saving, differential reload (ip_sets_only vs full nft+dns), and remote SHA256 cache update
 let local_dir = work_dir + '/lists/local';
 let cache_dir = work_dir + '/lists/cache';
 let state_file = work_dir + '/state.json';
-let bypass_nft = work_dir + '/bypass_sets.nft';
+let rules_file = work_dir + '/rules.nft';
+let list_sets_file = work_dir + '/list_sets.nft';
+let acl_conf_dir = work_dir + '/dnsmasq.d';
 let conf_dir = work_dir + '/etc_config';
-check(common.ensure_dir(local_dir, 0755), 'create local_dir');
-check(common.ensure_dir(cache_dir, 0755), 'create cache_dir');
-check(common.ensure_dir(conf_dir, 0755), 'create conf_dir');
+let save_dir = work_dir + '/tmp_uci';
+for (let d in [ local_dir, cache_dir, acl_conf_dir, conf_dir, save_dir ])
+	check(common.ensure_dir(d, 0755), 'create ' + d);
+
+check(common.atomic_write(conf_dir + '/dhcp', "config dnsmasq\n\toption cachesize '1000'\n", 0644), 'seed dhcp uci');
 
 let uci_text =
-	"config whitelist 'whitelist'\n" +
+	"config main 'global'\n" +
+	"\toption ipv4_enable '1'\n" +
+	"\toption ipv6_enable '1'\n\n" +
+	"config dns 'dns'\n" +
+	"\toption mode 'none'\n\n" +
+	"config access 'access'\n" +
 	"\toption enabled '1'\n" +
+	"\toption default_policy 'proxy'\n" +
+	"\toption lan_device_mode 'default_proxy'\n" +
 	"\toption auto_update '1'\n" +
 	"\toption update_cron '30 4 * * *'\n\n" +
 	"config list_source 'cn_ipv4'\n" +
 	"\toption name 'China IPv4'\n" +
 	"\toption type 'url'\n" +
+	"\toption format 'ip'\n" +
 	"\toption enabled '1'\n" +
 	"\toption family 'ipv4'\n" +
 	"\toption url 'https://example.com/chnroutes.txt'\n\n" +
 	"config list_source 'custom_direct'\n" +
 	"\toption name 'Custom Direct'\n" +
 	"\toption type 'local'\n" +
+	"\toption format 'ip'\n" +
 	"\toption enabled '1'\n" +
 	"\toption family 'auto'\n" +
-	"\toption filename 'custom_direct.txt'\n";
+	"\toption filename 'custom_direct.txt'\n\n" +
+	"config list_source 'ad_domains'\n" +
+	"\toption name 'Ad Domains'\n" +
+	"\toption type 'local'\n" +
+	"\toption format 'domain'\n" +
+	"\toption enabled '1'\n" +
+	"\toption filename 'ad_domains.txt'\n\n" +
+	"config access_rule 'r_custom'\n" +
+	"\toption name 'Custom Direct'\n" +
+	"\toption enabled '1'\n" +
+	"\toption match_type 'list'\n" +
+	"\toption proto 'all'\n" +
+	"\toption list_id 'custom_direct'\n" +
+	"\toption policy 'bypass'\n\n" +
+	"config access_rule 'r_cn'\n" +
+	"\toption name 'China IPv4'\n" +
+	"\toption enabled '1'\n" +
+	"\toption match_type 'list'\n" +
+	"\toption proto 'all'\n" +
+	"\toption list_id 'cn_ipv4'\n" +
+	"\toption policy 'bypass'\n\n" +
+	"config access_rule 'r_ads'\n" +
+	"\toption name 'Block Ads'\n" +
+	"\toption enabled '1'\n" +
+	"\toption match_type 'list'\n" +
+	"\toption proto 'all'\n" +
+	"\toption list_id 'ad_domains'\n" +
+	"\toption policy 'block'\n";
 check(common.atomic_write(conf_dir + '/nimbus', uci_text, 0644), 'seed nimbus uci config');
 let uci_hash_before = common.sha256_file(conf_dir + '/nimbus');
 
@@ -112,27 +172,46 @@ check(common.write_state({ state: 'running', warnings: [], last_error: null }, s
 
 let list_opts = {
 	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
 	local_dir: local_dir,
 	cache_dir: cache_dir,
 	state_file: state_file,
-	bypass_nft_path: bypass_nft,
+	rules_file: rules_file,
+	list_sets_path: list_sets_file,
+	acl_conf_dir: acl_conf_dir,
+	dnsmasq_has_nftset: true,
+	skip_dns_test: true,
+	skip_dns_reload: true,
 	nft_dry_run: true
 };
 
-// Save valid local list
+// Save valid local IP list -> takes ip_sets_only fast path
 let save_ok = lu.save_local_list(
 	'custom_direct.txt',
 	'# local direct\n1.1.8.0/24\n2400:3200::/32\n',
-	list_opts
+	{ ...list_opts, format: 'ip', family: 'auto' }
 );
-check(save_ok.ok === true && save_ok.v4_count == 1 && save_ok.v6_count == 1 && save_ok.hot_reloaded === true,
-	'save_local_list writes valid file and hot-reloads bypass_sets.nft');
+check(save_ok.ok === true && save_ok.format == 'ip' &&
+	save_ok.v4_count == 1 && save_ok.v6_count == 1 && save_ok.hot_reloaded === true &&
+	fs.stat(list_sets_file) != null,
+	'save_local_list(format=ip) writes valid file and hot-reloads list_sets.nft');
+
+// Save valid local Domain list -> takes full nft + dnsmasq 99-nimbus-acl.conf sync path
+let save_dom_ok = lu.save_local_list(
+	'ad_domains.txt',
+	'# ads\n0.0.0.0 ads.bad.example\n||track.bad.example^\n',
+	{ ...list_opts, format: 'domain' }
+);
+check(save_dom_ok.ok === true && save_dom_ok.format == 'domain' &&
+	save_dom_ok.domain_count == 2 && save_dom_ok.hot_reloaded === true &&
+	index(fs.readfile(acl_conf_dir + '/' + common.DNSMASQ_ACL_FILENAME) || '', 'local=/ads.bad.example/') >= 0,
+	'save_local_list(format=domain) writes domain list and compiles 99-nimbus-acl.conf');
 
 // Attempt to save invalid local list -> must fail and preserve original custom_direct.txt
 let save_bad = lu.save_local_list(
 	'custom_direct.txt',
 	'1.1.8.0/24\n1.2.3.999/24\n',
-	list_opts
+	{ ...list_opts, format: 'ip', family: 'auto' }
 );
 check(save_bad.ok === false && save_bad.code == common.ERR_VALIDATE_FAILED &&
 	save_bad.invalid_lines[0].line == 2,
@@ -161,8 +240,8 @@ let upd1 = lu.update_lists(null, {
 	}
 });
 
-check(upd1.ok === true && upd1.hot_reloaded === true && nft_reload_count == 1,
-	'initial update_lists downloads remote list and triggers nft set hot reload');
+check(upd1.ok === true && upd1.hot_reloaded === true && upd1.dns_reloaded === false && nft_reload_count == 1,
+	'initial IP update_lists downloads remote list and triggers IP-only nft set hot reload without touching dnsmasq');
 check(type(recorded_curl_argv) == 'array' &&
 	index(recorded_curl_argv, '--connect-timeout') >= 0 &&
 	index(recorded_curl_argv, '10') >= 0 &&
@@ -171,11 +250,10 @@ check(type(recorded_curl_argv) == 'array' &&
 	index(recorded_curl_argv, '-fsSL') >= 0,
 	'update_lists passes array curl arguments (--connect-timeout 10 --max-time 30 -fsSL)');
 check(length(upd1.results) == 1 && upd1.results[0].id == 'cn_ipv4' &&
+	upd1.results[0].format == 'ip' &&
 	upd1.results[0].status == 'updated' && upd1.results[0].changed === true &&
 	upd1.results[0].v4_count == 3,
 	'update_lists reports cn_ipv4 updated with 3 IPv4 entries');
-check(upd1.nft_loaded.v4_count == 4 && upd1.nft_loaded.v6_count == 1,
-	'merged nft_loaded combines 3 remote IPv4 + 1 local IPv4 and 1 local IPv6');
 
 let cache_file = cache_dir + '/cn_ipv4.txt';
 let st_cache1 = fs.stat(cache_file);
@@ -226,13 +304,13 @@ check(upd_304.ok === true && upd_304.results[0].status == 'unchanged' &&
 	st_cache3.inode == st_cache1.inode,
 	'HTTP 304 Not Modified (no tmp_path written by curl -z) preserves cache file and computes counts/sha256');
 
-// Verify runtime metadata is stored in state.json list_meta and NEVER in UCI
+// Verify runtime metadata is stored in state.json list_meta & access and NEVER in UCI
 let st_after = common.read_state(state_file);
 check(type(st_after.list_meta?.cn_ipv4) == 'object' &&
 	st_after.list_meta.cn_ipv4.sha256 == common.sha256_str(remote_payload_v1) &&
 	st_after.list_meta.cn_ipv4.v4_count == 3 &&
-	st_after.whitelist.v4_count == 4 && st_after.whitelist.v6_count == 1,
-	'runtime list_meta and whitelist counts stored in state.json');
+	st_after.access?.v4_count == 4 && st_after.access?.v6_count == 1 && st_after.access?.domain_count == 2,
+	'runtime list_meta and access counts stored in state.json');
 check(common.sha256_file(conf_dir + '/nimbus') == uci_hash_before,
 	'UCI config file on disk was never modified with runtime metadata');
 
@@ -250,40 +328,45 @@ check(upd_html.ok === false && upd_html.results[0].status == 'failed',
 check(fs.readfile(cache_file) == remote_payload_v1,
 	'existing cn_ipv4.txt cache preserved when remote returns HTML error page');
 
-// 7. Cron synchronization via common.cron_sync_tag
+// 7. Cron synchronization (# nimbus-list-sync) & global.enabled=0 suppression
 let crontab_file = work_dir + '/crontab_root';
+check(common.atomic_write(crontab_file, '0 2 * * * /usr/bin/other_job\n', 0600), 'seed crontab');
 let cron_on = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
 	crontab_path: crontab_file
 });
-check(cron_on.ok === true && cron_on.changed === true, 'sync_cron adds whitelist cron job');
 let cron_content = fs.readfile(crontab_file) || '';
-check(index(cron_content, '30 4 * * *') >= 0 && index(cron_content, '# nimbus-whitelist') >= 0,
-	'crontab contains 30 4 * * * schedule with # nimbus-whitelist tag');
+check(cron_on.ok === true && cron_on.changed === true &&
+	index(cron_content, '30 4 * * *') >= 0 &&
+	index(cron_content, '# nimbus-list-sync') >= 0 &&
+	index(cron_content, 'other_job') >= 0,
+	'sync_cron writes # nimbus-list-sync while preserving unrelated crontab entries');
 
-let cron_custom_tag = lu.sync_cron(null, {
+let cron_global_off = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
 	crontab_path: crontab_file,
-	cron_tag: 'nimbus-list-sync'
+	global_enabled: '0'
 });
-let cron_custom_txt = fs.readfile(crontab_file) || '';
-check(cron_custom_tag.ok === true &&
-	index(cron_custom_txt, '# nimbus-list-sync') >= 0 &&
-	index(cron_custom_txt, '# nimbus-whitelist') < 0,
-	'sync_cron supports # nimbus-list-sync tag and cleans up alternate # nimbus-whitelist alias');
+check(cron_global_off.ok === true &&
+	index(fs.readfile(crontab_file) || '', '# nimbus-list-sync') < 0,
+	'sync_cron removes # nimbus-list-sync when global.enabled=0');
+check(lu.sync_cron(null, { uci_confdir: conf_dir, uci_savedir: save_dir, crontab_path: crontab_file }).ok === true,
+	're-enable # nimbus-list-sync before auto_update=0 test');
 
 let cron_off = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
 	crontab_path: crontab_file,
 	auto_update: '0'
 });
 let cron_off_txt = fs.readfile(crontab_file) || '';
 check(cron_off.ok === true && cron_off.changed === true &&
-	index(cron_off_txt, '# nimbus-whitelist') < 0 &&
 	index(cron_off_txt, '# nimbus-list-sync') < 0,
-	'sync_cron removes both primary and alternate cron tags when auto_update=0');
+	'sync_cron removes # nimbus-list-sync when auto_update=0');
 
-// 8. Regression test: concurrent state transition during slow download & nimbus.lock serialization
+// 8. Concurrent state transition during slow download & nimbus.lock serialization
 let remote_payload_v2 = '# BGP export v2\n1.0.1.0/24\n223.5.5.5/32\n';
 check(common.write_state({
 	state: 'running',
@@ -301,7 +384,6 @@ let upd_conc = lu.update_lists('cn_ipv4', {
 		return { rc: 0, output: '' };
 	},
 	runner: (argv) => {
-		// Simulate service stopping concurrently while curl is downloading
 		common.write_state({
 			state: 'stopped',
 			warnings: [ 'stopped-during-curl' ],
@@ -319,10 +401,10 @@ check(upd_conc.ok === true && upd_conc.hot_reloaded === false && nft_called_afte
 check(st_conc.state == 'stopped' &&
 	st_conc.warnings[0] == 'stopped-during-curl' &&
 	st_conc.list_meta?.cn_ipv4?.status == 'updated' &&
-	st_conc.whitelist?.v4_count == 3,
-	'update_lists preserves concurrent state=stopped while committing fresh list_meta and whitelist counts');
+	st_conc.access?.v4_count == 3,
+	'update_lists preserves concurrent state=stopped while committing fresh list_meta and access counts');
 
-// Test lock contention returns E_LOCKED cleanly
+// Lock contention returns E_LOCKED cleanly
 let lock_path = work_dir + '/nimbus.lock';
 let held_fh = common.acquire_lock(0, lock_path);
 check(held_fh != null, 'acquire nimbus.lock for contention test');
@@ -338,60 +420,36 @@ let upd_locked = lu.update_lists('cn_ipv4', {
 });
 check(upd_locked.ok === false && upd_locked.code == common.ERR_LOCKED,
 	'update_lists returns E_LOCKED when nimbus.lock is held');
-let rel_locked = lu.reload_whitelist_sets(null, {
+let rel_locked = lu.reload_access_control(null, {
 	...list_opts,
 	lock_file: lock_path,
 	lock_timeout_ms: 40
 });
 check(rel_locked.ok === false && rel_locked.code == common.ERR_LOCKED,
-	'reload_whitelist_sets returns E_LOCKED when nimbus.lock is held');
+	'reload_access_control returns E_LOCKED when nimbus.lock is held');
 common.release_lock(held_fh);
 
-// 9. P1 regression tests: reload_whitelist_sets surfaces nft -f failure, and live auto-merge set count differs from parsed source count
-check(common.write_state({ state: 'running', whitelist: { enabled: true, v4_count: 99, v6_count: 88 } }, state_file),
+// 9. reload_access_control surfaces nft -f failure & preserves emergency_lockdown
+check(common.write_state({ state: 'running', access: { enabled: true, v4_count: 99 } }, state_file),
 	'seed running state before nft reload failure test');
-let rel_fail = lu.reload_whitelist_sets(null, {
+let rel_fail = lu.reload_access_control(null, {
 	...list_opts,
 	nft_dry_run: false,
-	nft_runner: () => ({ rc: 1, output: 'simulated nft set syntax failure' })
+	nft_runner: () => ({ rc: 1, output: 'simulated nft syntax failure' })
 });
 check(rel_fail.ok === false && rel_fail.code == common.ERR_INTERNAL &&
-	index(rel_fail.error, 'simulated nft set syntax failure') >= 0,
-	'reload_whitelist_sets propagates nft.reload_sets failure instead of swallowing it');
-check(common.read_state(state_file)?.whitelist?.v4_count == 99,
-	'reload_whitelist_sets preserves previous state.json whitelist count on nft failure');
-
-check(common.write_state({ state: 'stopped', whitelist: { enabled: true, v4_count: 99, v6_count: 88 } }, state_file),
-	'seed stopped state for get_list_status test');
-let st_stopped_list = lu.get_list_status(null, list_opts);
-check(st_stopped_list.ok === true &&
-	st_stopped_list.nft_loaded.v4_count == 0 &&
-	st_stopped_list.nft_loaded.v6_count == 0 &&
-	st_stopped_list.sources[0].v4_count > 0,
-	'get_list_status reports nft_loaded=0 when service is stopped while preserving per-source parsed counts');
-
-// 10. Cold-start (no state.json) and emergency_lockdown edge cases
-let missing_state_file = work_dir + '/nonexistent_state.json';
-let st_cold_start = lu.get_list_status(null, { ...list_opts, state_file: missing_state_file });
-check(st_cold_start.ok === true &&
-	st_cold_start.nft_loaded.v4_count == 0 &&
-	st_cold_start.nft_loaded.v6_count == 0 &&
-	st_cold_start.sources[0].v4_count > 0,
-	'get_list_status reports nft_loaded=0 on fresh install when state.json does not exist yet');
+	index(rel_fail.error, 'simulated nft syntax failure') >= 0,
+	'reload_access_control propagates nft.apply_rules failure instead of swallowing it');
+check(common.read_state(state_file)?.access?.v4_count == 99,
+	'reload_access_control preserves previous state.json access count on nft failure');
 
 check(common.write_state({
 	state: 'lockdown',
 	emergency_lockdown: true,
-	whitelist: { enabled: true, v4_count: 0, v6_count: 0 }
+	access: { enabled: true, v4_count: 0, v6_count: 0, domain_count: 0 }
 }, state_file), 'seed emergency_lockdown state');
-let st_emg_list = lu.get_list_status(null, list_opts);
-check(st_emg_list.ok === true &&
-	st_emg_list.nft_loaded.v4_count == 0 &&
-	st_emg_list.nft_loaded.v6_count == 0,
-	'get_list_status reports nft_loaded=0 during emergency_lockdown');
-
 let emg_reload_calls = 0;
-let rel_emg = lu.reload_whitelist_sets(null, {
+let rel_emg = lu.reload_access_control(null, {
 	...list_opts,
 	nft_dry_run: false,
 	nft_runner: () => {
@@ -399,37 +457,76 @@ let rel_emg = lu.reload_whitelist_sets(null, {
 		return { rc: 1, output: 'should not run nft during emergency_lockdown' };
 	}
 });
-check(rel_emg.ok === true && rel_emg.hot_reloaded === false &&
-	emg_reload_calls == 0 && rel_emg.nft_loaded.v4_count == 0 && rel_emg.nft_loaded.v6_count == 0,
-	'reload_whitelist_sets skips nft set reload and preserves 0 counts during emergency_lockdown');
+check(rel_emg.ok === true && rel_emg.hot_reloaded === false && emg_reload_calls == 0,
+	'reload_access_control skips live nft reload during emergency_lockdown');
 
-// 11. Supernet CIDR poisoning protection, canonical host-bit masking, and domain-only remote rejection
+// 10. get_access_status, find_rules_using_list, and supernet CIDR poisoning protection
+let acc_st = lu.get_access_status(null, list_opts);
+check(acc_st.ok === true &&
+	acc_st.capabilities.dnsmasq_nftset === true &&
+	length(acc_st.rules) == 3 &&
+	length(acc_st.sources) == 3 &&
+	acc_st.sources[2].id == 'ad_domains' &&
+	acc_st.sources[2].used_by_rules[0] == 'r_ads',
+	'get_access_status returns capabilities, ordered rules, and per-source used_by_rules');
+check(length(lu.find_rules_using_list(common.uci_get_all('nimbus', conf_dir, save_dir), 'cn_ipv4')) == 1,
+	'find_rules_using_list locates referencing access_rule');
+
 for (let poison in [ '1.0.0.0/1', '128.0.0.0/1', '198.0.0.0/8', '172.0.0.0/8', '32.0.0.0/3', '1::/1', '8000::/1', '2000::/3', 'f000::/4' ]) {
-	let pr = lu.parse_list_content(poison + '\n', 'auto', { strict: true });
+	let pr = lu.parse_list_content(poison + '\n', { format: 'ip', family: 'auto', strict: true });
 	check(pr.ok === false && pr.v4_count == 0 && pr.v6_count == 0,
 		sprintf('parse_list_content rejects supernet/reserved-overlap CIDR %s', poison));
 }
-let masked_ok = lu.parse_list_content('1.0.1.99/24\n2400:3200::99/32\n', 'auto', { strict: true });
+let masked_ok = lu.parse_list_content('1.0.1.99/24\n2400:3200::99/32\n', { format: 'ip', family: 'auto', strict: true });
 check(masked_ok.ok === true && masked_ok.v4[0] == '1.0.1.0/24' && masked_ok.v6[0] == '2400:3200::/32',
 	'parse_list_content masks host bits to canonical network prefixes');
 
-let auto_uci = uci_text +
-	"\nconfig list_source 'auto_src'\n" +
-	"\toption name 'Auto Src'\n" +
+// 11. Adversarial hardening: real-world community hosts/Adblock remote update tolerance & TOCTOU deleted-source protection
+let uci_with_remote_dom = uci_text +
+	"\nconfig list_source 'remote_ads'\n" +
+	"\toption name 'Community Adblock'\n" +
 	"\toption type 'url'\n" +
+	"\toption format 'domain'\n" +
 	"\toption enabled '1'\n" +
-	"\toption family 'auto'\n" +
-	"\toption url 'https://example.com/auto.txt'\n";
-check(common.atomic_write(conf_dir + '/nimbus', auto_uci, 0644), 'add auto url source');
-let upd_dom_only = lu.update_lists('auto_src', {
+	"\toption url 'https://example.com/adblock.txt'\n";
+check(common.atomic_write(conf_dir + '/nimbus', uci_with_remote_dom, 0644), 'add remote_ads list_source');
+check(common.write_state({ state: 'running', warnings: [], last_error: null }, state_file), 'reset running state for community list test');
+let community_adblock =
+	'[Adblock Plus 2.0]\n' +
+	'! Title: StevenBlack + AdGuard Combined\n' +
+	'255.255.255.255 broadcasthost\n' +
+	'fe80::1%lo0 localhost\n' +
+	'0.0.0.0 0.0.0.0\n' +
+	'0.0.0.0 telemetry.bad.org\n' +
+	'@@||whitelist.bad.org^\n' +
+	'||tracker.bad.org^$third-party,important\n' +
+	'/regex-rule-ignored-in-lenient/\n';
+let upd_comm = lu.update_lists('remote_ads', {
 	...list_opts,
 	runner: (argv) => {
 		let out_idx = index(argv, '-o');
-		common.atomic_write(argv[out_idx + 1], 'example.com\nfoo.bar.org\n', 0600);
+		common.atomic_write(argv[out_idx + 1], community_adblock, 0600);
 		return 0;
 	}
 });
-check(upd_dom_only.ok === false && upd_dom_only.results[0].status == 'failed',
-	'update_lists rejects domain-only remote payloads even when family=auto');
+check(upd_comm.ok === true &&
+	upd_comm.results[0].status == 'updated' &&
+	upd_comm.results[0].domain_count == 2,
+	'remote update_lists tolerates real-world hosts/Adblock headers, exceptions, $options, and non-domain lines');
+
+// Simulate TOCTOU: remote_ads deleted from UCI while curl download is in flight -> must NOT resurrect cache file!
+fs.unlink(cache_dir + '/remote_ads.txt');
+let upd_toctou = lu.update_lists('remote_ads', {
+	...list_opts,
+	runner: (argv) => {
+		let out_idx = index(argv, '-o');
+		common.atomic_write(argv[out_idx + 1], '0.0.0.0 resurrected.bad.org\n', 0600);
+		// Concurrent user deletes remote_ads from UCI before update_lists acquires lock
+		common.atomic_write(conf_dir + '/nimbus', uci_text, 0644);
+		return 0;
+	}
+});
+check(upd_toctou.ok === true && fs.stat(cache_dir + '/remote_ads.txt') == null,
+	'update_lists re-verifies UCI under lock and refuses to write deleted list_source to Flash');
 
 printf('test_list_updater.uc: %d assertions passed\n', passed);

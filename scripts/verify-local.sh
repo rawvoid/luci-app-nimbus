@@ -249,43 +249,57 @@ cat << 'EOF' > /tmp/nimbus-probe-tproxy.nft
 table inet nimbus
 delete table inet nimbus
 table inet nimbus {
+    counter tcp_proxied {}
+    counter udp_proxied {}
+    counter acl_blocked {}
+    counter lockdown_dropped {}
     set lan_ifaces {
         type ifname
         elements = { "br-lan" }
     }
-    set bypass_v4 {
+    set src_cn_v4 {
         type ipv4_addr
         flags interval
         auto-merge
     }
-    set bypass_v6 {
-        type ipv6_addr
-        flags interval
-        auto-merge
+    set dom_r1_v4 {
+        type ipv4_addr
+        flags timeout
+        timeout 2h
     }
-    chain prerouting_tcp {
-        type nat hook prerouting priority dstnat + 2; policy accept;
+    chain tproxy_udp_v4 {
+        meta nfproto ipv4 meta l4proto udp tproxy ip to :7892 meta mark set 0x1 counter name "udp_proxied" accept
+        drop
+    }
+    chain prerouting_acl {
+        type filter hook prerouting priority dstnat + 2; policy accept;
         iifname != @lan_ifaces return
-        meta l4proto != tcp return
+        meta l4proto != { tcp, udp } return
         meta mark 0xff return
         ct status dnat return
-        fib daddr type local return
-        ip daddr @bypass_v4 return
-        ip6 daddr @bypass_v6 return
-        meta nfproto ipv4 meta l4proto tcp counter redirect to :7891
-        meta nfproto ipv6 meta l4proto tcp counter redirect to :7891
-    }
-    chain prerouting_udp {
-        type filter hook prerouting priority mangle; policy accept;
-        iifname != @lan_ifaces return
-        meta l4proto != udp return
-        meta mark 0xff return
-        fib daddr type local return
+        ct direction reply return
+        fib daddr type { local, broadcast, multicast, anycast } return
         ct mark & 0x30 == 0x10 return
-        ip daddr @bypass_v4 ct mark set ct mark | 0x10 return
-        ip6 daddr @bypass_v6 ct mark set ct mark | 0x10 return
-        meta nfproto ipv4 ct mark set ct mark | 0x20 meta l4proto udp meta mark set 0x1 counter tproxy ip to :7892 accept
-        meta nfproto ipv6 ct mark set ct mark | 0x20 meta l4proto udp meta mark set 0x1 counter tproxy ip6 to :7892 accept
+        ct mark & 0x30 == 0x30 return
+        ct mark & 0x30 == 0x20 meta nfproto ipv4 meta l4proto udp goto tproxy_udp_v4
+        ct mark & 0x30 == 0x20 return
+        ip daddr @src_cn_v4 ct mark set ct mark & 0xffffffcf | 0x10 return
+        ip daddr @dom_r1_v4 ct mark set ct mark & 0xffffffcf | 0x30 return
+        ct mark set ct mark & 0xffffffcf | 0x20
+        meta nfproto ipv4 meta l4proto udp goto tproxy_udp_v4
+    }
+    chain prerouting_tcp {
+        type nat hook prerouting priority dstnat + 3; policy accept;
+        iifname != @lan_ifaces return
+        meta l4proto != tcp return
+        ct mark & 0x30 != 0x20 return
+        meta nfproto ipv4 meta l4proto tcp counter name "tcp_proxied" redirect to :7891
+    }
+    chain forward_acl {
+        type filter hook forward priority filter - 1; policy accept;
+        ct mark & 0x30 != 0x30 return
+        meta l4proto tcp counter name "acl_blocked" reject with tcp reset
+        counter name "acl_blocked" reject with icmpx type admin-prohibited
     }
 }
 EOF
@@ -295,27 +309,24 @@ cat << 'EOF' > /tmp/nimbus-probe-lockdown.nft
 table inet nimbus
 delete table inet nimbus
 table inet nimbus {
+    counter lockdown_dropped {}
     set lan_ifaces {
         type ifname
         elements = { "br-lan" }
     }
-    set bypass_v4 {
+    set src_cn_v4 {
         type ipv4_addr
-        flags interval
-        auto-merge
-    }
-    set bypass_v6 {
-        type ipv6_addr
         flags interval
         auto-merge
     }
     chain forward_lockdown {
         type filter hook forward priority filter - 1; policy accept;
         iifname != @lan_ifaces return
-        meta l4proto icmpv6 return
-        ip daddr @bypass_v4 return
-        ip6 daddr @bypass_v6 return
-        counter reject with icmpx type admin-prohibited
+        meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return
+        ct status dnat return
+        ct direction reply return
+        ip daddr @src_cn_v4 return
+        counter name "lockdown_dropped" reject with icmpx type admin-prohibited
     }
 }
 EOF

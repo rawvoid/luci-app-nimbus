@@ -14,7 +14,7 @@
   - 长耗时操作（`service_action`、`profile_save`、`profile_preview`、`profile_update`、`list_update`、`core_check_update`、`composer_preview`、`composer_save`）通过 `uloop.process` + 延迟 `req.reply()` 异步派发子进程执行；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
 - **文件名安全校验**：
   - Profile / Composer 文件名必须匹配 `^[A-Za-z0-9._-]+\.json$`，分别固定映射至 `/etc/nimbus/profiles/` 与 `/etc/nimbus/composers/`。
-  - 本地白名单文件名必须匹配 `^[A-Za-z0-9._-]+\.txt$`，固定映射至 `/etc/nimbus/lists/local/`。
+  - 本地列表源文件名必须匹配 `^[A-Za-z0-9._-]+\.txt$`，固定映射至 `/etc/nimbus/lists/local/`。
 - **响应结构**：所有方法返回 JSON 对象，统一包含 `ok`（布尔值）；失败时必含 `code` 与 `error` 字段：
   ```json
   {
@@ -27,7 +27,7 @@
   - `E_INVALID_ARG`：参数缺失、类型错误或非法文件名
   - `E_NOT_FOUND`：目标文件或 UCI Section 不存在
   - `E_CONFLICT`：目标正在使用（如删除当前激活 Profile）或文件名已存在
-  - `E_VALIDATE_FAILED`：JSON 语法错误、`sing-box check` 失败或白名单格式校验失败
+  - `E_VALIDATE_FAILED`：JSON 语法错误、`sing-box check` 失败或列表源/规则格式校验失败
   - `E_LOCKED`：后台已有写操作正在执行
   - `E_NETWORK`：上游拉取失败、超时或 HTTP 状态码异常
   - `E_DISK_SPACE`：`/tmp` 或目标目录剩余空间不足
@@ -95,10 +95,17 @@
       "ipv6": ["fc00::/18"]
     }
   },
-  "whitelist": {
+  "access": {
     "enabled": true,
+    "default_policy": "proxy",
+    "lan_device_mode": "default_proxy",
+    "rule_count": 3,
+    "device_count": 0,
+    "source_count": 3,
     "v4_count": 3912,
-    "v6_count": 1420
+    "v6_count": 1420,
+    "domain_count": 0,
+    "dnsmasq_nftset": true
   },
   "counters": {
     "tcp_packets": 152410,
@@ -107,6 +114,8 @@
     "udp_bytes": 32910440,
     "tun_packets": 0,
     "tun_bytes": 0,
+    "acl_blocked_packets": 128,
+    "acl_blocked_bytes": 9720,
     "lockdown_rejected_packets": 0
   },
   "apis": {
@@ -536,30 +545,70 @@
 
 ---
 
-## 4. 白名单管理接口（纯 RPC 驱动，无 `form.Map` 脏状态）
+## 4. 访问控制与列表源管理接口（纯 RPC 驱动，100% 内核态热更新）
 
-### 4.1 `list_status`（只读）
-返回全局 `whitelist` 策略、所有 UCI `list_source`（含远程源与多手动列表）的完整元数据与源文件解析条目统计，以及经 `auto-merge` 合并后当前 `nftables` Set 实际加载元素总条数。
+所有访问控制修改均不触碰 `/var/run/nimbus/config.json`、不重启 `sing-box`；当服务处于 `running` 或 `lockdown` 态时通过后台异步 Worker 原子刷新 `table inet nimbus` 并按 `SHA256` 差分同步 `dnsmasq`。
+
+### 4.1 `access_status`（只读）
+返回全局 `access` 策略、`dnsmasq` `nftset` 编译能力探测结果、按优先级排序的全部 `access_rule` 与 `lan_device` 条目，以及全部 `list_source` 统计与被引用关系。
 
 - **请求**：`{}`
 - **响应**：
 ```json
 {
   "ok": true,
-  "whitelist": {
+  "access": {
     "enabled": true,
+    "default_policy": "proxy",
+    "lan_device_mode": "default_proxy",
     "auto_update": true,
     "update_cron": "30 4 * * *"
   },
-  "nft_loaded": {
-    "v4_count": 3912,
-    "v6_count": 1420
+  "capabilities": {
+    "dnsmasq_nftset": true
   },
+  "rules": [
+    {
+      "id": "rule_bt",
+      "name": "BT Direct",
+      "enabled": true,
+      "match_type": "port",
+      "proto": "tcp_udp",
+      "ips": [],
+      "ports": ["6881-6999", "51413"],
+      "domains": [],
+      "list_id": "",
+      "policy": "bypass"
+    },
+    {
+      "id": "rule_cn_ipv4",
+      "name": "China IPv4",
+      "enabled": true,
+      "match_type": "list",
+      "proto": "all",
+      "ips": [],
+      "ports": [],
+      "domains": [],
+      "list_id": "cn_ipv4",
+      "policy": "bypass"
+    }
+  ],
+  "devices": [
+    {
+      "id": "dev_nas",
+      "name": "Home NAS",
+      "enabled": true,
+      "mac": "AA:BB:CC:DD:EE:FF",
+      "ip": "192.168.1.10",
+      "policy": "bypass"
+    }
+  ],
   "sources": [
     {
       "id": "cn_ipv4",
       "name": "China IPv4",
       "type": "url",
+      "format": "ip",
       "enabled": true,
       "family": "ipv4",
       "url": "https://raw.githubusercontent.com/misakaio/chnroutes2/master/chnroutes.txt",
@@ -568,40 +617,91 @@
       "size_bytes": 62140,
       "mtime": 1795140000,
       "v4_count": 3903,
-      "v6_count": 0
-    },
-    {
-      "id": "custom_direct",
-      "name": "Custom Direct",
-      "type": "local",
-      "enabled": true,
-      "family": "auto",
-      "filename": "custom_direct.txt",
-      "exists": true,
-      "size_bytes": 420,
-      "mtime": 1795150000,
-      "v4_count": 9,
-      "v6_count": 2
+      "v6_count": 0,
+      "domain_count": 0,
+      "used_by_rules": ["rule_cn_ipv4"]
     }
   ]
 }
 ```
 
-### 4.2 `whitelist_config_save`（写）
-保存 UCI `config whitelist 'whitelist'` 全局策略（`enabled`、`auto_update`、`update_cron`），同步 `/etc/crontabs/root` 中的 `# nimbus-whitelist` 定时任务；若服务运行中立即执行 `nft -f` 原子热刷新（不重启 `sing-box`）。
+### 4.2 `access_policy_save`（写，异步热更新）
+保存 UCI `config access 'access'` 全局策略（`enabled`、`default_policy`、`lan_device_mode`、`auto_update`、`update_cron`），同步 `# nimbus-list-sync` 定时任务，并在服务活动时原子热刷新数据面。
 
 - **请求**：
 ```json
 {
   "enabled": true,
+  "default_policy": "proxy",
+  "lan_device_mode": "default_proxy",
   "auto_update": true,
   "update_cron": "30 4 * * *"
 }
 ```
-- **响应**：`{ "ok": true, "hot_reloaded": true }`
+- **响应**：`{ "ok": true, "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
 
-### 4.3 `list_source_save`（写）
-新建或更新 UCI `config list_source` 元数据；新建 `type='local'` 源时自动创建空 `.txt` 文件；若服务运行中且影响了生效集合则立即 `nft -f` 原子热刷新（不重启 `sing-box`）。
+### 4.3 `access_rule_save`（写，异步热更新）
+新建或更新 UCI `config access_rule` 条目（`ubus` 线格式中 `ips`、`ports`、`domains` 为逗号/空白/换行分隔字符串；前端 `api.js` 自动支持将 JS 数组序列化为分隔字符串），严格校验语法、协议约束与 `list_id` 引用后原子热更新数据面（若原域名规则条件发生变更，自动清空对应动态域名 Set 旧缓存元素）。
+
+- **请求**：
+```json
+{
+  "section_id": "",
+  "name": "BT Direct",
+  "enabled": true,
+  "match_type": "port",
+  "proto": "tcp_udp",
+  "ips": "",
+  "ports": "6881-6999, 51413",
+  "domains": "",
+  "list_id": "",
+  "policy": "bypass"
+}
+```
+- **响应**：`{ "ok": true, "section_id": "rule_bt_direct", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
+
+### 4.4 `access_rule_delete`（写，异步热更新）
+删除指定 `config access_rule` 条目并热更新数据面。
+
+- **请求**：`{ "section_id": "rule_bt_direct" }`
+- **响应**：`{ "ok": true, "section_id": "rule_bt_direct", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
+
+### 4.5 `access_device_save`（写，异步热更新）
+新建或更新 UCI `config lan_device` 局域网设备控制条目（`policy` 支持 `"bypass"` | `"proxy"` | `"block"`，`mac` 与 `ip` 均支持单个或逗号分隔多个合法条目，至少提供其一）。
+
+- **请求**：
+```json
+{
+  "section_id": "",
+  "name": "Home NAS",
+  "enabled": true,
+  "mac": "AA:BB:CC:DD:EE:FF",
+  "ip": "192.168.1.10",
+  "policy": "bypass"
+}
+```
+- **响应**：`{ "ok": true, "section_id": "dev_home_nas", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
+
+### 4.6 `access_device_delete`（写，异步热更新）
+删除指定 `config lan_device` 条目并热更新数据面。
+
+- **请求**：`{ "section_id": "dev_home_nas" }`
+- **响应**：`{ "ok": true, "section_id": "dev_home_nas", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
+
+### 4.7 `access_reorder`（写，异步热更新）
+按给定顺序重排全部 `access_rule`（`target: "rule"`）或 `lan_device`（`target: "device"`）的优先级顺序（`ubus` 线格式中 `section_ids` 为逗号分隔字符串；前端 `api.js` 自动支持将数组序列化为逗号分隔字符串，须完整覆盖当前同类型 Section 集合）。
+
+- **请求**：
+```json
+{
+  "target": "rule",
+  "section_ids": "rule_bt_direct,rule_custom_direct,rule_cn_ipv4,rule_cn_ipv6"
+}
+```
+- **响应**：`{ "ok": true, "target": "rule", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
+
+### 4.8 `list_source_save`（写，异步热更新）
+新建或更新 UCI `config list_source` 元数据（支持 `format: "ip" | "domain"`）；新建 `type='local'` 源时自动创建空 `.txt` 文件；若已有规则引用该源且尝试将 `format` 改为 `'domain'` 但引用规则 `proto != 'all'`，返回 `E_CONFLICT`；若已有非空本地文件不兼容目标 `format`，返回 `E_VALIDATE_FAILED`。
 
 - **请求**：
 ```json
@@ -609,6 +709,7 @@
   "section_id": "",
   "name": "Custom Direct",
   "type": "local",
+  "format": "ip",
   "enabled": true,
   "family": "auto",
   "filename": "custom_direct.txt",
@@ -616,10 +717,10 @@
   "via_proxy": false
 }
 ```
-- **响应**：`{ "ok": true, "section_id": "custom_direct", "hot_reloaded": true }`
+- **响应**：`{ "ok": true, "section_id": "custom_direct", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
 
-### 4.4 `list_read`（只读）
-读取指定本地白名单文本文件内容。
+### 4.9 `list_read`（只读）
+读取指定本地列表文本文件内容。
 
 - **请求**：`{ "filename": "custom_direct.txt" }`
 - **响应**：
@@ -633,8 +734,8 @@
 }
 ```
 
-### 4.5 `list_save`（写）
-校验并保存本地白名单文件（支持直接传 `content` 上限 `256KB`，或 `from_upload: true` 从 `/tmp/nimbus-upload.txt` 导入并校验非符号链接）。通过后原子落盘，并在服务运行中立即执行 `nft -f` 原子热刷新。
+### 4.10 `list_save`（写，异步热更新）
+按已注册 `type='local'` 的关联 `list_source` 的 `format`（`ip` 或 `domain`；未注册文件名返回 `E_NOT_FOUND`）严格校验并保存本地列表文件（支持直传 `content` 上限 `256KB` 或 `from_upload: true` 从 `/tmp/nimbus-upload.txt` 导入）。通过后仅在内容变化时原子落盘并触发数据面热刷新。
 
 - **请求**：
 ```json
@@ -649,12 +750,16 @@
 {
   "ok": true,
   "filename": "custom_direct.txt",
+  "format": "ip",
   "v4_count": 1,
   "v6_count": 1,
-  "hot_reloaded": true
+  "domain_count": 0,
+  "hot_reloaded": true,
+  "dns_reloaded": false,
+  "warnings": []
 }
 ```
-- **校验失败响应**（不覆盖原文件）：
+- **校验失败响应**（不覆盖原文件，`invalid_lines` 最多返回前 10 条）：
 ```json
 {
   "ok": false,
@@ -665,40 +770,32 @@
   ]
 }
 ```
-> `invalid_lines` 最多返回前 10 条。
 
-### 4.6 `list_delete`（写）
-原子删除 UCI `config list_source` Section 及其对应本地 `.txt` 文件或远程缓存文件，并在服务运行中自动触发 `nft -f` 热刷新。
+### 4.11 `list_delete`（写，异步热更新）
+删除未被任何 `access_rule` 引用的 `config list_source` Section 及其对应本地/缓存文件（若仍被规则引用返回 `E_CONFLICT`）。
 
 - **请求**：`{ "section_id": "unused_list" }`
-- **响应**：`{ "ok": true, "section_id": "unused_list", "hot_reloaded": true }`
+- **响应**：`{ "ok": true, "section_id": "unused_list", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
 
-### 4.7 `list_update`（写，异步非阻塞派发）
-通过 `uloop.process` 调用 `list_updater.uc` 立即拉取指定或全部已启用的 `type='url'` 远程白名单源，校验通过后仅在 `SHA256` 变化时更新缓存，并统一执行一次 `nft -f` 原子热刷新。
+### 4.12 `list_update`（写，异步非阻塞派发）
+通过 `uloop.process` 调用 `list_updater.uc` 立即拉取指定或全部已启用的 `type='url'` 远程列表源（按各自 `format` 校验），仅在 `SHA256` 变化时更新缓存，并按需刷新 `nftables` Set 与 `dnsmasq`。
 
-- **请求**：
-```json
-{
-  "section_id": "cn_ipv4"
-}
-```
-> `section_id` 省略或为空字符串时更新全部已启用远程源。
+- **请求**：`{ "section_id": "cn_ipv4" }`（省略或为空字符串时更新全部已启用远程源）
 - **响应**：
 ```json
 {
   "ok": true,
   "hot_reloaded": true,
-  "nft_loaded": {
-    "v4_count": 3912,
-    "v6_count": 1420
-  },
+  "dns_reloaded": false,
   "results": [
     {
       "id": "cn_ipv4",
+      "format": "ip",
       "status": "updated",
       "changed": true,
       "v4_count": 3903,
       "v6_count": 0,
+      "domain_count": 0,
       "error": null
     }
   ]
@@ -723,6 +820,7 @@
     "openwrt_arch": "aarch64_cortex-a53",
     "target": "arm64",
     "libc": "musl",
+    "abi": "musl",
     "preferred_suffix": "linux-arm64-musl.tar.gz"
   },
   "installed": {
@@ -816,7 +914,7 @@
 					"profile_list",
 					"profile_read",
 					"profile_preview",
-					"list_status",
+					"access_status",
 					"list_read",
 					"core_info",
 					"core_check_update",
@@ -843,7 +941,12 @@
 					"profile_meta_save",
 					"profile_delete",
 					"profile_update",
-					"whitelist_config_save",
+					"access_policy_save",
+					"access_rule_save",
+					"access_rule_delete",
+					"access_device_save",
+					"access_device_delete",
+					"access_reorder",
 					"list_source_save",
 					"list_save",
 					"list_delete",
@@ -896,9 +999,17 @@
 			"path": "nimbus/settings"
 		}
 	},
+	"admin/services/nimbus/access": {
+		"title": "Access Control",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "nimbus/access"
+		}
+	},
 	"admin/services/nimbus/subscriptions": {
 		"title": "Subscriptions",
-		"order": 30,
+		"order": 40,
 		"action": {
 			"type": "view",
 			"path": "nimbus/subscriptions"
@@ -906,18 +1017,10 @@
 	},
 	"admin/services/nimbus/config": {
 		"title": "Config",
-		"order": 40,
-		"action": {
-			"type": "view",
-			"path": "nimbus/config"
-		}
-	},
-	"admin/services/nimbus/whitelists": {
-		"title": "Whitelists",
 		"order": 50,
 		"action": {
 			"type": "view",
-			"path": "nimbus/whitelists"
+			"path": "nimbus/config"
 		}
 	},
 	"admin/services/nimbus/core": {

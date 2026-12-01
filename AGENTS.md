@@ -22,7 +22,7 @@
 
 | 模块 | 强制选型 | 说明 |
 | :--- | :--- | :--- |
-| 后端业务逻辑 | **`ucode`**（OpenWrt 23.05+ 原生内置） | 含 `ucode-mod-uloop`，处理配置构建、JSON 操作、白名单清洗、nft 规则生成、内核与订阅管理 |
+| 后端业务逻辑 | **`ucode`**（OpenWrt 23.05+ 原生内置） | 含 `ucode-mod-uloop`，处理配置构建与编排、JSON 操作、访问控制与列表源清洗、nft 规则生成、内核与订阅管理 |
 | RPC 服务层 | **`rpcd-mod-ucode`** | 编写 `/usr/share/rpcd/ucode/luci.nimbus.uc`，进程内非阻塞 `uloop` 异步执行 |
 | 服务管理 | **`procd`** (`/etc/init.d/nimbus`) | `USE_PROCD=1`、`procd_add_reload_trigger`、`GOMEMLIMIT`、`-D /var/run/nimbus`；托管 `/usr/share/nimbus/supervisor.uc`（不对 supervisor 开启 `procd respawn`，由其内部维护重试窗口、Fail Handler、真实 PID 文件与日志轮转） |
 | 数据面防火墙 | **独立表 `table inet nimbus`**（`nftables`） | 原生 IPv4/IPv6 双栈，完全独立于 `table inet fw4` |
@@ -41,8 +41,8 @@
    - 禁止调用 `iptables`、`ip6tables`、`ipset`、`fw3`。
    - 禁止依赖 `jq`、`python`、`bash`、`coreutils` 等非最小化外部工具（JSON 处理一律用 `ucode` 原生 `json()`，Shell 脚本一律严格 POSIX `ash`/`sh`）。
 2. **严禁篡改系统主防火墙表**：
-   - 禁止向 `table inet fw4` 注入代理链、白名单 Set 或修改 `/etc/config/firewall`。
-   - 所有代理规则、白名单 Set、Lockdown 阻断规则必须且只能位于独立表 `table inet nimbus`。
+   - 禁止向 `table inet fw4` 注入代理链、访问控制 Set 或修改 `/etc/config/firewall`。
+   - 所有代理规则、访问控制 Set、Lockdown 阻断规则必须且只能位于独立表 `table inet nimbus`。
    - 例外边界：不自动改写用户 `fw4` UCI 策略；仅在检测到 LAN Zone 的 `input` 策略可能拦截 TPROXY 时写入 `state.json` 的 `warnings` 中提示。
 3. **严禁直接修改用户原始配置文件**：
    - `/etc/nimbus/profiles/` 中的本地上传配置与订阅拉取配置为**只读源**。
@@ -54,14 +54,14 @@
    - `sing-box` 固定以 `-D /var/run/nimbus` 为工作目录启动，相对路径的 `cache.db` 与 `dashboard/` 驻留 `tmpfs`；用户 JSON 中的显式绝对路径原样保留。
    - 运行期配置、nft 临时脚本、下载解压临时文件存于 `/var/run/nimbus/` 或 `/tmp/`；`/var/run/nimbus/config.json` 与 `/var/run/nimbus/state.json` 文件权限固定设为 `0600`，且 `state.json` 严禁存储明文 API `secret`。
    - 运行日志由 `sing-box` 原生 `O_APPEND` 方式写入 `/var/log/nimbus.log`（`tmpfs`），由 `supervisor.uc` 定时器实施滞回截断轮转（超过 512KB 时就地截断保留尾部 256KB）。
-   - 远程白名单或订阅更新必须先在 `/tmp` 完成合法性校验并比对 `SHA256`，内容无变化严禁覆写 `/etc/nimbus/`；运行态元数据严禁回写 UCI。
+   - 远程列表源或订阅更新必须先在 `/tmp` 完成合法性校验并比对 `SHA256`，内容无变化严禁覆写 `/etc/nimbus/`；运行态元数据严禁回写 UCI。
 6. **严禁引入已废弃的 `sing-box` 字段**：
    - 禁止在自动生成的 `inbounds` 中写入入站级 `sniff`、`sniff_override_destination`、`domain_strategy`（1.11 废弃、1.13 移除）。嗅探一律通过 `route.rules` 中的 `{ "action": "sniff" }` 实现。
    - 禁止生成旧版 `dns.servers` 与 `dns.fakeip` 格式（1.12 废弃、1.14 移除）。
    - 后续 v1.1 引入 `tun` 模式时，亦禁止写入已废弃的 `inet4_address` / `inet6_address`（1.10 废弃、1.12 移除）、`gso`（1.11 废弃、1.13 移除）及 `stack`（1.15 废弃、预计 1.17 移除；省略 `stack` 在 1.11–1.15+ 均合法），且必须强制 `auto_route: false`。
    - Fake-IP 网段由 `config_builder.uc` 自动识别并优先导流，禁止误将其纳入绕行集合。
 7. **安全默认基线（默认 Fail-Closed）**：
-   - `fail_open` 默认为 `'0'`。服务异常、内核崩溃耗尽重启、配置校验失败或重载失败时，严禁静默清空规则导致非白名单流量直连泄漏真实 IP，必须切入 `lockdown` 阻断态。
+   - `fail_open` 默认为 `'0'`。服务异常、内核崩溃耗尽重启、配置校验失败或重载失败时，严禁静默清空规则导致非直连放行流量直连泄漏真实 IP，必须切入 `lockdown` 阻断态。
    - `lockdown` 仅 Hook `forward` 链，**必须始终放行 LAN 侧访问路由器的 `input` 管理流量**（SSH、LuCI、DHCP、ICMP/ICMPv6）。
    - 用户手动停止服务时，干净卸载防火墙表、清理策略路由、还原 `dnsmasq` 并转入 `stopped`。
 
@@ -88,27 +88,28 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │       ├── lib/upgrade/keep.d/nimbus
 │       ├── usr/share/rpcd/ucode/luci.nimbus.uc
 │       └── usr/share/nimbus/
-│           ├── common.uc                # 常量、UCI 读取、互斥锁、state.json 与日志工具
+│           ├── common.uc                # 常量、UCI 读取、互斥锁、state.json 与通用校验工具
 │           ├── supervisor.uc            # procd 托管的 ucode 监督器：PID 管理、崩溃重试与 Fail Handler、日志滞回轮转
+│           ├── config_composer.uc       # 多套配置蓝图编排、多订阅节点筛选提取与合成
 │           ├── config_builder.uc        # 配置合成、入站复用/补齐、Fake-IP 与双 API 探测
-│           ├── nft_manager.uc           # 独立表生成、双态切换、Set 原子热更新与计数器解析
+│           ├── nft_manager.uc           # 独立表生成、统一访问控制管道、双态切换、Set 原子热更新与计数器解析
 │           ├── route_manager.uc         # IPv4/IPv6 策略路由与 sysctl 调优
-│           ├── dns_manager.uc           # dnsmasq UCI 备份/接管/还原
+│           ├── dns_manager.uc           # dnsmasq UCI 备份/接管/还原与访问控制域名编译
 │           ├── core_manager.uc          # GitHub Release 拉取、架构映射与校验替换
-│           ├── list_updater.uc          # 白名单源下载、清洗、校验与触发热更新
+│           ├── list_updater.uc          # 列表源下载、清洗、校验与访问控制差异化热更新
 │           └── profile_updater.uc       # 订阅配置拉取、校验、原子替换、重载与定时调度
 ├── luci-app-nimbus/                     # LuCI 前端包
 │   ├── Makefile
 │   ├── htdocs/luci-static/resources/
 │   │   ├── nimbus/api.js                # 统一 ubus RPC 客户端封装
-│   │   └── view/nimbus/                 # LuCI 页面视图
+│   │   └── view/nimbus/                 # LuCI 页面视图（overview / settings / access / subscriptions / config / core / logs）
 │   ├── po/                              # 国际化翻译（templates / zh_Hans）
 │   └── root/usr/share/
 │       ├── luci/menu.d/luci-app-nimbus.json
 │       └── rpcd/acl.d/luci-app-nimbus.json
 ├── tests/                               # 单元测试与 Fixture
 │   ├── run_tests.sh                     # 统一测试入口
-│   ├── fixtures/                        # 多版本 sing-box 配置样本、白名单与 Release 样本
+│   ├── fixtures/                        # 多版本 sing-box 配置样本、列表源与 Release 样本
 │   └── unit/                            # ucode 单元测试脚本
 └── .github/workflows/                   # CI 校验、SDK 双轨打包与 GitHub Pages 发布
 ```
@@ -120,7 +121,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 在编写或修改任何代码前，必须先查阅对应契约文档，确保字段名、常量、状态转换与接口格式 100% 对齐：
 
 1. 修改配置项、默认值或前端表单 -> 先查 `docs/uci-schema.md`
-2. 修改防火墙规则、策略路由、`config_builder.uc`、白名单或内核下载 -> 先查 `docs/dataplane-and-singbox-spec.md`
+2. 修改防火墙规则、策略路由、`config_builder.uc`、访问控制/列表源或内核下载 -> 先查 `docs/dataplane-and-singbox-spec.md`
 3. 修改后端 RPC 或前端交互调用 -> 先查 `docs/rpc-contract.md`
 4. 修改状态转换、旁路由逻辑、CI 或发布流程 -> 先查 `docs/architecture.md`
 5. 确认当前阶段交付范围与验收标准 -> 先查 `docs/milestones.md`
@@ -136,7 +137,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
   - 数值进制解析一律使用内置 `int(str, base)` 并校验 `!isnan(...)`，严禁误写 JavaScript 的 `parseInt()`。
   - 所有外部命令执行必须通过参数数组形式（如 `system(['nft', '-f', path])`），**严禁拼接 Shell 字符串防范命令注入**。
   - 在 `rpcd-mod-ucode`（`luci.nimbus.uc`）内禁止执行同步阻塞 `system()` 或阻塞抢锁：所有写接口须用非阻塞 `f.lock('xn')`（占锁立即返回 `E_LOCKED`），耗时操作一律通过 `uloop.process` + 延迟 `req.reply()` 异步派发或交由独立后台任务执行。
-  - 涉及文件替换（配置、内核、白名单缓存、`state.json`）必须采用“写同目录临时文件 -> 校验 -> `rename()` 原子替换”。
+  - 涉及文件替换（配置、内核、列表源缓存、`state.json`）必须采用“写同目录临时文件 -> 校验 -> `rename()` 原子替换”。
   - 所有网络请求与外部进程调用必须带超时限制与清晰错误码返回。
 - **Shell（`init.d` / `hotplug.d` / `uci-defaults`）**：
   - Shebang 固定使用 `#!/bin/sh`（`init.d` 使用 `#!/bin/sh /etc/rc.common`），严禁出现 bashism（如 `[[ ]]`、数组、`local -a`）。

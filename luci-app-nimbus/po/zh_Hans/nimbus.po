@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: luci-app-nimbus\n"
-"PO-Revision-Date: 2026-11-23 23:32+0000\n"
+"PO-Revision-Date: 2026-11-30 20:25+0000\n"
 "Last-Translator: nimbus <noreply@example.com>\n"
 "Language-Team: Chinese (Simplified)\n"
 "Language: zh_Hans\n"
@@ -19,20 +19,23 @@ msgstr "概览"
 msgid "Settings"
 msgstr "设置"
 
+msgid "Access Control"
+msgstr "访问控制"
+
 msgid "Subscriptions"
 msgstr "订阅管理"
 
 msgid "Config"
 msgstr "配置"
 
-msgid "Whitelists"
-msgstr "白名单"
-
 msgid "Core"
 msgstr "内核"
 
 msgid "Logs"
 msgstr "日志"
+
+msgid "Grant access to Nimbus transparent proxy management"
+msgstr "授予 Nimbus 透明代理管理权限"
 
 msgid "Invalid argument"
 msgstr "参数无效"
@@ -916,6 +919,579 @@ msgstr "逻辑规则 (%s, %d 条子规则)"
 msgid "%d inline rules"
 msgstr "%d 条内联规则"
 
+msgid "Bypass (Direct)"
+msgstr "直连绕行 (Bypass)"
+
+msgid "Block WAN"
+msgstr "禁止联网"
+
+msgid "Block (Reject)"
+msgstr "阻断 (拒绝访问)"
+
+msgid "Proxy"
+msgstr "走代理 (Proxy)"
+
+msgid "IP / CIDR"
+msgstr "IP / CIDR 网段"
+
+msgid "Port / Range"
+msgstr "端口 / 范围"
+
+msgid "IP + Port"
+msgstr "IP + 端口"
+
+msgid "Domain Suffix"
+msgstr "域名后缀"
+
+msgid "List Source"
+msgstr "列表源"
+
+msgid "%s (+%d more)"
+msgstr "%s（另有 %d 项）"
+
+msgid "Line %d: \"%s\" — %s"
+msgstr "第 %d 行: \"%s\" — %s"
+
+msgid "invalid entry"
+msgstr "无效条目"
+
+msgid "Access Control Warnings:"
+msgstr "访问控制提示："
+
+msgid "Cron expression must have 5 valid fields (e.g. \"30 4 * * *\")."
+msgstr "Cron 表达式必须包含 5 个合法字段（例如 \"30 4 * * *\"）。"
+
+msgid "Access control policy saved and applied in kernel plane."
+msgstr "访问控制全局策略已保存并在内核态实时生效。"
+
+msgid "Access control policy saved."
+msgstr "访问控制全局策略已保存。"
+
+msgid "dnsmasq-full Required for Domain Bypass / Proxy: "
+msgstr "域名直连 / 代理规则需要 dnsmasq-full："
+
+msgid "The installed dnsmasq binary was compiled without nftset support. Domain Block (NXDOMAIN) rules still work, but Domain Bypass and Domain Proxy rules require installing dnsmasq-full so resolved IPs can be dynamically populated into nftables sets."
+msgstr "当前系统安装的 dnsmasq 未编译 nftset 支持。域名阻断（NXDOMAIN）规则仍可正常生效，但域名直连与域名代理规则需要安装 dnsmasq-full，以便将解析出的 IP 动态写入 nftables 集合。"
+
+msgid "Traffic Rules (%d)"
+msgstr "流量规则 (%d)"
+
+msgid "LAN Devices (%d)"
+msgstr "设备控制 (%d)"
+
+msgid "List Sources (%d)"
+msgstr "列表源 (%d)"
+
+msgid "e.g. BT Ports Direct / Block Ads"
+msgstr "例如：BT 端口直连 / 广告阻断"
+
+msgid "Port / Port Range"
+msgstr "端口 / 端口段"
+
+msgid "IP + Port (AND)"
+msgstr "IP + 端口 (同时满足)"
+
+msgid "Domain Suffix (dnsmasq)"
+msgstr "域名后缀 (dnsmasq)"
+
+msgid "List Source (.txt)"
+msgstr "引用列表源 (.txt)"
+
+msgid "Domain"
+msgstr "域名"
+
+msgid "IP"
+msgstr "IP"
+
+msgid "-- No List Sources Available --"
+msgstr "-- 暂无可用列表源 --"
+
+msgid "Destination IP / CIDR"
+msgstr "目标 IP / CIDR"
+
+msgid "Supports multiple IPv4/IPv6 addresses or CIDRs separated by commas or newlines."
+msgstr "支持填写多个 IPv4/IPv6 地址或 CIDR 网段，使用逗号或换行分隔。"
+
+msgid "Destination Ports"
+msgstr "目标端口"
+
+msgid "Batch ports or ranges separated by commas or newlines, e.g. 80, 443, 6881-6999."
+msgstr "支持批量填写端口或连续端口段（逗号或换行分隔），例如 80, 443, 6881-6999。"
+
+msgid "Domains"
+msgstr "目标域名"
+
+msgid "Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below."
+msgstr "通过 dnsmasq 匹配该域名及其所有子域名；排在前面的子域名规则会自动优先于排在后面的父域名规则。"
+
+msgid "Reference a local .txt or remote URL list managed in the List Sources tab."
+msgstr "引用在“列表源”标签页中管理的本地 .txt 或远程 URL 列表。"
+
+msgid "Protocol"
+msgstr "传输协议"
+
+msgid "All Protocols (IP Layer)"
+msgstr "全部协议 (IP 层生效)"
+
+msgid "Domain rules operate at the DNS / destination IP layer and apply to all L4 protocols."
+msgstr "域名规则作用于 DNS 解析与目标 IP 层，对全部四层协议生效。"
+
+msgid "TCP Only"
+msgstr "仅 TCP"
+
+msgid "UDP Only"
+msgstr "仅 UDP"
+
+msgid "Select the transport protocol(s) for port matching."
+msgstr "选择端口匹配生效的传输层协议。"
+
+msgid "All Protocols"
+msgstr "全部协议"
+
+msgid "Save & Apply"
+msgstr "保存并生效"
+
+msgid "Rule name is required."
+msgstr "必须填写规则名称。"
+
+msgid "Enter at least one IPv4/IPv6 address or CIDR."
+msgstr "请至少填写一条 IPv4/IPv6 地址或 CIDR 网段。"
+
+msgid "Invalid IP or CIDR: \"%s\" (default /0 is not allowed)."
+msgstr "无效的 IP 或 CIDR：“%s”（不允许默认路由 /0）。"
+
+msgid "Enter at least one port or port range (1–65535)."
+msgstr "请至少填写一个端口或端口范围（1–65535）。"
+
+msgid "Invalid port or range: \"%s\" (expected 1-65535 or start-end)."
+msgstr "无效的端口或端口段：“%s”（格式应为 1-65535 或 起始-结束）。"
+
+msgid "Enter at least one valid domain name."
+msgstr "请至少填写一个合法域名。"
+
+msgid "Invalid domain name: \"%s\"."
+msgstr "无效的域名：“%s”。"
+
+msgid "Please create a list source in the \"List Sources\" tab first."
+msgstr "请先在“列表源”标签页中创建一个列表源。"
+
+msgid "Traffic rule saved and hot-applied in kernel plane."
+msgstr "流量规则已保存并在内核态热更新生效。"
+
+msgid "Traffic rule saved."
+msgstr "流量规则已保存。"
+
+msgid "Edit Traffic Rule: %s"
+msgstr "编辑流量规则: %s"
+
+msgid "Add Traffic Rule"
+msgstr "新建流量规则"
+
+msgid "Rule Name"
+msgstr "规则名称"
+
+msgid "Match Type"
+msgstr "匹配类型"
+
+msgid "Action Policy"
+msgstr "执行动作"
+
+msgid "Delete Traffic Rule"
+msgstr "删除流量规则"
+
+msgid "Delete traffic rule \"%s\"?"
+msgstr "确认删除流量规则“%s”吗？"
+
+msgid "Traffic rule deleted and kernel rules updated."
+msgstr "流量规则已删除并已刷新内核规则。"
+
+msgid "Traffic rule deleted."
+msgstr "流量规则已删除。"
+
+msgid "Port"
+msgstr "端口"
+
+msgid "%s (missing)"
+msgstr "%s（不存在）"
+
+msgid "Domains: %d"
+msgstr "域名: %d"
+
+msgid "IPv4: %d / IPv6: %d"
+msgstr "IPv4: %d / IPv6: %d"
+
+msgid "Proxy (Default)"
+msgstr "代理 (默认)"
+
+msgid "Save Policy"
+msgstr "保存策略"
+
+msgid "Global Traffic Policy"
+msgstr "全局流量策略"
+
+msgid "Enable Traffic Rules"
+msgstr "启用流量访问规则"
+
+msgid "Built-in private, loopback, LAN, and WAN reserved subnets always bypass interception regardless of this switch. Fake-IP ranges always enter sing-box before rule evaluation."
+msgstr "内置保留网段、回环地址、局域网与 WAN 公网前缀始终直连绕行，不受此开关影响；Fake-IP 网段在规则判定前优先进入 sing-box。"
+
+msgid "Default Unmatched Policy"
+msgstr "未命中流量默认策略"
+
+msgid "Applied to traffic that does not match any enabled rule below. Note: traffic sent to Proxy is still subject to sing-box internal routing rules."
+msgstr "对未命中下方任何启用规则的流量生效。注意：进入“代理”动作的流量仍会经过 sing-box 自身路由规则处理。"
+
+msgid "Add Rule"
+msgstr "新建规则"
+
+msgid "Evaluated top-to-bottom (First-Match Wins)."
+msgstr "按从上到下顺序匹配（前排优先，命中即停）。"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Match Target"
+msgstr "匹配目标"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Order & Actions"
+msgstr "优先级与操作"
+
+msgid "No traffic rules configured. All non-reserved traffic follows Default Unmatched Policy."
+msgstr "暂无流量规则，所有非保留地址流量均按“未命中流量默认策略”处理。"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Move Up"
+msgstr "上移优先级"
+
+msgid "Move Down"
+msgstr "下移优先级"
+
+msgid "Disable"
+msgstr "停用"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Ordered Traffic Rules"
+msgstr "有序流量规则列表"
+
+msgid "e.g. Home NAS / Kids Tablet"
+msgstr "例如：家庭 NAS / 儿童平板"
+
+msgid "Proxy (Follow Traffic Rules)"
+msgstr "参与代理 (继续匹配流量规则)"
+
+msgid "Block WAN (LAN & Router Allowed)"
+msgstr "禁止联网 (保留局域网与路由器访问)"
+
+msgid "-- Quick Fill from Discovered LAN Hosts --"
+msgstr "-- 从已发现的局域网设备快速填充 --"
+
+msgid "Specify at least a MAC address or an IP/CIDR."
+msgstr "MAC 地址与 IP/CIDR 至少需填写一项。"
+
+msgid "Invalid MAC address: \"%s\" (expected XX:XX:XX:XX:XX:XX)."
+msgstr "无效的 MAC 地址：“%s”（格式应为 XX:XX:XX:XX:XX:XX）。"
+
+msgid "Invalid IP or CIDR: \"%s\"."
+msgstr "无效的 IP 或 CIDR：“%s”。"
+
+msgid "LAN device rule saved and applied."
+msgstr "局域网设备规则已保存并实时生效。"
+
+msgid "LAN device rule saved."
+msgstr "局域网设备规则已保存。"
+
+msgid "Discovered Hosts"
+msgstr "局域网在线主机"
+
+msgid "Description"
+msgstr "备注"
+
+msgid "MAC Address"
+msgstr "MAC 地址"
+
+msgid "Device Policy"
+msgstr "设备控制策略"
+
+msgid "Block WAN prevents internet access while keeping router management (DHCP/DNS/LuCI/SSH) and local LAN subnets reachable."
+msgstr "“禁止联网”将阻断该设备访问外网，但保留路由器本机管理（DHCP/DNS/LuCI/SSH）及局域网内部互访。"
+
+msgid "Edit LAN Device Rule: %s"
+msgstr "编辑设备控制规则: %s"
+
+msgid "Add LAN Device Rule"
+msgstr "新建设备控制规则"
+
+msgid "Delete LAN Device Rule"
+msgstr "删除设备控制规则"
+
+msgid "Delete LAN device rule \"%s\"?"
+msgstr "确认删除设备控制规则“%s”吗？"
+
+msgid "LAN device rule deleted and kernel rules updated."
+msgstr "设备控制规则已删除并已刷新内核规则。"
+
+msgid "LAN device rule deleted."
+msgstr "设备控制规则已删除。"
+
+msgid "Proxy Unmatched Devices (Default)"
+msgstr "代理未匹配设备（默认）"
+
+msgid "Bypass Unmatched Devices (Direct)"
+msgstr "直连未匹配设备（绕行）"
+
+msgid "Default LAN Device Policy"
+msgstr "默认局域网设备策略"
+
+msgid "Unmatched LAN Devices"
+msgstr "未匹配局域网设备"
+
+msgid "Fallback policy for LAN clients not matched by any enabled device rule below. Devices set to Proxy proceed into Traffic Rules evaluation."
+msgstr "对未命中下方任何启用设备规则的局域网终端生效；设为“参与代理”的设备将继续进入“流量规则”判定。"
+
+msgid "Add Device Rule"
+msgstr "新建设备规则"
+
+msgid "Evaluated top-to-bottom before Traffic Rules (First-Match Wins)."
+msgstr "在流量规则之前按从上到下顺序匹配（前排优先）。"
+
+msgid "Policy"
+msgstr "策略"
+
+msgid "No per-device rules configured."
+msgstr "暂无局域网设备控制规则。"
+
+msgid "LAN Device Rules"
+msgstr "局域网设备分流规则"
+
+msgid "Saved \"%s\" (%d domains) and hot-applied access control."
+msgstr "已保存 \"%s\"（%d 条域名）并实时热更新访问控制。"
+
+msgid "Saved \"%s\" (%d domains)."
+msgstr "已保存 \"%s\"（%d 条域名）。"
+
+msgid "Saved \"%s\" (%d IPv4, %d IPv6) and atomically hot-reloaded nftables."
+msgstr "已保存 \"%s\"（%d 条 IPv4、%d 条 IPv6）并原子热更新 nftables 集合。"
+
+msgid "Saved \"%s\" (%d IPv4, %d IPv6)."
+msgstr "已保存 \"%s\"（%d 条 IPv4、%d 条 IPv6）。"
+
+msgid "Validation Failed: %s"
+msgstr "校验失败: %s"
+
+msgid "Save & Hot-Reload"
+msgstr "保存并热更新"
+
+msgid "%s / %s direct limit"
+msgstr "%s / %s 直接传输上限"
+
+msgid "Content exceeds the 256 KiB inline transfer limit. Use \"Upload .txt File\" instead."
+msgstr "内容超过 256 KiB 直接传输上限，请使用“上传 .txt 文件”。"
+
+msgid "Edit List: %s"
+msgstr "编辑列表: %s"
+
+msgid "Enter one domain per line (plain domain, hosts \"0.0.0.0 domain\", or Adblock \"||domain^\"). Comments beginning with \"#\", \";\", or \"//\" are supported."
+msgstr "每行填写一条域名（支持纯域名、hosts 格式 \"0.0.0.0 domain\" 或 Adblock 格式 \"||domain^\"）；支持 \"#\"、\";\" 或 \"//\" 注释。"
+
+msgid "Enter one IPv4, IPv6, or CIDR range per line. Comments beginning with \"#\", \";\", or \"//\" are supported."
+msgstr "每行填写一条 IPv4、IPv6 或 CIDR 网段；支持 \"#\"、\";\" 或 \"//\" 注释。"
+
+msgid "Upload .txt File"
+msgstr "上传 .txt 文件"
+
+msgid "IPv4: %d"
+msgstr "IPv4: %d"
+
+msgid "IPv6: %d"
+msgstr "IPv6: %d"
+
+msgid "Ignored / Comments: %d"
+msgstr "已忽略 / 注释行: %d"
+
+msgid "Invalid: %d"
+msgstr "无效行: %d"
+
+msgid "Unrecognized Lines (skipped):"
+msgstr "未识别行（已跳过）:"
+
+msgid "Line %d: %s"
+msgstr "第 %d 行: %s"
+
+msgid "(empty)"
+msgstr "（空）"
+
+msgid "Cleaned list entries copied to clipboard."
+msgstr "清洗后的列表条目已复制到剪贴板。"
+
+msgid "Copy Cleaned"
+msgstr "复制清洗结果"
+
+msgid "Cleaned Preview: %s"
+msgstr "清洗预览: %s"
+
+msgid "e.g. Custom Direct / Ad Domains"
+msgstr "例如：自定义直连 / 广告域名列表"
+
+msgid "IP / CIDR List"
+msgstr "IP / CIDR 列表"
+
+msgid "Domain List"
+msgstr "域名列表"
+
+msgid "Local File"
+msgstr "本地配置"
+
+msgid "Remote URL"
+msgstr "远程订阅源 (URL)"
+
+msgid "Auto (IPv4 + IPv6)"
+msgstr "自动识别 (IPv4 + IPv6)"
+
+msgid "IPv4 Only"
+msgstr "仅 IPv4"
+
+msgid "IPv6 Only"
+msgstr "仅 IPv6"
+
+msgid "Address Family"
+msgstr "地址族"
+
+msgid "Filename"
+msgstr "文件名"
+
+msgid "Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt."
+msgstr "存储于 /etc/nimbus/lists/local/，例如 custom_direct.txt。"
+
+msgid "Source URL"
+msgstr "远程源地址 (URL)"
+
+msgid "Fetch via Proxy"
+msgstr "通过代理拉取"
+
+msgid "Source name is required."
+msgstr "必须填写列表源名称。"
+
+msgid "Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or \"..\")."
+msgstr "文件名必须匹配 ^[A-Za-z0-9._-]+\\.txt$（禁止路径分隔符或 \"..\"）。"
+
+msgid "Remote source requires a valid http:// or https:// URL."
+msgstr "远程列表源必须提供合法的 http:// 或 https:// 地址。"
+
+msgid "List source saved and hot-applied."
+msgstr "列表源已保存并实时热更新生效。"
+
+msgid "List source saved."
+msgstr "列表源已保存。"
+
+msgid "Edit List Source: %s"
+msgstr "编辑列表源: %s"
+
+msgid "Add List Source"
+msgstr "新建列表源"
+
+msgid "Content Format"
+msgstr "内容格式"
+
+msgid "Source Type"
+msgstr "来源类型"
+
+msgid "failed"
+msgstr "失败"
+
+msgid "Remote list update finished: %d updated, %d unchanged, %d failed, kernel sets hot-reloaded."
+msgstr "远程列表源更新结束：%d 个已更新，%d 个无变化，%d 个失败，内核集合已热更新。"
+
+msgid "Remote list update finished: %d updated, %d unchanged, %d failed."
+msgstr "远程列表源更新结束：%d 个已更新，%d 个无变化，%d 个失败。"
+
+msgid "Remote lists updated: %d updated, %d unchanged, kernel sets hot-reloaded."
+msgstr "远程列表源更新完成：%d 个已更新，%d 个无变化，内核集合已热更新。"
+
+msgid "Remote lists updated: %d updated, %d unchanged."
+msgstr "远程列表源更新完成：%d 个已更新，%d 个无变化。"
+
+msgid "Delete List Source"
+msgstr "删除列表源"
+
+msgid "Delete list source \"%s\" and its associated file/cache?"
+msgstr "确认删除列表源“%s”及其关联的本地文件/缓存吗？"
+
+msgid "List source deleted and kernel rules updated."
+msgstr "列表源已删除并已刷新内核规则。"
+
+msgid "List source deleted."
+msgstr "列表源已删除。"
+
+msgid "Remote list update schedule saved."
+msgstr "远程列表自动更新计划已保存。"
+
+msgid "Save Schedule"
+msgstr "保存计划"
+
+msgid "Remote List Auto-Update"
+msgstr "远程列表自动更新"
+
+msgid "Auto Update Remote Lists"
+msgstr "定时自动更新远程列表源"
+
+msgid "Cron Schedule"
+msgstr "定时计划 (Cron)"
+
+msgid "Standard 5-field cron expression, e.g. 30 4 * * *."
+msgstr "标准 5 段 Cron 表达式，例如 30 4 * * *。"
+
+msgid "Add Source"
+msgstr "新建列表源"
+
+msgid "Update All Remote Sources"
+msgstr "更新全部远程源"
+
+msgid "Updating..."
+msgstr "正在更新..."
+
+msgid "Target"
+msgstr "来源 / 文件"
+
+msgid "Entries & File"
+msgstr "条目与文件信息"
+
+msgid "Used By"
+msgstr "引用规则"
+
+msgid "No list sources configured."
+msgstr "暂无列表源配置。"
+
+msgid "Not cached / missing"
+msgstr "未缓存 / 文件不存在"
+
+msgid "(unused)"
+msgstr "（未引用）"
+
+msgid "Upload .txt"
+msgstr "上传 .txt"
+
+msgid "Update"
+msgstr "立即更新"
+
+msgid "Meta"
+msgstr "元数据"
+
+msgid "List Sources (.txt)"
+msgstr "列表源管理 (.txt)"
+
+msgid "Nimbus Access Control"
+msgstr "Nimbus 访问控制"
+
+msgid "Pure kernel-plane traffic rules, LAN device control, and IP/domain list sources powered by nftables and dnsmasq — zero sing-box config injection or restarts."
+msgstr "基于 nftables 与 dnsmasq 的纯内核态流量分流与黑白名单访问控制，统一管理 IP、端口、域名、局域网设备与列表源，零 sing-box 配置注入、零进程重启。"
+
 msgid "Discard Unsaved Changes"
 msgstr "放弃未保存的更改"
 
@@ -951,12 +1527,6 @@ msgstr "编排配置“%s”已复制。"
 
 msgid "Composer \"%s\" created."
 msgstr "编排配置“%s”已创建。"
-
-msgid "Name"
-msgstr "名称"
-
-msgid "Filename"
-msgstr "文件名"
 
 msgid "Stored under /etc/nimbus/composers/. Leave empty to auto-generate."
 msgstr "保存在 /etc/nimbus/composers/ 下，留空则按名称自动生成。"
@@ -1306,8 +1876,8 @@ msgstr "Clash API 连接凭据"
 msgid "Fail-Closed Lockdown Active: "
 msgstr "Fail-Closed 安全锁定已触发: "
 
-msgid "Non-whitelist LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible."
-msgstr "已阻断非白名单 LAN 转发流量以防真实 IP 泄漏。路由器本地管理（SSH 与 LuCI）仍保持可达。"
+msgid "Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible."
+msgstr "非直连放行的局域网转发流量已被阻断以防止真实 IP 泄漏，路由器本机管理（SSH 与 LuCI）仍可正常访问。"
 
 msgid "Router DNS Notice: "
 msgstr "路由器本机 DNS 提示: "
@@ -1387,9 +1957,6 @@ msgstr "尚未初始化"
 msgid "Boot / UCI Enabled"
 msgstr "开机启用 (UCI)"
 
-msgid "Disabled"
-msgstr "已禁用"
-
 msgid "Active Configuration"
 msgstr "活动配置"
 
@@ -1438,8 +2005,23 @@ msgstr "复用用户入站"
 msgid "auto-injected"
 msgstr "自动补齐"
 
-msgid "Effective Data Plane & Whitelist"
-msgstr "生效数据面与白名单"
+msgid "Bypass"
+msgstr "直连"
+
+msgid "Block"
+msgstr "阻断"
+
+msgid "%s (skgid %d)"
+msgstr "%s（skgid %d）"
+
+msgid "%s (SO_MARK only)"
+msgstr "%s（仅 SO_MARK）"
+
+msgid "%s · Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)"
+msgstr "%s · 默认: %s · 规则: %d · 设备: %d（IPv4: %d, IPv6: %d, 域名: %d）"
+
+msgid "Effective Data Plane & Access Control"
+msgstr "当前生效数据面与访问控制"
 
 msgid "TCP Redirect Port"
 msgstr "TCP Redirect 端口"
@@ -1450,6 +2032,9 @@ msgstr "UDP TPROXY 端口"
 msgid "Outbound Mark"
 msgstr "出站防环路标记"
 
+msgid "Router Outbound Proxy"
+msgstr "路由器本机代理"
+
 msgid "DNS Takeover"
 msgstr "DNS 托管模式"
 
@@ -1459,15 +2044,6 @@ msgstr "Fake-IP 网段"
 msgid "None detected"
 msgstr "未检测到"
 
-msgid "Whitelist Bypass"
-msgstr "白名单绕行"
-
-msgid "IPv4"
-msgstr "IPv4"
-
-msgid "IPv6"
-msgstr "IPv6"
-
 msgid "TCP Proxied"
 msgstr "TCP 代理流量"
 
@@ -1476,6 +2052,9 @@ msgstr "%d 数据包 (%s)"
 
 msgid "UDP Proxied"
 msgstr "UDP 代理流量"
+
+msgid "Access Control Blocked"
+msgstr "访问控制已阻断"
 
 msgid "Lockdown Rejected"
 msgstr "锁定阻断计数"
@@ -1543,8 +2122,8 @@ msgstr "配置已保存并重载数据面。"
 msgid "Nimbus Settings"
 msgstr "Nimbus 基础设置"
 
-msgid "Configure global routing topology, transparent proxy ports, DNS takeover, and per-device rules."
-msgstr "配置全局网络拓扑、透明代理端口、DNS 托管及局域网设备分流规则。"
+msgid "Configure global routing topology, transparent proxy ports, and DNS takeover. Manage IP, port, domain, and per-device rules in Access Control."
+msgstr "配置全局路由拓扑、透明代理监听端口与 DNS 接管策略；IP、端口、域名与局域网设备分流/阻断规则请在“访问控制”页面集中管理。"
 
 msgid "Global Settings"
 msgstr "全局设置"
@@ -1567,8 +2146,8 @@ msgstr "TPROXY + Redirect（TCP REDIRECT + UDP TPROXY）"
 msgid "Fail-Open on Error"
 msgstr "故障回落直连 (Fail-Open)"
 
-msgid "When disabled (default), service failure switches to Fail-Closed Lockdown blocking non-whitelist LAN forwarding while keeping router SSH/LuCI reachable."
-msgstr "默认关闭：服务异常时切入 Fail-Closed 锁定阻断态，拦截非白名单 LAN 转发防 IP 泄漏，同时保持路由器 SSH 与 LuCI 可访问。"
+msgid "When disabled (default), service failure switches to Fail-Closed Lockdown blocking non-bypass LAN forwarding while keeping router SSH/LuCI reachable."
+msgstr "关闭时（默认），服务异常将自动切入 Fail-Closed 阻断锁定态，拦截非直连放行的局域网转发流量，同时始终保留路由器 SSH/LuCI 管理访问。"
 
 msgid "Invalid interface name \"%s\": must be 1–64 characters matching [A-Za-z0-9_.+-]."
 msgstr "无效的接口名称“%s”：长度须为 1–64 个字符，且仅包含 [A-Za-z0-9_.+-]。"
@@ -1597,17 +2176,8 @@ msgstr "IPv4 与 IPv6 代理不可同时禁用。"
 msgid "Proxy Router Outbound Traffic"
 msgstr "代理路由器本机出站流量"
 
-msgid "Intercept non-whitelist TCP/UDP connections initiated by the router itself (with SO_MARK + skgid dual anti-loop protection and DHCP/NTP exemptions)."
-msgstr "接管路由器本机主动发起的非白名单 TCP/UDP 出站连接（启用 SO_MARK + skgid 双防环路与 DHCP/NTP 豁免）。"
-
-msgid "Router Outbound Proxy"
-msgstr "路由器本机代理"
-
-msgid "%s (skgid %d)"
-msgstr "%s（skgid %d）"
-
-msgid "%s (SO_MARK only)"
-msgstr "%s（仅 SO_MARK）"
+msgid "Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules, with SO_MARK + skgid dual anti-loop protection and DHCP/NTP exemptions)."
+msgstr "接管路由器本机主动发起的 TCP/UDP 连接（遵循访问控制直连绕行规则，具备 SO_MARK + skgid 双重防环保护并豁免 DHCP/NTP 流量）。"
 
 msgid "Log Level"
 msgstr "日志级别"
@@ -1621,8 +2191,8 @@ msgstr "填写 \"auto\"（按总内存 40% 计算，限制在 32MiB–256MiB）�
 msgid "Must be \"auto\" or a binary Go memory limit using B, KiB, MiB, GiB, or TiB (e.g. 128MiB)."
 msgstr "必须为 \"auto\" 或合法的二进制 Go 内存限制（支持单位 B、KiB、MiB、GiB、TiB，例如 128MiB）。"
 
-msgid "Data Plane & Traffic Filtering"
-msgstr "数据面与流量过滤"
+msgid "Data Plane & Routing"
+msgstr "数据面与策略路由"
 
 msgid "Used when the active configuration does not define a redirect inbound."
 msgstr "当当前生效配置未定义 redirect 入站时自动补齐的监听端口。"
@@ -1650,45 +2220,6 @@ msgstr "UDP TPROXY 路由标记不可与出站防环路标记相同。"
 
 msgid "Policy Route Table ID"
 msgstr "策略路由表 ID"
-
-msgid "Port Filter Mode"
-msgstr "目标端口过滤模式"
-
-msgid "Proxy All Ports"
-msgstr "代理全部端口"
-
-msgid "Proxy Only Listed Ports"
-msgstr "仅代理以下端口"
-
-msgid "Bypass Listed Ports"
-msgstr "排除以下端口（直连）"
-
-msgid "TCP Ports / Ranges"
-msgstr "TCP 端口 / 范围"
-
-msgid "Examples: 80, 443, 8000-8999."
-msgstr "示例：80、443、8000-8999。"
-
-msgid "Invalid port or range (expected 1-65535 or start-end)."
-msgstr "端口或端口范围无效（需为 1-65535 或 起始-结束）。"
-
-msgid "UDP Ports / Ranges"
-msgstr "UDP 端口 / 范围"
-
-msgid "Examples: 53, 443, 10000-10100."
-msgstr "示例：53、443、10000-10100。"
-
-msgid "Default LAN Device Policy"
-msgstr "默认局域网设备策略"
-
-msgid "Fallback policy for LAN devices not matched by any enabled rule in LAN Device Rules below. Device rules take priority in top-to-bottom order."
-msgstr "未命中下方「局域网设备分流规则」中任何启用条目的默认策略；设备规则按从上到下顺序优先匹配。"
-
-msgid "Proxy Unmatched Devices (Default)"
-msgstr "代理未匹配设备（默认）"
-
-msgid "Bypass Unmatched Devices (Direct)"
-msgstr "直连未匹配设备（绕行）"
 
 msgid "Inject Route Sniff Rule"
 msgstr "注入路由嗅探规则 (Sniff)"
@@ -1771,35 +2302,8 @@ msgstr "直连 DNS 服务器 IP 不能为回环地址或未指定地址。"
 msgid "Hijack LAN External DNS (Port 53)"
 msgstr "劫持 LAN 外部 DNS (53 端口)"
 
-msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices back to router port 53 (devices bypassed by LAN Device Rules or Default LAN Device Policy are excluded)."
-msgstr "在 table inet nimbus 中将受代理局域网设备发往外部 IP 的 TCP/UDP 53 查询重定向至路由器本机 53 端口（被设备分流规则或默认策略直连绕行的设备不劫持）。"
-
-msgid "LAN Device Rules"
-msgstr "局域网设备分流规则"
-
-msgid "Matched top-to-bottom (first match wins) before applying Default LAN Device Policy above. Disabled rows are ignored."
-msgstr "按从上到下顺序优先匹配（先命中者生效），均未命中时回退至上方默认设备策略；未启用行将被忽略。"
-
-msgid "Description"
-msgstr "备注"
-
-msgid "MAC Address"
-msgstr "MAC 地址"
-
-msgid "IP / CIDR"
-msgstr "IP / CIDR 网段"
-
-msgid "Specify at least a MAC address or an IP/CIDR."
-msgstr "MAC 地址与 IP/CIDR 至少需填写一项。"
-
-msgid "Policy"
-msgstr "策略"
-
-msgid "Bypass (Direct)"
-msgstr "直连绕行 (Bypass)"
-
-msgid "Proxy"
-msgstr "走代理 (Proxy)"
+msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices back to router port 53 (devices bypassed or blocked in Access Control are excluded)."
+msgstr "将参与代理的局域网设备发往外部的 TCP/UDP 53 端口 DNS 查询重定向回路由器 53 端口（在“访问控制”中设为直连绕行或禁止联网的设备自动排除）。"
 
 msgid "Profile \"%s\" uploaded and validated with sing-box. Reload service to apply changes."
 msgstr "配置 \"%s\" 已上传并通过 sing-box 校验。重载服务后生效。"
@@ -1825,9 +2329,6 @@ msgstr "配置 \"%s\" 已保存（已校验 JSON 语法）。重载服务后生�
 msgid "Profile \"%s\" saved (JSON syntax checked)."
 msgstr "配置 \"%s\" 已保存（已通过 JSON 语法校验）。"
 
-msgid "%s / %s direct limit"
-msgstr "%s / %s 直接传输上限"
-
 msgid "Content exceeds the 256 KiB inline transfer limit. Save locally and use \"Upload .json\" instead."
 msgstr "文本大小超过 256 KiB 直接传输上限，请保存为本地文件后点击“上传 .json”。"
 
@@ -1852,17 +2353,11 @@ msgstr "例如：主力配置"
 msgid "Remote Subscription"
 msgstr "远程订阅"
 
-msgid "Local File"
-msgstr "本地配置"
-
 msgid "Subscription URL"
 msgstr "订阅链接 (URL)"
 
 msgid "User-Agent"
 msgstr "User-Agent"
-
-msgid "Fetch via Proxy"
-msgstr "通过代理拉取"
 
 msgid "Auto Update"
 msgstr "自动更新"
@@ -1905,9 +2400,6 @@ msgstr "当前已在“设置”中选为活动配置，请先切换其他活动
 
 msgid "Allow selecting this file directly as the Active Configuration in Settings (requires a complete sing-box JSON object)."
 msgstr "允许在“设置”中直接将其选为活动配置（要求文件内容为完整的 sing-box JSON 对象）。"
-
-msgid "failed"
-msgstr "失败"
 
 msgid "Subscription update finished: %d updated, %d unchanged, %d failed, service reloaded."
 msgstr "订阅更新完成：%d 个已更新，%d 个无变化，%d 个失败，已平滑重载服务。"
@@ -1960,218 +2452,8 @@ msgstr "编辑 JSON"
 msgid "Upload .json"
 msgstr "上传 .json"
 
-msgid "Update"
-msgstr "立即更新"
-
-msgid "Meta"
-msgstr "元数据"
-
 msgid "Nimbus Subscriptions"
 msgstr "Nimbus 订阅管理"
 
 msgid "Manage remote sing-box subscriptions and local JSON files stored read-only under /etc/nimbus/profiles/. Enable \"Allow as Active Config\" to select a complete file directly in Settings, or use any item as a node source in Composer."
 msgstr "统一管理存放在 /etc/nimbus/profiles/ 下的远程 sing-box 订阅与本地 JSON 文件。勾选“允许作为活动配置”后可在“设置”中直接启用，也可在任意编排配置中作为节点来源引用。"
-
-msgid "Line %d: \"%s\" — %s"
-msgstr "第 %d 行: \"%s\" — %s"
-
-msgid "invalid entry"
-msgstr "无效条目"
-
-msgid "Validation Failed: %s"
-msgstr "校验失败: %s"
-
-msgid "Saved \"%s\" (%d IPv4, %d IPv6) and atomically hot-reloaded nftables."
-msgstr "已保存 \"%s\"（%d 条 IPv4、%d 条 IPv6）并原子热更新 nftables 集合。"
-
-msgid "Saved \"%s\" (%d IPv4, %d IPv6)."
-msgstr "已保存 \"%s\"（%d 条 IPv4、%d 条 IPv6）。"
-
-msgid "Save & Hot-Reload"
-msgstr "保存并热更新"
-
-msgid "Content exceeds the 256 KiB inline transfer limit. Use \"Upload .txt File\" instead."
-msgstr "内容超过 256 KiB 直接传输上限，请使用“上传 .txt 文件”。"
-
-msgid "Edit Whitelist: %s"
-msgstr "编辑白名单: %s"
-
-msgid "Enter one IPv4, IPv6, or CIDR range per line. Comments beginning with \"#\", \";\", or \"//\" are supported."
-msgstr "每行填写一条 IPv4、IPv6 或 CIDR 网段；支持 \"#\"、\";\" 或 \"//\" 注释。"
-
-msgid "Upload .txt File"
-msgstr "上传 .txt 文件"
-
-msgid "IPv4: %d"
-msgstr "IPv4: %d"
-
-msgid "IPv6: %d"
-msgstr "IPv6: %d"
-
-msgid "Ignored / Comments: %d"
-msgstr "已忽略 / 注释行: %d"
-
-msgid "Invalid: %d"
-msgstr "无效行: %d"
-
-msgid "Unrecognized Lines (not loaded into nftables):"
-msgstr "未识别行（不会加载至 nftables）:"
-
-msgid "Line %d: %s"
-msgstr "第 %d 行: %s"
-
-msgid "(empty)"
-msgstr "（空）"
-
-msgid "Cleaned whitelist entries copied to clipboard."
-msgstr "清洗后的白名单条目已复制到剪贴板。"
-
-msgid "Copy Cleaned"
-msgstr "复制清洗结果"
-
-msgid "Cleaned Preview: %s"
-msgstr "清洗预览: %s"
-
-msgid "e.g. Custom Direct"
-msgstr "例如：自定义直连"
-
-msgid "Remote URL"
-msgstr "远程订阅源 (URL)"
-
-msgid "Auto (IPv4 + IPv6)"
-msgstr "自动识别 (IPv4 + IPv6)"
-
-msgid "IPv4 Only"
-msgstr "仅 IPv4"
-
-msgid "IPv6 Only"
-msgstr "仅 IPv6"
-
-msgid "Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt."
-msgstr "存储于 /etc/nimbus/lists/local/，例如 custom_direct.txt。"
-
-msgid "Source URL"
-msgstr "远程源地址 (URL)"
-
-msgid "Source name is required."
-msgstr "必须填写白名单名称。"
-
-msgid "Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or \"..\")."
-msgstr "文件名必须匹配 ^[A-Za-z0-9._-]+\\.txt$（禁止路径分隔符或 \"..\"）。"
-
-msgid "Remote source requires a valid http:// or https:// URL."
-msgstr "远程白名单源必须提供合法的 http:// 或 https:// 地址。"
-
-msgid "Whitelist source saved and atomically hot-reloaded nftables."
-msgstr "白名单源已保存并原子热更新 nftables 集合。"
-
-msgid "Whitelist source saved."
-msgstr "白名单源已保存。"
-
-msgid "Edit Whitelist Source: %s"
-msgstr "编辑白名单源: %s"
-
-msgid "Add Whitelist Source"
-msgstr "新建白名单源"
-
-msgid "Address Family"
-msgstr "地址族"
-
-msgid "Remote lists updated: %d updated, %d unchanged, nftables atomically hot-reloaded."
-msgstr "远程白名单更新完成：%d 个已更新，%d 个无变化，已原子热更新 nftables。"
-
-msgid "Remote lists updated: %d updated, %d unchanged."
-msgstr "远程白名单更新完成：%d 个已更新，%d 个无变化。"
-
-msgid "Delete Whitelist Source"
-msgstr "删除白名单源"
-
-msgid "Delete whitelist source \"%s\" and its associated file/cache?"
-msgstr "确认删除白名单源 \"%s\" 及其对应的本地文件/缓存吗？"
-
-msgid "Whitelist source deleted and nftables hot-reloaded."
-msgstr "白名单源已删除并热更新 nftables。"
-
-msgid "Whitelist source deleted."
-msgstr "白名单源已删除。"
-
-msgid "Cron expression must have 5 space-separated fields (e.g. \"30 4 * * *\")."
-msgstr "Cron 表达式必须包含 5 个以空格分隔的字段（例如 \"30 4 * * *\"）。"
-
-msgid "Whitelist policy saved and atomically hot-reloaded nftables."
-msgstr "白名单全局策略已保存并原子热更新 nftables。"
-
-msgid "Whitelist policy saved."
-msgstr "白名单全局策略已保存。"
-
-msgid "Save Policy"
-msgstr "保存策略"
-
-msgid "Global Whitelist Policy"
-msgstr "白名单全局策略"
-
-msgid "Effective nftables Sets"
-msgstr "当前生效 nftables 集合"
-
-msgid "Effective nftables IPv4: %d"
-msgstr "nftables 生效 IPv4 条数: %d"
-
-msgid "Effective nftables IPv6: %d"
-msgstr "nftables 生效 IPv6 条数: %d"
-
-msgid "Enable Whitelist Bypass"
-msgstr "启用白名单绕行"
-
-msgid "Built-in private, LAN, and WAN reserved subnets always bypass the proxy regardless of this switch."
-msgstr "系统内置局域网、保留段与 WAN 公网 IP 始终绕行，不受此开关影响。"
-
-msgid "Auto Update Remote Lists"
-msgstr "定时自动更新远程白名单"
-
-msgid "Cron Schedule"
-msgstr "定时计划 (Cron)"
-
-msgid "Standard 5-field cron expression, e.g. 30 4 * * *."
-msgstr "标准 5 段 Cron 表达式，例如 30 4 * * *。"
-
-msgid "Add Source"
-msgstr "新建白名单源"
-
-msgid "Update All Remote Sources"
-msgstr "更新全部远程源"
-
-msgid "Updating..."
-msgstr "正在更新..."
-
-msgid "Family"
-msgstr "地址族"
-
-msgid "Status"
-msgstr "状态"
-
-msgid "Target"
-msgstr "来源 / 文件"
-
-msgid "Entries & File"
-msgstr "条目与文件信息"
-
-msgid "No whitelist sources configured."
-msgstr "暂无白名单源配置。"
-
-msgid "IPv4: %d / IPv6: %d"
-msgstr "IPv4: %d / IPv6: %d"
-
-msgid "Not cached / missing"
-msgstr "未缓存 / 文件不存在"
-
-msgid "Upload .txt"
-msgstr "上传 .txt"
-
-msgid "Whitelist Sources"
-msgstr "白名单列表"
-
-msgid "Nimbus Whitelists"
-msgstr "Nimbus 白名单管理"
-
-msgid "Manage direct-bypass IPv4/IPv6 CIDR lists. Edits and remote refreshes atomically hot-reload nftables sets without restarting sing-box."
-msgstr "管理直连绕行 IPv4/IPv6 CIDR 白名单。编辑本地列表或刷新远程源后，将通过 nftables 原子热更新生效，无需重启 sing-box。"

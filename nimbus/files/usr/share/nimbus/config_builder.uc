@@ -888,9 +888,9 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	if (cfg_tproxy_port == null)
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid proxy.tproxy_port: %s', '' + p.tproxy_port));
 
-	let cfg_dns_port = parse_port(d.singbox_dns_port ?? d.listen_port, common.DEFAULT_DNS_PORT);
+	let cfg_dns_port = parse_port(d.singbox_dns_port, common.DEFAULT_DNS_PORT);
 	if (cfg_dns_port == null)
-		return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid dns.singbox_dns_port: %s', '' + (d.singbox_dns_port ?? d.listen_port)));
+		return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid dns.singbox_dns_port: %s', '' + d.singbox_dns_port));
 
 	// Step 2: logging, route.default_mark, route.final
 	let log_level = (type(g.log_level) == 'string' && index(VALID_LOG_LEVELS, g.log_level) >= 0)
@@ -1326,17 +1326,31 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 				'Fake-IP is active with dns.mode="singbox" while global.proxy_local="0": direct router connections to Fake-IP domains will blackhole unless routed through a local mixed/http/socks inbound or enabling proxy_local'
 			);
 		}
-		let port_mode = trim('' + (p.port_filter_mode || 'all'));
-		if (port_mode == 'include' || port_mode == 'exclude') {
-			push(warnings, sprintf(
-				'Fake-IP is enabled with proxy.port_filter_mode="%s": Fake-IP domain connections must enter sing-box to resolve virtual IPs; kernel port filtering applies only to real-IP traffic',
-				port_mode
-			));
+		let acc = uci_cfg?.access || {};
+		let acc_enabled = (acc.enabled != '0' && acc.enabled !== false);
+		let def_pol = lc(trim('' + (acc.default_policy || 'proxy')));
+		let has_port_rule = false;
+		if (acc_enabled) {
+			for (let k, sec in uci_cfg) {
+				if (type(sec) != 'object' || sec['.type'] != 'access_rule')
+					continue;
+				if (sec.enabled == '0' || sec.enabled === false)
+					continue;
+				if (sec.match_type == 'port' || sec.match_type == 'ip_port') {
+					has_port_rule = true;
+					break;
+				}
+			}
+		}
+		if (acc_enabled && (has_port_rule || def_pol != 'proxy')) {
+			push(warnings,
+				'Fake-IP is enabled alongside kernel port rules or non-proxy default policy: Fake-IP connections always enter sing-box to resolve virtual IPs; kernel port/default rules apply to real-IP traffic'
+			);
 		}
 
 		if (dns_mode == 'singbox') {
-			let raw_lm = lc(trim('' + (p.lan_device_mode ?? p.lan_proxy_mode ?? g.lan_device_mode ?? g.lan_proxy_mode ?? 'default_proxy')));
-			let has_bypass_dev = (raw_lm == 'default_bypass' || raw_lm == 'proxy_listed');
+			let raw_lm = lc(trim('' + (acc.lan_device_mode || 'default_proxy')));
+			let has_bypass_dev = (raw_lm == 'default_bypass');
 			if (!has_bypass_dev) {
 				for (let k, sec in uci_cfg) {
 					if (type(sec) != 'object' || sec['.type'] != 'lan_device')

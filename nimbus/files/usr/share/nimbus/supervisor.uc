@@ -31,6 +31,9 @@ function env_int(name, fallback) {
 function get_runtime_paths() {
 	let work_dir = getenv('NIMBUS_WORK_DIR') || common.RUN_DIR;
 	let runtime_dir = getenv('NIMBUS_RUNTIME_DIR') || work_dir;
+	let raw_nftset_env = getenv('NIMBUS_DNSMASQ_HAS_NFTSET');
+	let nftset_override = (raw_nftset_env == '1') ? true : ((raw_nftset_env == '0') ? false : null);
+
 	return {
 		uci_confdir: getenv('NIMBUS_UCI_CONFDIR') || null,
 		uci_savedir: getenv('NIMBUS_UCI_SAVEDIR') || null,
@@ -46,11 +49,15 @@ function get_runtime_paths() {
 		state_file: getenv('NIMBUS_STATE_FILE') || common.STATE_FILE,
 		lock_file: getenv('NIMBUS_LOCK_FILE') || common.LOCK_FILE,
 		rules_file: getenv('NIMBUS_RULES_FILE') || common.RULES_NFT_FILE,
-		bypass_sets_file: getenv('NIMBUS_BYPASS_SETS_FILE') || (runtime_dir + '/bypass_sets.nft'),
+		list_sets_file: getenv('NIMBUS_LIST_SETS_FILE') || (runtime_dir + '/list_sets.nft'),
 		wan_sets_file: getenv('NIMBUS_WAN_SETS_FILE') || (runtime_dir + '/wan_sets.nft'),
 		log_file: getenv('NIMBUS_LOG_FILE') || common.LOG_FILE,
 		check_dir: getenv('NIMBUS_CHECK_DIR') || common.CHECK_DIR,
 		dns_backup_file: getenv('NIMBUS_DNS_BACKUP_FILE') || common.DNS_BACKUP_FILE,
+		acl_conf_dir: getenv('NIMBUS_ACL_CONF_DIR') || (runtime_dir != common.RUN_DIR ? (runtime_dir + '/dnsmasq.d') : null),
+		dnsmasq_bin: getenv('NIMBUS_DNSMASQ_BIN') || null,
+		dnsmasq_init: getenv('NIMBUS_DNSMASQ_INIT') || null,
+		dnsmasq_has_nftset: nftset_override,
 		local_lists_dir: getenv('NIMBUS_LOCAL_LISTS_DIR') || null,
 		cache_lists_dir: getenv('NIMBUS_CACHE_LISTS_DIR') || null,
 		crontab_file: getenv('NIMBUS_CRONTAB_FILE') || null,
@@ -120,7 +127,6 @@ function cmd_wait_exit(paths) {
 function resolve_core_bin(paths, uci_cfg) {
 	return paths.bin_path ||
 		uci_cfg?.core?.bin_path ||
-		uci_cfg?.core?.core_path ||
 		common.DEFAULT_CORE_PATH;
 }
 
@@ -132,14 +138,21 @@ function compute_core_stamp(core_bin, version_str, bin_sha256) {
 	return sprintf('%s:%s:%d:%d', core_bin, ver, st_bin?.size ?? 0, st_bin?.mtime ?? 0);
 }
 
-function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, paths) {
+function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, source_entries, paths) {
 	return dns.apply_dns(uci_cfg, {
 		effective_dns_port: effective_dns_port,
 		fakeip: fakeip,
+		source_entries: source_entries,
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		backup_path: paths.dns_backup_file,
-		skip_reload: paths.skip_dns_reload
+		acl_conf_dir: paths.acl_conf_dir,
+		dnsmasq_bin: paths.dnsmasq_bin,
+		dnsmasq_init: paths.dnsmasq_init,
+		dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
+		resolv_auto_path: paths.resolv_auto_path,
+		skip_reload: paths.skip_dns_reload,
+		dry_run: paths.nft_dry_run
 	});
 }
 
@@ -148,15 +161,40 @@ function maybe_restore_dns(paths) {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		backup_path: paths.dns_backup_file,
-		skip_reload: paths.skip_dns_reload
+		acl_conf_dir: paths.acl_conf_dir,
+		dnsmasq_init: paths.dnsmasq_init,
+		skip_reload: paths.skip_dns_reload,
+		dry_run: paths.nft_dry_run
 	});
 }
 
-function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, last_error, wl, old_state, paths) {
+function default_access_summary(uci_cfg, prev_access) {
+	let acc = uci_cfg?.access || {};
+	let def_pol = lc(trim('' + (acc.default_policy || 'proxy')));
+	if (def_pol != 'proxy' && def_pol != 'bypass' && def_pol != 'block')
+		def_pol = 'proxy';
+	let lmode = (lc(trim('' + (acc.lan_device_mode || 'default_proxy'))) == 'default_bypass')
+		? 'default_bypass'
+		: 'default_proxy';
+
+	return {
+		enabled: (acc.enabled != '0' && acc.enabled !== false),
+		default_policy: def_pol,
+		lan_device_mode: lmode,
+		rule_count: prev_access?.rule_count ?? 0,
+		device_count: prev_access?.device_count ?? 0,
+		source_count: prev_access?.source_count ?? 0,
+		v4_count: prev_access?.v4_count ?? 0,
+		v6_count: prev_access?.v6_count ?? 0,
+		domain_count: prev_access?.domain_count ?? 0,
+		dnsmasq_nftset: prev_access?.dnsmasq_nftset ?? false
+	};
+}
+
+function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, last_error, acc_summary, old_state, paths) {
 	let g = uci_cfg?.global || {};
 	let d = uci_cfg?.dns || {};
 	let c = uci_cfg?.core || {};
-	let w = uci_cfg?.whitelist || {};
 	let bctx = ctx || {};
 	let prev = (type(old_state) == 'object') ? old_state : {};
 
@@ -182,7 +220,7 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 		composer: (active_kind == 'composer') ? (bctx.composer ?? prev?.composer ?? null) : null,
 		config_hash: config_hash || null,
 		core: {
-			bin_path: bctx.core_bin || c.bin_path || c.core_path || common.DEFAULT_CORE_PATH,
+			bin_path: bctx.core_bin || c.bin_path || common.DEFAULT_CORE_PATH,
 			version: bctx.core_version || null,
 			bin_sha256: bctx.bin_sha256 ?? null
 		},
@@ -198,16 +236,14 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 			tun_iface: null,
 			dns_mode: d.mode || 'none',
 			dns_port: bctx.effective_dns_port ?? null,
-			local_dns_source: bctx.local_dns_source ?? prev?.effective?.local_dns_source ?? 'none',
-			local_dns_server: bctx.local_dns_server ?? prev?.effective?.local_dns_server ?? null,
+			local_dns_source: exists(bctx, 'local_dns_source') ? (bctx.local_dns_source || 'none') : (prev?.effective?.local_dns_source ?? 'none'),
+			local_dns_server: exists(bctx, 'local_dns_server') ? (bctx.local_dns_server ?? null) : (prev?.effective?.local_dns_server ?? null),
+			acl_uses_direct_dns: exists(bctx, 'acl_uses_direct_dns') ? (bctx.acl_uses_direct_dns === true) : (prev?.effective?.acl_uses_direct_dns ?? false),
+			acl_direct_dns: exists(bctx, 'acl_direct_dns') ? (bctx.acl_direct_dns ?? null) : (prev?.effective?.acl_direct_dns ?? null),
 			inbound_sources: bctx.inbound_sources || { redirect: null, tproxy: null, tun: null },
 			fakeip: bctx.fakeip || { ipv4: [], ipv6: [] }
 		},
-		whitelist: {
-			enabled: (w.enabled != '0'),
-			v4_count: wl?.v4_count ?? prev?.whitelist?.v4_count ?? 0,
-			v6_count: wl?.v6_count ?? prev?.whitelist?.v6_count ?? 0
-		},
+		access: acc_summary || default_access_summary(uci_cfg, prev.access),
 		apis: bctx.apis || {
 			singbox_api: { detected: false },
 			clash_api: { detected: false }
@@ -230,7 +266,6 @@ function execute_fail_handler(reason, paths, existing_lock) {
 	fs.unlink(paths.pid_file);
 
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
-	let w = uci_cfg?.whitelist || {};
 	let old_state = common.read_state(paths.state_file) || {};
 	let fail_open = (uci_cfg?.global?.fail_open == '1');
 	let warnings = (type(old_state.warnings) == 'array') ? [ ...old_state.warnings ] : [];
@@ -238,7 +273,7 @@ function execute_fail_handler(reason, paths, existing_lock) {
 	common.log_msg('error', sprintf('fail handler triggered (fail_open=%s): %s', fail_open ? '1' : '0', reason), paths.log_file);
 
 	if (!fail_open) {
-		let wl = lu.collect_active_lists(uci_cfg, {
+		let acc_model = lu.collect_access_model(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			local_dir: paths.local_lists_dir,
@@ -251,8 +286,7 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			uci_savedir: paths.uci_savedir,
 			fakeip_v4: old_state?.effective?.fakeip?.ipv4,
 			fakeip_v6: old_state?.effective?.fakeip?.ipv6,
-			bypass_v4: wl.v4,
-			bypass_v6: wl.v6,
+			source_entries: acc_model.source_entries,
 			output_path: paths.rules_file,
 			nft_bin: paths.nft_bin,
 			dry_run: paths.nft_dry_run,
@@ -262,8 +296,56 @@ function execute_fail_handler(reason, paths, existing_lock) {
 		let lockdown_ok = (lock_res.ok === true);
 		let used_emergency = false;
 		let final_error = reason;
+		let nftset_cap = old_state?.access?.dnsmasq_nftset ?? false;
+
+		let sync_dns_in_lockdown = (has_dom_sets) => {
+			let force_nftset = has_dom_sets ? paths.dnsmasq_has_nftset : false;
+			let dres = null;
+			if (uci_cfg?.dns?.mode == 'singbox') {
+				dres = dns.apply_dns(uci_cfg, {
+					effective_dns_port: old_state?.effective?.dns_port,
+					fakeip: old_state?.effective?.fakeip,
+					source_entries: acc_model.source_entries,
+					uci_confdir: paths.uci_confdir,
+					uci_savedir: paths.uci_savedir,
+					backup_path: paths.dns_backup_file,
+					acl_conf_dir: paths.acl_conf_dir,
+					dnsmasq_bin: paths.dnsmasq_bin,
+					dnsmasq_init: paths.dnsmasq_init,
+					dnsmasq_has_nftset: force_nftset,
+					resolv_auto_path: paths.resolv_auto_path,
+					skip_reload: paths.skip_dns_reload,
+					dry_run: paths.nft_dry_run
+				});
+			}
+			if (!dres || dres.code == common.ERR_NOT_FOUND) {
+				dres = dns.sync_acl_dns(uci_cfg, {
+					uci_confdir: paths.uci_confdir,
+					uci_savedir: paths.uci_savedir,
+					source_entries: acc_model.source_entries,
+					acl_conf_dir: paths.acl_conf_dir,
+					dnsmasq_bin: paths.dnsmasq_bin,
+					dnsmasq_init: paths.dnsmasq_init,
+					dnsmasq_has_nftset: force_nftset,
+					resolv_auto_path: paths.resolv_auto_path,
+					skip_reload: paths.skip_dns_reload,
+					dry_run: paths.nft_dry_run
+				});
+			}
+			return dres;
+		};
+
 		if (lockdown_ok) {
-			fs.unlink(paths.bypass_sets_file);
+			fs.unlink(paths.list_sets_file);
+			let dres = sync_dns_in_lockdown(true);
+			if (type(dres?.dnsmasq_nftset) == 'bool')
+				nftset_cap = dres.dnsmasq_nftset;
+			if (type(dres?.warnings) == 'array') {
+				for (let dw in dres.warnings) {
+					if (index(warnings, dw) < 0)
+						push(warnings, dw);
+				}
+			}
 		} else {
 			common.log_msg(
 				'error',
@@ -279,7 +361,8 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			if (emg_res.ok === true) {
 				lockdown_ok = true;
 				used_emergency = true;
-				fs.unlink(paths.bypass_sets_file);
+				fs.unlink(paths.list_sets_file);
+				sync_dns_in_lockdown(false);
 				let emg_warn = sprintf(
 					'primary lockdown rules failed (%s); emergency static fail-closed forward block is active',
 					lock_res.error || 'nft error'
@@ -310,22 +393,20 @@ function execute_fail_handler(reason, paths, existing_lock) {
 				push(warnings, dns_warn);
 		}
 		if (lockdown_ok && common.is_proxy_local(uci_cfg)) {
-			let pl_warn = 'LOCKDOWN active while global.proxy_local="1": forward_lockdown blocks non-whitelist LAN forwarding only and does not filter router-local outbound traffic';
+			let pl_warn = 'LOCKDOWN active while global.proxy_local="1": forward_lockdown blocks non-bypass LAN forwarding only and does not filter router-local outbound traffic';
 			if (index(warnings, pl_warn) < 0)
 				push(warnings, pl_warn);
 		}
 
-		let lock_v4 = used_emergency
-			? 0
-			: (lock_res?.loaded_counts?.bypass_v4 ?? wl?.v4_count ?? old_state?.whitelist?.v4_count ?? 0);
-		let lock_v6 = used_emergency
-			? 0
-			: (lock_res?.loaded_counts?.bypass_v6 ?? wl?.v6_count ?? old_state?.whitelist?.v6_count ?? 0);
 		let active_target = common.resolve_active_target(uci_cfg, {
 			composers_dir: paths.composers_dir,
 			profiles_dir: paths.profiles_dir
 		});
 		let active_kind = active_target.ok ? active_target.kind : null;
+		let lock_summary = used_emergency
+			? { ...default_access_summary(uci_cfg, old_state.access), v4_count: 0, v6_count: 0, domain_count: 0 }
+			: { ...acc_model.summary, dnsmasq_nftset: (nftset_cap === true) };
+
 		let next_state = {
 			...old_state,
 			state: lockdown_ok ? 'lockdown' : 'error',
@@ -335,18 +416,14 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			active_name: active_target.ok ? active_target.name : '',
 			composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
 			fail_open: false,
-			whitelist: {
-				enabled: (w.enabled != '0'),
-				v4_count: lock_v4,
-				v6_count: lock_v6
-			},
+			access: lock_summary,
 			warnings: warnings,
 			last_error: final_error,
 			updated_at: time()
 		};
 		common.write_state(next_state, paths.state_file);
 	} else {
-		fs.unlink(paths.bypass_sets_file);
+		fs.unlink(paths.list_sets_file);
 		let del_res = nft.delete_table({
 			nft_bin: paths.nft_bin,
 			dry_run: paths.nft_dry_run
@@ -388,11 +465,7 @@ function execute_fail_handler(reason, paths, existing_lock) {
 			active_name: active_target.ok ? active_target.name : '',
 			composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
 			fail_open: true,
-			whitelist: {
-				enabled: (w.enabled != '0'),
-				v4_count: old_state?.whitelist?.v4_count ?? 0,
-				v6_count: old_state?.whitelist?.v6_count ?? 0
-			},
+			access: default_access_summary(uci_cfg, old_state.access),
 			warnings: warnings,
 			last_error: reason,
 			updated_at: time()
@@ -469,7 +542,7 @@ function cmd_prepare_start(paths, is_reload) {
 			push(warnings, fw_w);
 	}
 
-	let wl = lu.collect_active_lists(uci_cfg, {
+	let acc_model = lu.collect_access_model(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		local_dir: paths.local_lists_dir,
@@ -490,13 +563,23 @@ function cmd_prepare_start(paths, is_reload) {
 		}
 	}
 
+	let pre_acl_direct_dns = (uci_cfg?.dns?.mode == 'singbox')
+		? dns.resolve_direct_dns_for_acl(uci_cfg, {
+			uci_confdir: paths.uci_confdir,
+			uci_savedir: paths.uci_savedir,
+			resolv_auto_path: paths.resolv_auto_path,
+			ubus_dump: paths.ubus_dump,
+			wan_dns_servers: paths.wan_dns_servers
+		})
+		: null;
+
 	let nft_res = nft.apply_rules({
 		uci: uci_cfg,
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		context: bres.context,
-		bypass_v4: wl.v4,
-		bypass_v6: wl.v6,
+		acl_direct_dns: pre_acl_direct_dns,
+		source_entries: acc_model.source_entries,
 		mode: 'tproxy_redirect',
 		group_file: paths.group_file,
 		output_path: paths.rules_file,
@@ -510,13 +593,19 @@ function cmd_prepare_start(paths, is_reload) {
 		common.release_lock(lock_fh);
 		return 1;
 	}
-	fs.unlink(paths.bypass_sets_file);
+	fs.unlink(paths.list_sets_file);
 
-	let dns_res = maybe_apply_dns(uci_cfg, bres.context?.effective_dns_port, bres.context?.fakeip, paths);
+	let dns_res = maybe_apply_dns(uci_cfg, bres.context?.effective_dns_port, bres.context?.fakeip, acc_model.source_entries, paths);
 	if (type(dns_res) == 'object' && dns_res.ok === false) {
-		execute_fail_handler(dns_res.error || 'failed to apply dnsmasq takeover', paths, lock_fh);
+		execute_fail_handler(dns_res.error || 'failed to apply dnsmasq configuration', paths, lock_fh);
 		common.release_lock(lock_fh);
 		return 1;
+	}
+	if (type(dns_res?.warnings) == 'array') {
+		for (let dw in dns_res.warnings) {
+			if (index(warnings, dw) < 0)
+				push(warnings, dw);
+		}
 	}
 
 	if (!paths.skip_cron_sync) {
@@ -536,21 +625,27 @@ function cmd_prepare_start(paths, is_reload) {
 
 	common.atomic_write(paths.core_stamp_file, core_stamp + '\n', 0600);
 
+	let nftset_cap = dns.probe_dnsmasq_capabilities({
+		dnsmasq_bin: paths.dnsmasq_bin,
+		dnsmasq_has_nftset: paths.dnsmasq_has_nftset
+	}).nftset;
+
 	let state_ctx = {
 		...(bres.context || {}),
 		proxy_local: proxy_local,
 		effective_skgid: expected_skgid,
 		effective_gomemlimit: effective_gomemlimit,
+		acl_uses_direct_dns: (dns_res?.uses_direct_dns === true),
+		acl_direct_dns: dns_res?.direct_dns ?? null,
 		core_bin: core_bin,
 		core_version: ver_str,
 		bin_sha256: new_bin_sha
 	};
-	let wl_for_state = {
-		...wl,
-		v4_count: nft_res.loaded_counts?.bypass_v4 ?? wl.v4_count,
-		v6_count: nft_res.loaded_counts?.bypass_v6 ?? wl.v6_count
+	let acc_for_state = {
+		...acc_model.summary,
+		dnsmasq_nftset: (nftset_cap === true)
 	};
-	let running_state = build_state_payload('running', uci_cfg, state_ctx, new_hash, warnings, null, wl_for_state, old_state, paths);
+	let running_state = build_state_payload('running', uci_cfg, state_ctx, new_hash, warnings, null, acc_for_state, old_state, paths);
 	common.write_state(running_state, paths.state_file);
 
 	let old_bin_path = old_state?.core?.bin_path;
@@ -581,11 +676,10 @@ function cmd_prepare_start(paths, is_reload) {
 function cmd_stop(paths) {
 	let lock_fh = common.acquire_lock(LOCK_TIMEOUT_MS, paths.lock_file);
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
-	let w = uci_cfg?.whitelist || {};
 	let old_state = common.read_state(paths.state_file) || {};
 
 	fs.unlink(paths.pid_file);
-	fs.unlink(paths.bypass_sets_file);
+	fs.unlink(paths.list_sets_file);
 	let del_res = nft.delete_table({
 		nft_bin: paths.nft_bin,
 		dry_run: paths.nft_dry_run
@@ -609,6 +703,21 @@ function cmd_stop(paths) {
 		push(stop_warnings, dns_err);
 	}
 
+	if (!paths.skip_cron_sync && uci_cfg?.global?.enabled == '0') {
+		lu.sync_cron(uci_cfg, {
+			uci_confdir: paths.uci_confdir,
+			uci_savedir: paths.uci_savedir,
+			crontab_file: paths.crontab_file,
+			crontab_path: paths.crontab_file
+		});
+		pu.sync_cron(uci_cfg, {
+			uci_confdir: paths.uci_confdir,
+			uci_savedir: paths.uci_savedir,
+			crontab_file: paths.crontab_file,
+			crontab_path: paths.crontab_file
+		});
+	}
+
 	let active_target = common.resolve_active_target(uci_cfg, {
 		composers_dir: paths.composers_dir,
 		profiles_dir: paths.profiles_dir
@@ -623,11 +732,7 @@ function cmd_stop(paths) {
 		active_kind: active_kind,
 		active_name: active_target.ok ? active_target.name : '',
 		composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
-		whitelist: {
-			enabled: (w.enabled != '0'),
-			v4_count: old_state?.whitelist?.v4_count ?? 0,
-			v6_count: old_state?.whitelist?.v6_count ?? 0
-		},
+		access: default_access_summary(uci_cfg, old_state.access),
 		warnings: stop_warnings,
 		last_error: null,
 		updated_at: time()
@@ -685,11 +790,11 @@ function cmd_hotplug(paths) {
 				let heal_res = nft.replay_rules_file(paths.rules_file, { nft_bin: paths.nft_bin });
 				if (heal_res.ok) {
 					healed = true;
-					let st_byp = fs.stat(paths.bypass_sets_file);
-					if (st_byp && st_byp.type == 'file') {
-						let byp_res = nft.replay_rules_file(paths.bypass_sets_file, { nft_bin: paths.nft_bin });
-						if (!byp_res.ok)
-							common.log_msg('warn', sprintf('hotplug bypass_sets.nft replay failed: %s', byp_res.error || 'nft error'), paths.log_file);
+					let st_lst = fs.stat(paths.list_sets_file);
+					if (st_lst && st_lst.type == 'file') {
+						let lst_res = nft.replay_rules_file(paths.list_sets_file, { nft_bin: paths.nft_bin });
+						if (!lst_res.ok)
+							common.log_msg('warn', sprintf('hotplug list_sets.nft replay failed: %s', lst_res.error || 'nft error'), paths.log_file);
 					}
 					let retry_if = nft.reload_iface_sets(uci_cfg, {
 						uci_confdir: paths.uci_confdir,
@@ -719,26 +824,56 @@ function cmd_hotplug(paths) {
 		});
 	}
 
-	let need_dns_reload = false;
-	let proxy_local_on = common.is_proxy_local(uci_cfg);
-	if (st.state == 'running' &&
-		(uci_cfg?.dns?.mode == 'singbox' || proxy_local_on) &&
-		(uci_cfg?.dns?.local_dns_policy || 'auto') == 'auto' &&
-		(st?.effective?.local_dns_source == 'wan' || st?.effective?.local_dns_source == 'fallback')) {
-		let wan_res = cb.resolve_wan_upstream_dns(uci_cfg, {
+	let need_full_reload = false;
+	let need_acl_reload = false;
+	if (st.state == 'running' && (uci_cfg?.dns?.local_dns_policy || 'auto') == 'auto') {
+		let sb_uses_wan = (st?.effective?.local_dns_source == 'wan' || st?.effective?.local_dns_source == 'fallback');
+		let acl_uses_wan = (st?.effective?.acl_uses_direct_dns === true);
+		if (sb_uses_wan || acl_uses_wan) {
+			let wan_res = cb.resolve_wan_upstream_dns(uci_cfg, {
+				uci_confdir: paths.uci_confdir,
+				uci_savedir: paths.uci_savedir,
+				resolv_auto_path: paths.resolv_auto_path,
+				ubus_dump: paths.ubus_dump,
+				wan_dns_servers: paths.wan_dns_servers
+			});
+			if (wan_res.server) {
+				if (sb_uses_wan && wan_res.server != st?.effective?.local_dns_server)
+					need_full_reload = true;
+				else if (acl_uses_wan && wan_res.server != st?.effective?.acl_direct_dns)
+					need_acl_reload = true;
+			}
+		}
+	}
+
+	if (need_acl_reload) {
+		lu.reload_access_control(uci_cfg, {
+			skip_lock: true,
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
+			local_dir: paths.local_lists_dir,
+			cache_dir: paths.cache_lists_dir,
+			state_file: paths.state_file,
+			rules_file: paths.rules_file,
+			list_sets_path: paths.list_sets_file,
+			group_file: paths.group_file,
+			nft_bin: paths.nft_bin,
+			acl_conf_dir: paths.acl_conf_dir,
+			dnsmasq_bin: paths.dnsmasq_bin,
+			dnsmasq_init: paths.dnsmasq_init,
+			dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
 			resolv_auto_path: paths.resolv_auto_path,
 			ubus_dump: paths.ubus_dump,
-			wan_dns_servers: paths.wan_dns_servers
+			wan_dns_servers: paths.wan_dns_servers,
+			skip_dns_reload: paths.skip_dns_reload,
+			nft_dry_run: paths.nft_dry_run,
+			nft_check_only: paths.nft_check_only
 		});
-		if (wan_res.server && wan_res.server != st?.effective?.local_dns_server)
-			need_dns_reload = true;
 	}
 
 	common.release_lock(lock_fh);
 
-	if (need_dns_reload && !paths.skip_hotplug_reload && fs.access(paths.init_script, 'x'))
+	if (need_full_reload && !paths.skip_hotplug_reload && fs.access(paths.init_script, 'x'))
 		system([ paths.init_script, 'reload' ], 15000);
 
 	return 0;

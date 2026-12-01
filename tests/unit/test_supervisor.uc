@@ -49,22 +49,40 @@ function write_uci_nimbus(fail_open, dns_mode, proxy_local) {
 		"config dns 'dns'\n" +
 		"\toption mode '%s'\n" +
 		"\toption singbox_dns_port '5353'\n\n" +
-		"config whitelist 'whitelist'\n" +
+		"config access 'access'\n" +
 		"\toption enabled '1'\n" +
+		"\toption default_policy 'proxy'\n" +
+		"\toption lan_device_mode 'default_proxy'\n" +
 		"\toption auto_update '1'\n" +
 		"\toption update_cron '30 4 * * *'\n\n" +
 		"config list_source 'cn_ipv4'\n" +
 		"\toption name 'China IPv4'\n" +
 		"\toption type 'url'\n" +
+		"\toption format 'ip'\n" +
 		"\toption enabled '1'\n" +
 		"\toption family 'ipv4'\n" +
 		"\toption url 'https://example.com/cn_v4.txt'\n\n" +
 		"config list_source 'custom_direct'\n" +
 		"\toption name 'Custom Direct'\n" +
 		"\toption type 'local'\n" +
+		"\toption format 'ip'\n" +
 		"\toption enabled '1'\n" +
 		"\toption family 'auto'\n" +
 		"\toption filename 'custom_direct.txt'\n\n" +
+		"config access_rule 'rule_custom_direct'\n" +
+		"\toption name 'Custom Direct'\n" +
+		"\toption enabled '1'\n" +
+		"\toption match_type 'list'\n" +
+		"\toption proto 'all'\n" +
+		"\toption list_id 'custom_direct'\n" +
+		"\toption policy 'bypass'\n\n" +
+		"config access_rule 'rule_cn_ipv4'\n" +
+		"\toption name 'China IPv4'\n" +
+		"\toption enabled '1'\n" +
+		"\toption match_type 'list'\n" +
+		"\toption proto 'all'\n" +
+		"\toption list_id 'cn_ipv4'\n" +
+		"\toption policy 'bypass'\n\n" +
 		"config profile 'main_sub'\n" +
 		"\toption name 'Main Sub'\n" +
 		"\toption type 'subscription'\n" +
@@ -237,9 +255,9 @@ check(index(lockdown_nft, 'chain forward_lockdown {') >= 0 &&
 	index(lockdown_nft, 'counter name "lockdown_dropped"') >= 0 &&
 	index(lockdown_nft, '1.0.1.0/24') >= 0 &&
 	index(lockdown_nft, '2400:3200::/32') >= 0,
-	'fail_open=0 generated and validated lockdown rules.nft with active whitelist bypass sets');
-check(st_lockdown.whitelist?.v4_count == 3 && st_lockdown.whitelist?.v6_count == 1,
-	'fail_open=0 records active whitelist counts in lockdown state.json');
+	'fail_open=0 generated and validated lockdown rules.nft with active access_rule bypass sets');
+check(st_lockdown.access?.v4_count == 3 && st_lockdown.access?.v6_count == 1,
+	'fail_open=0 records active access counts in lockdown state.json');
 
 // 3. Test crash retry exhaustion with fail_open='1' -> state: "error" & delete table
 check(write_uci_nimbus('1', 'none'), 'write uci fail_open=1');
@@ -306,10 +324,10 @@ let st_running = common.read_state(state_file);
 check(st_running.state == 'running' && type(st_running.config_hash) == 'string' &&
 	length(st_running.config_hash) == 64,
 	'--prepare-start writes state=running and 64-char SHA256 config_hash');
-check(st_running.whitelist?.enabled === true &&
-	st_running.whitelist?.v4_count == 3 &&
-	st_running.whitelist?.v6_count == 1,
-	'--prepare-start populates active whitelist counts in state.json');
+check(st_running.access?.enabled === true &&
+	st_running.access?.v4_count == 3 &&
+	st_running.access?.v6_count == 1,
+	'--prepare-start populates active access counts in state.json');
 check(st_running.list_meta?.cn_ipv4?.v4_count == 2 &&
 	st_running.sub_meta?.main_sub?.size_bytes == 512,
 	'--prepare-start preserves existing list_meta and sub_meta in state.json');
@@ -317,11 +335,11 @@ let running_nft = fs.readfile(rules_file) || '';
 check(index(running_nft, '1.0.1.0/24') >= 0 &&
 	index(running_nft, '1.1.8.0/24') >= 0 &&
 	index(running_nft, '2400:3200::/32') >= 0,
-	'--prepare-start passes active whitelist bypass_v4/bypass_v6 into nft.apply_rules');
+	'--prepare-start passes active source_entries into nft.apply_rules');
 let cron_after_prep = fs.readfile(crontab_file) || '';
-check(index(cron_after_prep, '# nimbus-whitelist') >= 0 &&
+check(index(cron_after_prep, '# nimbus-list-sync') >= 0 &&
 	index(cron_after_prep, '# nimbus-profile') >= 0,
-	'--prepare-start syncs whitelist and profile cron jobs');
+	'--prepare-start syncs list-sync and profile cron jobs');
 
 // Seed live PID (current test process PID is alive in /proc)
 let self_pid = fs.readlink('/proc/self') || '1';
@@ -343,8 +361,8 @@ let st_stopped = common.read_state(state_file);
 check(st_stopped.state == 'stopped' && st_stopped.last_error == null && fs.stat(pid_file) == null &&
 	st_stopped.list_meta?.cn_ipv4?.v4_count == 2 &&
 	st_stopped.sub_meta?.main_sub?.size_bytes == 512 &&
-	st_stopped.whitelist?.v4_count == 3,
-	'--stop transitions state.json to stopped, cleans sing-box.pid, and preserves list_meta/sub_meta/whitelist');
+	st_stopped.access?.v4_count == 3,
+	'--stop transitions state.json to stopped, cleans sing-box.pid, and preserves list_meta/sub_meta/access');
 
 // 5. Regression test: core binary upgrade triggers restart (exit 0) even with identical config.json SHA256
 let core_stamp_file = run_dir + '/core.stamp';
@@ -447,11 +465,11 @@ check(run_sup_cmd('--fail-handler', { NFT_BIN: mock_nft_flaky }) == 0, '--fail-h
 let st_emg = common.read_state(state_file);
 check(st_emg.state == 'lockdown' &&
 	st_emg.emergency_lockdown === true &&
-	st_emg.whitelist?.v4_count == 0 &&
-	st_emg.whitelist?.v6_count == 0 &&
+	st_emg.access?.v4_count == 0 &&
+	st_emg.access?.v6_count == 0 &&
 	trim(fs.readfile(nft_call_file) || '') == '2' &&
 	length(filter(st_emg.warnings || [], (w) => index(w, 'emergency static fail-closed') >= 0)) == 1,
-	'Fail Handler falls back to static emergency lockdown with zeroed whitelist counts and emergency_lockdown=true');
+	'Fail Handler falls back to static emergency lockdown with zeroed access counts and emergency_lockdown=true');
 
 let mock_nft_dead = work_dir + '/mock-nft-dead.sh';
 check(common.atomic_write(mock_nft_dead, '#!/bin/sh\necho "nft totally broken" >&2\nexit 1\n', 0755), 'write mock_nft_dead');
@@ -461,42 +479,42 @@ check(st_dead.state == 'error' && st_dead.emergency_lockdown === false &&
 	index(st_dead.last_error || '', 'CRITICAL') >= 0,
 	'Fail Handler refuses to claim state=lockdown when both primary and emergency lockdown fail');
 
-// 8. P1/P2 regression tests: live --hotplug self-heal, same-second bypass_sets.nft unlink, and emergency_lockdown hotplug stability
+// 8. P1/P2 regression tests: live --hotplug self-heal, same-second list_sets.nft unlink, and emergency_lockdown hotplug stability
 check(write_uci_nimbus('0', 'none'), 'reset uci for live hotplug self-heal test');
-let bypass_sets_file = run_dir + '/bypass_sets.nft';
+let list_sets_file = run_dir + '/list_sets.nft';
 let wan_sets_file = run_dir + '/wan_sets.nft';
 let live_hotplug_env = {
 	NIMBUS_NFT_CHECK_ONLY: '0',
-	NIMBUS_BYPASS_SETS_FILE: bypass_sets_file,
+	NIMBUS_LIST_SETS_FILE: list_sets_file,
 	NIMBUS_WAN_SETS_FILE: wan_sets_file
 };
 check(run_sup_cmd('--prepare-start', live_hotplug_env) == 0, 'live --prepare-start loads table inet nimbus');
 check(common.read_state(state_file)?.emergency_lockdown === false,
 	'--prepare-start clears emergency_lockdown flag in state.json');
-check(common.atomic_write(bypass_sets_file,
-	'flush set inet nimbus bypass_v4\nadd element inet nimbus bypass_v4 { 9.9.9.0/24 }\n', 0600),
-	'seed newer bypass_sets.nft');
-check(system([ '/usr/sbin/nft', '-f', bypass_sets_file ]) == 0, 'apply bypass_sets.nft to live table');
+check(common.atomic_write(list_sets_file,
+	'flush set inet nimbus src_cn_ipv4_v4\nadd element inet nimbus src_cn_ipv4_v4 { 9.9.9.0/24 }\n', 0600),
+	'seed newer list_sets.nft');
+check(system([ '/usr/sbin/nft', '-f', list_sets_file ]) == 0, 'apply list_sets.nft to live table');
 check(system([ '/usr/sbin/nft', 'delete', 'table', 'inet', 'nimbus' ]) == 0,
 	'externally delete table inet nimbus to simulate external flush');
 check(system([ '/bin/sh', '-c', '/usr/sbin/nft list table inet nimbus >/dev/null 2>&1' ]) != 0,
 	'confirm table inet nimbus is absent before hotplug');
 check(run_sup_cmd('--hotplug', live_hotplug_env) == 0, 'live --hotplug self-heals missing table inet nimbus');
-let healed_v4_out = work_dir + '/healed_bypass_v4.json';
-check(system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus bypass_v4 > "' + healed_v4_out + '"' ]) == 0,
-	'query healed bypass_v4 set after hotplug');
+let healed_v4_out = work_dir + '/healed_src_cn_v4.json';
+check(system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus src_cn_ipv4_v4 > "' + healed_v4_out + '"' ]) == 0,
+	'query healed src_cn_ipv4_v4 set after hotplug');
 check(index(fs.readfile(healed_v4_out) || '', '9.9.9.0') >= 0,
-	'hotplug self-heal replayed both rules.nft and newer bypass_sets.nft');
+	'hotplug self-heal replayed both rules.nft and newer list_sets.nft');
 
-// Verify --prepare-reload unlinks old bypass_sets.nft to prevent same-second mtime race
+// Verify --prepare-reload unlinks old list_sets.nft to prevent same-second mtime race
 check(run_sup_cmd('--prepare-reload', live_hotplug_env) == 0, 'live --prepare-reload rebuilds rules.nft');
-check(fs.stat(bypass_sets_file) == null, '--prepare-reload unlinks stale bypass_sets.nft after applying fresh rules.nft');
+check(fs.stat(list_sets_file) == null, '--prepare-reload unlinks stale list_sets.nft after applying fresh rules.nft');
 check(system([ '/usr/sbin/nft', 'delete', 'table', 'inet', 'nimbus' ]) == 0, 'delete table after --prepare-reload');
 check(run_sup_cmd('--hotplug', live_hotplug_env) == 0, 'live --hotplug self-heals fresh rules.nft');
-check(system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus bypass_v4 > "' + healed_v4_out + '"' ]) == 0,
-	'query bypass_v4 after post-reload hotplug heal');
+check(system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus src_cn_ipv4_v4 > "' + healed_v4_out + '"' ]) == 0,
+	'query src_cn_ipv4_v4 after post-reload hotplug heal');
 check(index(fs.readfile(healed_v4_out) || '', '9.9.9.0') < 0,
-	'post-reload hotplug self-heal does not replay stale bypass_sets.nft from previous ruleset');
+	'post-reload hotplug self-heal does not replay stale list_sets.nft from previous ruleset');
 
 // Verify live emergency_lockdown hotplug preserves table handle without failing or resetting counters, and heals only when missing
 check(common.atomic_write(nft_call_file, '0\n', 0644), 'reset nft_call_file for live emergency hotplug test');
@@ -625,5 +643,67 @@ check(index(mk_v2, '/etc/init.d/nimbus stop') >= 0 &&
 	index(mk_v2, 'rt.cleanup_routes()') >= 0 &&
 	index(mk_v2, 'rm -rf /var/run/nimbus') >= 0,
 	'nimbus/Makefile prerm stops daemon first, restores side sysctls, and cleans /var/run/nimbus');
+
+// 11. Adversarial regressions: P0-1 hotplug no-loop when dns.mode=singbox + local_dns_server==null + domain rules, and P2-2 initial boot lockdown DNS leak protection
+let hp_noloop_init = work_dir + '/mock-init-counter.sh';
+let hp_noloop_cnt = work_dir + '/hp_reload_cnt.txt';
+let hp_resolv = work_dir + '/resolv.conf.auto';
+let hp_dhcp_backup = work_dir + '/hp_dns_backup.json';
+let hp_acl_dir = work_dir + '/hp_acl_d';
+check(common.ensure_dir(hp_acl_dir, 0755), 'create hp_acl_dir');
+check(common.atomic_write(hp_noloop_cnt, '0\n', 0644), 'seed hp_noloop_cnt');
+check(common.atomic_write(hp_resolv, 'nameserver 202.96.128.86\n', 0644), 'seed resolv.conf.auto');
+check(common.atomic_write(hp_noloop_init, sprintf(
+	'#!/bin/sh\nn=$(cat "%s" 2>/dev/null || echo 0)\nn=$((n + 1))\nprintf "%%s\\n" "$n" > "%s"\nexit 0\n',
+	hp_noloop_cnt, hp_noloop_cnt
+), 0755), 'write mock init script reload counter');
+check(common.atomic_write(conf_dir + '/dhcp',
+	"config dnsmasq\n\toption resolvfile '" + hp_resolv + "'\n\toption cachesize '1000'\n\tlist server '202.96.128.86'\n",
+	0644), 'seed dhcp config for P0-1 & P2-2 tests');
+
+// Seed UCI with dns.mode='singbox' and a domain BLOCK rule (no type="local" DNS server in v114_modern.json -> local_dns_server=null)
+let uci_sb_dom =
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
+	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'singbox'\n\toption singbox_dns_port '5353'\n\toption local_dns_policy 'auto'\n\n" +
+	"config core 'core'\n\toption bin_path '" + singbox_bin + "'\n\n" +
+	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
+	"config access_rule 'r_ad'\n\toption name 'Ads'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";
+check(common.atomic_write(conf_dir + '/nimbus', uci_sb_dom, 0644), 'write uci_sb_dom');
+
+let hp_dns_env = {
+	NIMBUS_DNS_BACKUP_FILE: hp_dhcp_backup,
+	NIMBUS_ACL_CONF_DIR: hp_acl_dir,
+	NIMBUS_RESOLV_AUTO_PATH: hp_resolv,
+	NIMBUS_INIT_SCRIPT: hp_noloop_init,
+	NIMBUS_SKIP_HOTPLUG_RELOAD: '0',
+	NIMBUS_SKIP_DNS_RELOAD: '1',
+	NIMBUS_DNSMASQ_HAS_NFTSET: '1'
+};
+check(run_sup_cmd('--prepare-start', hp_dns_env) == 0, '--prepare-start succeeds for singbox + domain block rule');
+let st_hp_sb = common.read_state(state_file);
+check(st_hp_sb.effective?.local_dns_server == null && st_hp_sb.effective?.acl_uses_direct_dns === false,
+	'state.json records local_dns_server=null and acl_uses_direct_dns=false when no local DNS or bypass domain rule exists');
+check(run_sup_cmd('--hotplug', hp_dns_env) == 0 && trim(fs.readfile(hp_noloop_cnt) || '') == '0',
+	'cmd_hotplug does NOT trigger infinite init.d reload loop when local_dns_server is null');
+
+// P2-2: Initial boot failure (--prepare-start fails before running state) with dns.mode=singbox & fail_open=0 MUST lock dnsmasq (noresolv=1) to prevent ISP DNS leaks!
+check(run_sup_cmd('--stop', hp_dns_env) == 0, 'stop service and restore dhcp before boot-failure lockdown test');
+check(fs.stat(hp_dhcp_backup) == null, 'dns_backup.json cleaned on stop');
+check(run_sup_cmd('--prepare-start', { ...hp_dns_env, NIMBUS_BIN_PATH: '/nonexistent/sing-box' }) == 1, '--prepare-start fails with missing sing-box binary');
+let dhcp_after_boot_fail = common.uci_get_all('dhcp', conf_dir, save_dir);
+let dm_locked = null;
+for (let k, sec in (dhcp_after_boot_fail || {})) {
+	if (type(sec) == 'object' && sec['.type'] == 'dnsmasq') {
+		dm_locked = sec;
+		break;
+	}
+}
+check(common.read_state(state_file)?.state == 'lockdown' &&
+	fs.stat(hp_dhcp_backup) != null &&
+	dm_locked?.noresolv == '1' &&
+	dm_locked?.server?.[0] == '127.0.0.1#5353',
+	'boot-time lockdown with dns.mode=singbox backs up dhcp and sets noresolv=1 -> 127.0.0.1#5353 to prevent ISP DNS leaks');
 
 printf('test_supervisor.uc: %d assertions passed\n', passed);

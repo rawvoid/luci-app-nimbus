@@ -239,7 +239,7 @@ function acquire_lock(blocking_timeout_ms, lock_path) {
 	if (parent && parent != '.' && parent != '/' && !ensure_dir(parent, 0755))
 		return null;
 
-	let fh = fs.open(lpath, 'a+', 0600);
+	let fh = fs.open(lpath, 'a+e', 0600);
 	if (!fh)
 		return null;
 
@@ -732,6 +732,27 @@ function sha256_file(path) {
 
 	let m = match(res.output, RE_SHA256_OUT);
 	return m ? lc(m[1]) : null;
+}
+
+function fast_hash_hex(s, allow_file_hash) {
+	let str = (type(s) == 'string') ? s : ('' + (s ?? ''));
+	if (allow_file_hash === true && length(str) > 4096) {
+		let tmp = next_tmp_path((getenv('TMPDIR') || '/tmp') + '/nimbus-hash');
+		if (atomic_write(tmp, str, 0600)) {
+			let sha = sha256_file(tmp);
+			fs.unlink(tmp);
+			if (type(sha) == 'string' && length(sha) >= 16)
+				return substr(sha, 0, 16);
+		}
+	}
+	let h1 = 0x811c9dc5;
+	let h2 = 5381;
+	for (let i = 0; i < length(str); i++) {
+		let c = ord(str, i);
+		h1 = ((h1 ^ c) * 16777619) & 0xffffffff;
+		h2 = (((h2 * 33) ^ c) & 0xffffffff);
+	}
+	return sprintf('%08x%08x', h1 & 0xffffffff, h2 & 0xffffffff);
 }
 
 const CRON_FIELD_BOUNDS = [
@@ -1238,6 +1259,7 @@ export {
 	atomic_write,
 	read_json,
 	write_json_atomic,
+	fast_hash_hex,
 	acquire_lock,
 	release_lock,
 	resolve_lock_path,

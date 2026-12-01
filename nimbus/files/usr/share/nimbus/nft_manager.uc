@@ -45,17 +45,6 @@ function to_list(val, fallback) {
 	return fallback || [];
 }
 
-function hash_id_suffix(s) {
-	let h1 = 0x811c9dc5;
-	let h2 = 0x01000193;
-	for (let i = 0; i < length(s); i++) {
-		let c = ord(s, i);
-		h1 = ((h1 ^ c) * 16777619) & 0xffffffff;
-		h2 = ((h2 + c) * 65599) & 0xffffffff;
-	}
-	return sprintf('%08x%04x', h1 & 0xffffffff, h2 & 0xffff);
-}
-
 function sanitize_set_token(raw_id) {
 	if (raw_id != null && type(raw_id) != 'string' && type(raw_id) != 'int')
 		die(sprintf('sanitize_set_token: expected string or int id, got %s', type(raw_id)));
@@ -64,7 +53,7 @@ function sanitize_set_token(raw_id) {
 	if (length(clean) == 0)
 		clean = 'id';
 	if (length(clean) > 40)
-		clean = substr(clean, 0, 26) + '_' + hash_id_suffix(str_id);
+		clean = substr(clean, 0, 26) + '_' + substr(common.fast_hash_hex(str_id), 0, 12);
 	return clean;
 }
 
@@ -186,7 +175,9 @@ function classify_ip_or_cidr(text) {
 	if (!p)
 		return null;
 	let max_p = (p.family == 4) ? 32 : 128;
-	let val = p.has_prefix ? sprintf('%s/%d', arrtoip(p.bytes), p.prefix) : arrtoip(p.bytes);
+	let val = (p.has_prefix && p.prefix == max_p)
+		? sprintf('%s/%d', p.canon_ip || p.normalized, p.prefix)
+		: p.normalized;
 	return {
 		family: p.family,
 		prefix: p.prefix,
@@ -1404,18 +1395,20 @@ function generate_rules(opts) {
 	}
 	push(out, '\t}');
 
-	// forward_acl: instant TCP RST / ICMP admin-prohibited rejection for ct mark == 0x30 + Fake-IP & non-TCP/UDP/ICMP 0x20 leak guard
+	// forward_acl: instant TCP RST / ICMP admin-prohibited rejection for ct mark == 0x30 + 0x20 related/Fake-IP/TCP/non-ICMP leak guard
 	if (has_any_block || (need_traffic_eval && has_any_proxy)) {
 		push(out, '');
 		push(out, '\tchain forward_acl {');
 		push(out, '\t\ttype filter hook forward priority filter - 1; policy accept;');
 		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 		if (need_traffic_eval && has_any_proxy) {
+			push(out, '\t\tct mark & 0x30 == 0x20 ct direction original ct state related drop');
 			if (ipv4_enable && length(fakeip_v4) > 0)
 				push(out, '\t\tct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject with icmpx type admin-prohibited');
 			if (ipv6_enable && length(fakeip_v6) > 0)
 				push(out, '\t\tct mark & 0x30 == 0x20 ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited');
-			push(out, '\t\tct mark & 0x30 == 0x20 meta l4proto != { tcp, udp, icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
+			push(out, '\t\tct mark & 0x30 == 0x20 meta l4proto tcp reject with tcp reset');
+			push(out, '\t\tct mark & 0x30 == 0x20 meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
 		}
 		if (has_any_block) {
 			push(out, '\t\tct mark & 0x30 != 0x30 return');
@@ -1994,6 +1987,11 @@ function apply_rules(opts) {
 
 	let base_opts = (options.uci != null) ? options : { ...options, uci: uci_cfg };
 	let out_path = base_opts.output_path || common.RULES_NFT_FILE;
+	let run_dir = fs.dirname(out_path);
+	let list_sets_path = base_opts.list_sets_file || base_opts.list_sets_path ||
+		((run_dir && run_dir != '.') ? (run_dir + '/list_sets.nft') : null);
+	let wan_sets_path = base_opts.wan_sets_file || base_opts.wan_sets_path ||
+		((run_dir && run_dir != '.') ? (run_dir + '/wan_sets.nft') : null);
 
 	if (base_opts.dry_run === true) {
 		let script = generate_rules(base_opts);
@@ -2056,7 +2054,9 @@ function apply_rules(opts) {
 		base_opts.reset_counters !== true &&
 		base_opts.preserved_dom_sets == null &&
 		base_opts.preserved_counters == null &&
-		length(keys(excluded_map)) == 0) {
+		length(keys(excluded_map)) == 0 &&
+		(list_sets_path == null || fs.stat(list_sets_path) == null) &&
+		(wan_sets_path == null || fs.stat(wan_sets_path) == null)) {
 		let prev_structural = fs.readfile(out_path);
 		if (type(prev_structural) == 'string' &&
 			prev_structural == structural_script &&
@@ -2130,6 +2130,11 @@ function apply_rules(opts) {
 			output_path: out_path
 		};
 	}
+
+	if (list_sets_path != null)
+		fs.unlink(list_sets_path);
+	if (wan_sets_path != null)
+		fs.unlink(wan_sets_path);
 
 	return { ok: true, unchanged: false, rules: live_script, output_path: out_path };
 }
@@ -2208,6 +2213,18 @@ function apply_emergency_lockdown(opts) {
 		};
 	}
 
+	if (!options.check_only) {
+		let run_dir = fs.dirname(out_path);
+		let list_sets_path = options.list_sets_file || options.list_sets_path ||
+			((run_dir && run_dir != '.') ? (run_dir + '/list_sets.nft') : null);
+		let wan_sets_path = options.wan_sets_file || options.wan_sets_path ||
+			((run_dir && run_dir != '.') ? (run_dir + '/wan_sets.nft') : null);
+		if (list_sets_path != null)
+			fs.unlink(list_sets_path);
+		if (wan_sets_path != null)
+			fs.unlink(wan_sets_path);
+	}
+
 	return { ok: true, rules: script, output_path: out_path, emergency: true };
 }
 
@@ -2255,7 +2272,9 @@ function is_reloadable_set_name(name) {
 	return (match(name, /^(lan_ifaces|(lan|wan|fakeip|src_[A-Za-z0-9_]+)_(v4|v6))$/) != null);
 }
 
-function sanitize_set_elements(set_name, raw_list) {
+function sanitize_set_elements(set_name, raw_list, trusted) {
+	if (trusted === true)
+		return (type(raw_list) == 'array') ? raw_list : [];
 	if (set_name == 'lan_ifaces')
 		return filter_ifname_list(raw_list);
 	if (match(set_name, /^src_[A-Za-z0-9_]+_v4$/))
@@ -2269,7 +2288,9 @@ function sanitize_set_elements(set_name, raw_list) {
 	return [];
 }
 
-function build_set_reload_parts(sets_map) {
+function build_set_reload_parts(sets_map, opts) {
+	let options = opts || {};
+	let trusted = (options.trusted === true);
 	let input = (type(sets_map) == 'object') ? sets_map : {};
 	let target_names = [];
 	let sorted_keys = sort([ ...keys(input) ]);
@@ -2286,7 +2307,7 @@ function build_set_reload_parts(sets_map) {
 		let fl = sprintf('flush set inet nimbus %s', sname);
 		push(combined_lines, fl);
 		push(flush_lines, fl);
-		let elems = sanitize_set_elements(sname, input[sname]);
+		let elems = sanitize_set_elements(sname, input[sname], trusted);
 		sanitized_counts[sname] = length(elems);
 		if (length(elems) > 0) {
 			let formatted = [];
@@ -2308,13 +2329,13 @@ function build_set_reload_parts(sets_map) {
 	};
 }
 
-function build_set_reload_script(sets_map) {
-	return build_set_reload_parts(sets_map).script;
+function build_set_reload_script(sets_map, opts) {
+	return build_set_reload_parts(sets_map, opts).script;
 }
 
 function reload_sets(sets_map, opts) {
 	let options = opts || {};
-	let parts = build_set_reload_parts(sets_map);
+	let parts = build_set_reload_parts(sets_map, options);
 	if (length(parts.target_names) == 0)
 		return { ok: true, script: '', output_path: null, counts: {} };
 
@@ -2339,6 +2360,21 @@ function reload_sets(sets_map, opts) {
 			};
 		}
 		return { ok: true, script: script, output_path: out_path, counts: parts.counts };
+	}
+
+	if (!options.check_only && options.force_apply !== true) {
+		let prev_script = fs.readfile(out_path);
+		if (type(prev_script) == 'string' &&
+			prev_script == script &&
+			table_exists(options)) {
+			return {
+				ok: true,
+				unchanged: true,
+				script: script,
+				counts: parts.counts,
+				output_path: out_path
+			};
+		}
 	}
 
 	let tmp_path = common.next_tmp_path(out_path);
@@ -2395,7 +2431,7 @@ function reload_sets(sets_map, opts) {
 		};
 	}
 
-	return { ok: true, script: script, output_path: out_path, counts: parts.counts };
+	return { ok: true, unchanged: false, script: script, output_path: out_path, counts: parts.counts };
 }
 
 function reload_iface_sets(uci_cfg, opts) {

@@ -56,7 +56,7 @@
    - `prerouting_dns`（可选，`hijack_lan_dns == '1'`）位于 `dstnat + 1`（`-99`）。
    - **`prerouting_acl`（`type filter hook prerouting priority dstnat + 2`，`-98`）** 为局域网流量的**唯一访问控制求值链**，统一完成设备规则、Fake-IP 保护、保留段/LAN/WAN 绕行、用户有序 `access_rule` 与 `access.default_policy` 求值，并将裁决写入 `ct mark` 掩码 `0x30`（`0x10`=直连、`0x20`=代理、`0x30`=阻断）。
    - **`prerouting_tcp`（`type nat hook prerouting priority dstnat + 3`，`-97`）** 仅包含 4 行，专责将 `ct mark & 0x30 == 0x20` 的新建 TCP 连接 `redirect to :$REDIRECT_PORT`。
-   - **`forward_acl`（`type filter hook forward priority filter - 1`）** 在 `tproxy_redirect` 运行态下承担三项职责：① 当启用 Fake-IP 时拦截漏入转发链的 `ct mark & 0x30 == 0x20` 命中 `@fakeip_v4` / `@fakeip_v6` 报文（如 ping Fake-IP）；② 拦截 `ct mark & 0x30 == 0x20` 的非 TCP/UDP/ICMP 协议（`meta l4proto != { tcp, udp, icmp, ipv6-icmp }`）防止 GRE/ESP 等隧道协议直连泄漏，同时放行真实 IP 的 `ICMP` / `ICMPv6` 连通性诊断与 netwatch 探测；③ 拦截 `ct mark & 0x30 == 0x30` 的阻断流量（计入 `acl_blocked`），对 TCP 发送 `reject with tcp reset`、其余协议发送 `reject with icmpx type admin-prohibited`（客户端 0.1ms 立即收到拒绝而不挂起转圈，且因位于 `forward` 链天然无法误杀本机管理流量）。
+   - **`forward_acl`（`type filter hook forward priority filter - 1`）** 在 `tproxy_redirect` 运行态下按序承担五项职责：① `ct mark & 0x30 == 0x20 ct direction original ct state related drop` 静默丢弃 LAN 侧发起的关联 ICMP/ICMPv6 差错报文（如 TPROXY 流触发的 UDP Port Unreachable），防止泄露真实 WAN IP 与五元组，同时放行 WAN->LAN 方向（`ct direction reply`）的路由跳数差错报文以保障 `ping`/`mtr` 正常运作；② 当启用 Fake-IP 时，对命中 `@fakeip_v4` / `@fakeip_v6` 的 `ct mark & 0x30 == 0x20` 报文执行 `reject with icmpx type admin-prohibited`；③ `ct mark & 0x30 == 0x20 meta l4proto tcp reject with tcp reset` 重置未命中 NAT `redirect` 的存量预建立 TCP 流，促使其重连走透明代理；④ `ct mark & 0x30 == 0x20 meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited` 放行真实 IP 的 `ICMP` / `ICMPv6` 连通性诊断与 netwatch 探测，同时阻断漏入转发链的 UDP/ESP/GRE 等隧道协议防止直连泄漏；⑤ 拦截 `ct mark & 0x30 == 0x30` 的阻断流量（计入 `acl_blocked`），对 TCP 发送 `reject with tcp reset`、其余协议发送 `reject with icmpx type admin-prohibited`（客户端 0.1ms 立即收到拒绝而不挂起转圈，且因位于 `forward` 链天然无法误杀本机管理流量）。
    - `output_tcp`（`type nat hook output priority -98`）与 `output_udp`（`type route hook output priority mangle`）仅在 `global.proxy_local == '1'` 时生成，**仅参考目标 IP/域名的直连与代理规则，不应用局域网设备控制、端口过滤与 `block` 阻断规则**，杜绝路由器自身更新死锁。
 4. **`inet` 表中的 `redirect` / `tproxy` 与 `NFT_BREAK` 兜底语法**：
    - 每条含 `redirect` 或 `tproxy` 的规则显式携带传输层协议匹配；UDP 导流统一经 `tproxy_udp_v4` / `tproxy_udp_v6` 子链执行（先 `tproxy ... counter name "udp_proxied" accept`，尾随无条件 `drop`），隔断透明套接字缺失时的 `NFT_BREAK` 穿透。
@@ -212,12 +212,14 @@ table inet nimbus {
         meta nfproto ipv6 meta l4proto tcp counter name "tcp_proxied" redirect to :$REDIRECT_PORT
     }
 
-    # 访问控制阻断、Fake-IP 非 TCP/UDP 拦截与非 TCP/UDP/ICMP 隧道防漏链（放行真实 IP ICMP/ICMPv6 诊断，绝不触碰本机管理流量）
+    # 代理流 0x20 防泄漏加固与访问控制 0x30 阻断链（放行真实 IP ICMP/ICMPv6 诊断与 reply 跳数差错，绝不触碰本机管理流量）
     chain forward_acl {
         type filter hook forward priority filter - 1; policy accept;
+        ct mark & 0x30 == 0x20 ct direction original ct state related drop
         ct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject with icmpx type admin-prohibited
         ct mark & 0x30 == 0x20 ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited
-        ct mark & 0x30 == 0x20 meta l4proto != { tcp, udp, icmp, ipv6-icmp } reject with icmpx type admin-prohibited
+        ct mark & 0x30 == 0x20 meta l4proto tcp reject with tcp reset
+        ct mark & 0x30 == 0x20 meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited
         ct mark & 0x30 != 0x30 return
         meta l4proto tcp counter name "acl_blocked" reject with tcp reset
         counter name "acl_blocked" reject with icmpx type admin-prohibited
@@ -486,12 +488,12 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 逐行去除 `\r`、裁剪空白、剥离 `#`/`//`/`;` 注释并跳过空行后，严格按 `list_source.format` 校验（禁止 HTML 内容）：
 
 1. **`format == 'ip'`**：
-   - **IPv4**：合法 IPv4 地址或 CIDR（前缀 `8–32`，严禁 `/0` 及 `< /8` 超网），清零主机位。
-   - **IPv6**：合法 IPv6 地址或 CIDR（前缀 `16–128`，严禁 `/0` 及 `< /16` 超网），清零主机位。
+   - **IPv4**：合法 IPv4 地址或 CIDR（前缀 `8–32`，严禁 `/0` 及 `< /8` 超网），清零主机位，且单主机前缀 `/32` 自动规范化为裸主机 IP（如 `1.1.1.1/32` -> `1.1.1.1`）以统一去重。
+   - **IPv6**：合法 IPv6 地址或 CIDR（前缀 `16–128`，严禁 `/0` 及 `< /16` 超网），清零主机位，且单主机前缀 `/128` 自动规范化为裸主机 IP（如 `2400:3200::1/128` -> `2400:3200::1`）以统一去重。
    - **保留段/Fake-IP 双向重叠拦截**：与系统保留段或 `198.18.0.0/15` 重叠的条目一律拒收。
    - 按 `list_source.family`（`auto` / `ipv4` / `ipv6`）分拣至 `v4` 与 `v6`。
 2. **`format == 'domain'`**：
-   - 支持纯域名行、标准 `hosts` 格式行及 Adblock `||domain^` 语法（忽略 `!`、`[`、`@@` 元数据与例外行）；剥离可选前导前缀 `domain:`、`full:`、`*.`、`+.` 或 `.` 及可选尾部 `.`，统一转小写。
+   - 支持纯域名行、单/多别名标准 `/etc/hosts` 行（如 `0.0.0.0 a.example.com b.example.com`，逐个提取同行全部有效别名并忽略 `localhost` 等系统保留主机名）及 Adblock `||domain^` 整域语法（忽略 `!`、`[`、`@@` 元数据与白名单例外行；对 `$options` 修饰符实施安全过滤：仅接受安全的整域无条件修饰，凡含 `$badfilter`、`$dnstype=`、`$dnsrewrite=`、`$ctag=` 等撤销/记录类型限定/重写/客户端标签修饰符的规则一律忽略跳过，严禁误作整域黑洞处理）；剥离可选前导前缀 `+.`、`*.`、`.`、`domain:`、`full:` 及可选尾部 `.`，统一转小写。
    - 校验为合法多级域名（总长 `1–253`，每段标签 `1–63` 满足 `^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`，顶级域长 `2–63` 且满足纯字母 `[a-z]+` 或 Punycode `xn--[a-z0-9-]+`（总长 `>= 6`），拒绝纯 IP 与通配符内嵌）。
 3. **错误处理**：
    - 本地列表保存：校验不通过立即拒绝保存并返回前 10 条错误行详情，不覆盖原文件。
@@ -502,7 +504,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 1. 对每个已启用的 `type='url'` 源：使用 `curl -fsSL -z <cache>` 增量下载至 `/tmp`，经 5.1 严格校验且 `SHA256` 变化时原子替换 `/etc/nimbus/lists/cache/<id>.txt`。
 2. **差异化无感热更新**：
    - 仅 `format == 'ip'` 列表源内容变化时：生成 `/var/run/nimbus/list_sets.nft` 对已被引用的 `@src_<id>_v4/v6` 执行 `flush set + add element` 事务热刷（不删表、不重启 `dnsmasq`、不重启 `sing-box`）。
-   - 规则结构、设备策略或 `format == 'domain'` 列表源变化时：先原子刷新 `table inet nimbus`（迁移保留存量动态域名 Set 元素），再按 `SHA256` 差分同步 `dnsmasq` `99-nimbus-acl.conf`（同样不重启 `sing-box`）。
+   - 规则结构、设备策略或 `format == 'domain'` 列表源变化时：先原子刷新 `table inet nimbus`（迁移保留存量动态域名 Set 元素），再按配置文本内容直接比对按需同步 `dnsmasq` `99-nimbus-acl.conf`（内容未变时零操作跳过，同样不重启 `sing-box`）。
 3. **定时同步管理**：根据 `access.auto_update` 与 `access.update_cron` 原子同步 `/etc/crontabs/root` 中带 `# nimbus-list-sync` 标记的定时项。
 
 ---

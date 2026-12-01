@@ -442,23 +442,40 @@ function resolve_direct_dns_for_acl(uci_cfg, opts) {
 }
 
 function parent_domains(dom) {
-	let parts = split(dom, '.');
 	let out = [];
+	let pos = index(dom, '.');
 	// Require at least 2 labels in parent (e.g. a.b.example.com -> b.example.com, example.com; never TLD "com")
-	for (let i = 1; i <= length(parts) - 2; i++)
-		push(out, join('.', slice(parts, i)));
+	while (pos >= 0) {
+		let rest = substr(dom, pos + 1);
+		let next_dot = index(rest, '.');
+		if (next_dot < 0)
+			break;
+		push(out, rest);
+		pos += 1 + next_dot;
+	}
 	return out;
 }
 
-function hash_dom_scope(s) {
-	let h1 = 0x811c9dc5;
-	let h2 = 5381;
-	for (let i = 0; i < length(s); i++) {
-		let c = ord(s, i);
-		h1 = ((h1 ^ c) * 16777619) & 0xffffffff;
-		h2 = (((h2 * 33) ^ c) & 0xffffffff);
+function diff_dom_rule_sigs(old_sigs, next_sigs) {
+	let out = [];
+	if (type(old_sigs) != 'object')
+		return out;
+	let next_map = (type(next_sigs) == 'object') ? next_sigs : {};
+	let seen = {};
+	for (let rid in keys(old_sigs)) {
+		if (old_sigs[rid] != next_map[rid]) {
+			let dn = nft.make_dom_set_names(rid);
+			if (!exists(seen, dn.v4)) {
+				seen[dn.v4] = true;
+				push(out, dn.v4);
+			}
+			if (!exists(seen, dn.v6)) {
+				seen[dn.v6] = true;
+				push(out, dn.v6);
+			}
+		}
 	}
-	return sprintf('%08x%08x', h1 & 0xffffffff, h2 & 0xffffffff);
+	return out;
 }
 
 function append_batched_lines(out, prefix, domains, suffix) {
@@ -585,10 +602,15 @@ function compile_acl_dns(uci_cfg, opts) {
 
 		// Intra-rule parent pruning: if both example.com and a.example.com exist in the same rule, keep example.com
 		let r_set = {};
-		for (let dm in raw_doms)
-			r_set[dm] = true;
-		let pruned = [];
+		let uniq_doms = [];
 		for (let dm in raw_doms) {
+			if (!exists(r_set, dm)) {
+				r_set[dm] = true;
+				push(uniq_doms, dm);
+			}
+		}
+		let pruned = [];
+		for (let dm in uniq_doms) {
 			let redundant = false;
 			for (let pdom in parent_domains(dm)) {
 				if (exists(r_set, pdom)) {
@@ -625,35 +647,72 @@ function compile_acl_dns(uci_cfg, opts) {
 
 	// Step 2: Top-down suffix shadowing across rules (First-Match Wins)
 	let max_domains = options.max_domains ?? common.MAX_ACL_DOMAINS;
+	let n_rules = length(dom_rules);
 	let claimed = {};
+	let parent_owner_idx = {};
+	let carved_by_idx = {};
+	let has_block_parent = {};
+	let has_bypass_parent = {};
 	let total_domains = 0;
 	let capped = false;
 	let want_nftset = false;
 	let want_direct_dns = false;
 
-	for (let r_idx = 0; r_idx < length(dom_rules); r_idx++) {
+	for (let r_idx = 0; r_idx < n_rules; r_idx++) {
 		let r = dom_rules[r_idx];
+		let need_check_shadow = (r_idx > 0);
+		let need_populate_parents = (r_idx < n_rules - 1);
 		for (let dm in r.domains) {
 			if (exists(claimed, dm))
 				continue;
-			let shadowed = false;
-			for (let pdom in parent_domains(dm)) {
-				if (exists(claimed, pdom)) {
-					shadowed = true;
-					break;
+			let pdoms = (need_check_shadow || need_populate_parents) ? parent_domains(dm) : null;
+			if (need_check_shadow) {
+				let shadowed = false;
+				for (let pdom in pdoms) {
+					if (exists(claimed, pdom)) {
+						shadowed = true;
+						break;
+					}
 				}
+				if (shadowed)
+					continue;
 			}
-			if (shadowed)
-				continue;
 
 			if (total_domains >= max_domains) {
 				capped = true;
 				break;
 			}
 
-			claimed[dm] = { idx: r_idx, policy: r.policy };
+			claimed[dm] = true;
 			push(r.effective_domains, dm);
 			total_domains++;
+
+			if (r_idx > 0 && exists(parent_owner_idx, dm)) {
+				for (let sub_item in parent_owner_idx[dm]) {
+					if (r.policy != 'block') {
+						if (!carved_by_idx[r_idx])
+							carved_by_idx[r_idx] = [];
+						push(carved_by_idx[r_idx], sub_item.dm);
+					}
+					if (r.policy == 'block') {
+						if (!has_block_parent[sub_item.idx])
+							has_block_parent[sub_item.idx] = {};
+						has_block_parent[sub_item.idx][sub_item.dm] = true;
+					} else if (r.policy == 'bypass') {
+						if (!has_bypass_parent[sub_item.idx])
+							has_bypass_parent[sub_item.idx] = {};
+						has_bypass_parent[sub_item.idx][sub_item.dm] = true;
+					}
+				}
+			}
+
+			if (need_populate_parents) {
+				for (let pdom in pdoms) {
+					if (!exists(parent_owner_idx, pdom))
+						parent_owner_idx[pdom] = [];
+					push(parent_owner_idx[pdom], { dm: dm, idx: r_idx });
+				}
+			}
 
 			if (r.policy != 'block')
 				want_nftset = true;
@@ -664,31 +723,18 @@ function compile_acl_dns(uci_cfg, opts) {
 			break;
 	}
 
-	// Compute effective scope signature per active bypass/proxy domain rule
-	// (includes both own effective_domains and subdomains carved out by higher-priority rules)
-	let carved_by_idx = {};
-	for (let dm in keys(claimed)) {
-		let c_dm = claimed[dm];
-		for (let pdom in parent_domains(dm)) {
-			let pc = claimed[pdom];
-			if (pc && pc.idx > c_dm.idx) {
-				if (!carved_by_idx[pc.idx])
-					carved_by_idx[pc.idx] = [];
-				push(carved_by_idx[pc.idx], dm);
-			}
-		}
-	}
-
+	// Compute effective scope signature ONLY for active bypass/proxy domain rules
+	// (block domain rules never declare dom_<id>_v4/v6 sets in table inet nimbus)
 	let dom_rule_sigs = {};
-	for (let r_idx = 0; r_idx < length(dom_rules); r_idx++) {
+	for (let r_idx = 0; r_idx < n_rules; r_idx++) {
 		let r = dom_rules[r_idx];
 		if (r.policy == 'block' || length(r.effective_domains) == 0)
 			continue;
 		let eff_sorted = sort([ ...r.effective_domains ]);
 		let carved = carved_by_idx[r_idx] ? sort([ ...carved_by_idx[r_idx] ]) : [];
-		let sig_input = r.policy + '\0' + join('\n', eff_sorted) + '\0' + join('\n', carved);
-		dom_rule_sigs[r.id] = sprintf('%s:%d:%d:%s',
-			r.policy, length(eff_sorted), length(carved), hash_dom_scope(sig_input));
+		let sig_input = dns_mode + '\0' + r.policy + '\0' + join('\n', eff_sorted) + '\0' + join('\n', carved);
+		dom_rule_sigs[r.id] = sprintf('%s:%s:%d:%d:%s',
+			dns_mode, r.policy, length(eff_sorted), length(carved), common.fast_hash_hex(sig_input, true));
 	}
 
 	if (capped) {
@@ -722,7 +768,7 @@ function compile_acl_dns(uci_cfg, opts) {
 	];
 	let emitted_domains = 0;
 
-	for (let r_idx = 0; r_idx < length(dom_rules); r_idx++) {
+	for (let r_idx = 0; r_idx < n_rules; r_idx++) {
 		let r = dom_rules[r_idx];
 		if (length(r.effective_domains) == 0)
 			continue;
@@ -735,19 +781,17 @@ function compile_acl_dns(uci_cfg, opts) {
 
 		if (!can_nftset) {
 			// Even without nftset, preserve First-Match Wins exemptions over lower-priority parent block rules
-			let need_block_exempt = [];
-			for (let dm in r.effective_domains) {
-				for (let pdom in parent_domains(dm)) {
-					let pc = claimed[pdom];
-					if (pc && pc.idx > r_idx && pc.policy == 'block') {
+			let blk_map = has_block_parent[r_idx];
+			if (blk_map) {
+				let need_block_exempt = [];
+				for (let dm in r.effective_domains) {
+					if (blk_map[dm])
 						push(need_block_exempt, dm);
-						break;
-					}
 				}
-			}
-			if (length(need_block_exempt) > 0) {
-				append_batched_lines(lines, 'server=', need_block_exempt, '#');
-				emitted_domains += length(need_block_exempt);
+				if (length(need_block_exempt) > 0) {
+					append_batched_lines(lines, 'server=', need_block_exempt, '#');
+					emitted_domains += length(need_block_exempt);
+				}
 			}
 			continue;
 		}
@@ -767,23 +811,17 @@ function compile_acl_dns(uci_cfg, opts) {
 			append_batched_lines(lines, 'server=', r.effective_domains, direct_dns);
 		} else {
 			// Check if any subdomain needs server=/sub/# to override a lower-priority parent block/direct rule
-			let need_default_srv = [];
-			for (let dm in r.effective_domains) {
-				let has_diff_parent = false;
-				for (let pdom in parent_domains(dm)) {
-					let pc = claimed[pdom];
-					if (pc && pc.idx > r_idx) {
-						if (pc.policy == 'block' || (pc.policy == 'bypass' && dns_mode == 'singbox' && direct_dns)) {
-							has_diff_parent = true;
-							break;
-						}
-					}
+			let blk_map = has_block_parent[r_idx];
+			let byp_map = (dns_mode == 'singbox' && direct_dns) ? has_bypass_parent[r_idx] : null;
+			if (blk_map || byp_map) {
+				let need_default_srv = [];
+				for (let dm in r.effective_domains) {
+					if (blk_map?.[dm] || byp_map?.[dm])
+						push(need_default_srv, dm);
 				}
-				if (has_diff_parent)
-					push(need_default_srv, dm);
+				if (length(need_default_srv) > 0)
+					append_batched_lines(lines, 'server=', need_default_srv, '#');
 			}
-			if (length(need_default_srv) > 0)
-				append_batched_lines(lines, 'server=', need_default_srv, '#');
 		}
 	}
 
@@ -1071,7 +1109,9 @@ function apply_dns(arg1, arg2) {
 	let backup_path = options.backup_path || common.DNS_BACKUP_FILE;
 
 	if (mode == 'none') {
-		let compiled = compile_acl_dns(uci_cfg, { ...options, mode: 'none' });
+		let compiled = (type(options.precompiled) == 'object' && options.precompiled.ok)
+			? options.precompiled
+			: compile_acl_dns(uci_cfg, { ...options, mode: 'none' });
 		if (!compiled.ok) {
 			if (cur)
 				cur.unload('dhcp');
@@ -1149,7 +1189,9 @@ function apply_dns(arg1, arg2) {
 		};
 	}
 
-	let compiled = compile_acl_dns(uci_cfg, { ...options, mode: mode });
+	let compiled = (type(options.precompiled) == 'object' && options.precompiled.ok)
+		? options.precompiled
+		: compile_acl_dns(uci_cfg, { ...options, mode: mode });
 	if (!compiled.ok) {
 		cur.unload('dhcp');
 		return compiled;
@@ -1277,6 +1319,7 @@ export {
 	probe_dnsmasq_capabilities,
 	resolve_dnsmasq_confdir,
 	resolve_direct_dns_for_acl,
+	diff_dom_rule_sigs,
 	compile_acl_dns,
 	sync_acl_dns,
 	apply_dns,

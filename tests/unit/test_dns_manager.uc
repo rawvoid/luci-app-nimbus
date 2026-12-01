@@ -591,4 +591,107 @@ check(miss_apply_sb.ok === false && miss_apply_sb.code == common.ERR_INVALID_ARG
 	fs.stat(miss_apply_bkp) == null,
 	'apply_dns (singbox & none) rejects missing source_entries atomically before writing dns_backup.json');
 
+// 11. Track 1 regressions: dom_rule_sigs skips policy=='block', changes on dns_mode flip, diff_dom_rule_sigs, precompiled in apply_dns, and fast large block list
+check(exists(shadow_sb.dom_rule_sigs, 'r1') &&
+	exists(shadow_sb.dom_rule_sigs, 'r2') &&
+	exists(shadow_sb.dom_rule_sigs, 'r3') &&
+	!exists(shadow_sb.dom_rule_sigs, 'r4') &&
+	!exists(shadow_sb.dom_rule_sigs, 'r5'),
+	'compile_acl_dns computes dom_rule_sigs ONLY for active bypass/proxy rules and skips block rules');
+
+check(shadow_sb.dom_rule_sigs.r1 != shadow_none.dom_rule_sigs.r1 &&
+	shadow_sb.dom_rule_sigs.r2 != shadow_none.dom_rule_sigs.r2 &&
+	shadow_sb.dom_rule_sigs.r3 != shadow_none.dom_rule_sigs.r3,
+	'dom_rule_sigs incorporate dns_mode so flipping singbox <-> none invalidates stale cached domain IPs');
+
+let diff_same = dns.diff_dom_rule_sigs(shadow_sb.dom_rule_sigs, { ...shadow_sb.dom_rule_sigs });
+check(length(diff_same) == 0, 'diff_dom_rule_sigs returns empty list when signatures are identical');
+
+let diff_mode = dns.diff_dom_rule_sigs(shadow_sb.dom_rule_sigs, shadow_none.dom_rule_sigs);
+check(length(diff_mode) == 6 &&
+	index(diff_mode, 'dom_r1_v4') >= 0 && index(diff_mode, 'dom_r1_v6') >= 0 &&
+	index(diff_mode, 'dom_r2_v4') >= 0 && index(diff_mode, 'dom_r3_v6') >= 0,
+	'diff_dom_rule_sigs returns v4/v6 dom_* sets for all rules affected by dns_mode flip');
+
+// Flipping r2 from bypass -> block omits r2 from next_sigs and flushes dom_r2_v4/v6!
+let shadow_r2_block = dns.compile_acl_dns({
+	...shadow_uci,
+	r2: { ...shadow_uci.r2, policy: 'block' }
+}, {
+	mode: 'singbox',
+	wan_dns_servers: [ '223.5.5.5' ],
+	dnsmasq_has_nftset: true
+});
+let diff_to_block = dns.diff_dom_rule_sigs(shadow_sb.dom_rule_sigs, shadow_r2_block.dom_rule_sigs);
+check(!exists(shadow_r2_block.dom_rule_sigs, 'r2') &&
+	index(diff_to_block, 'dom_r2_v4') >= 0 &&
+	index(diff_to_block, 'dom_r2_v6') >= 0 &&
+	index(diff_to_block, 'dom_r3_v4') < 0,
+	'flipping domain rule from bypass to block omits sig and flushes dom_r2_v4/v6 without flushing unrelated r3');
+
+// Verify >4KB domain bypass list hashes via fast_hash_hex(..., true) and 5000-domain block list skips sig hashing completely
+let big_dom_list = [];
+for (let i = 1; i <= 5000; i++)
+	push(big_dom_list, sprintf('ad-%05d.tracker.example.com', i));
+let t_blk_0 = clock(true);
+let big_blk_comp = dns.compile_acl_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	dns: { mode: 'singbox' },
+	access: { enabled: '1' },
+	ad_src: { '.type': 'list_source', format: 'domain', enabled: '1' },
+	r_big_blk: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'ad_src', proto: 'all', policy: 'block' }
+}, {
+	mode: 'singbox',
+	dnsmasq_has_nftset: true,
+	source_entries: { ad_src: { format: 'domain', enabled: true, domains: big_dom_list, v4: [], v6: [] } }
+});
+let t_blk_1 = clock(true);
+let blk_ms = ((t_blk_1[0] - t_blk_0[0]) * 1000) + int((t_blk_1[1] - t_blk_0[1]) / 1000000);
+check(big_blk_comp.ok === true && big_blk_comp.domain_count == 5000 &&
+	length(keys(big_blk_comp.dom_rule_sigs)) == 0 && blk_ms < 1000,
+	sprintf('5000-domain block list skips dom_rule_sigs & parent passes cleanly (%dms)', blk_ms));
+
+let big_byp_comp = dns.compile_acl_dns({
+	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	dns: { mode: 'none' },
+	access: { enabled: '1' },
+	byp_src: { '.type': 'list_source', format: 'domain', enabled: '1' },
+	r_big_byp: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'byp_src', proto: 'all', policy: 'bypass' }
+}, {
+	mode: 'none',
+	dnsmasq_has_nftset: true,
+	source_entries: { byp_src: { format: 'domain', enabled: true, domains: slice(big_dom_list, 0, 400), v4: [], v6: [] } }
+});
+check(big_byp_comp.ok === true && type(big_byp_comp.dom_rule_sigs.r_big_byp) == 'string' &&
+	index(big_byp_comp.dom_rule_sigs.r_big_byp, 'none:bypass:400:0:') == 0,
+	'>4KB bypass domain list computes file-backed fast_hash_hex signature cleanly');
+
+// Verify apply_dns reuses options.precompiled without re-running compile_acl_dns (even if source_entries is omitted on apply_dns)
+let precomp_cdir = work_dir + '/precomp_cdir';
+let precomp_bkp = work_dir + '/precomp_bkp.json';
+check(common.ensure_dir(precomp_cdir, 0755), 'create precomp_cdir');
+let apply_precomp_sb = dns.apply_dns(dom_list_uci, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	acl_conf_dir: precomp_cdir,
+	backup_path: precomp_bkp,
+	precompiled: big_byp_comp,
+	skip_test: true,
+	skip_reload: true
+});
+let apply_precomp_none = dns.apply_dns({ ...dom_list_uci, dns: { mode: 'none' } }, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	acl_conf_dir: precomp_cdir,
+	backup_path: precomp_bkp,
+	precompiled: big_blk_comp,
+	skip_test: true,
+	skip_reload: true
+});
+check(apply_precomp_sb.ok === true && apply_precomp_sb.domain_count == 400 &&
+	apply_precomp_sb.dom_rule_sigs?.r_big_byp == big_byp_comp.dom_rule_sigs.r_big_byp &&
+	apply_precomp_none.ok === true && apply_precomp_none.domain_count == 5000 &&
+	fs.stat(precomp_bkp) == null,
+	'apply_dns (both singbox and none modes) reuses options.precompiled without recompiling ACL DNS');
+
 printf('test_dns_manager.uc: %d assertions passed\n', passed);

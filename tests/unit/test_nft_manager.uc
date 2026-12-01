@@ -166,16 +166,21 @@ for (let topo in topologies) {
 
 					if (mode == 'tproxy_redirect') {
 						// Device rules: bypass -> 0x10, proxy -> goto acl_lan_proxy -> acl_traffic_eval, block -> 0x30 + forward_acl
+						let fwd_pos = index(res.rules, 'chain forward_acl {');
+						let fwd_blk = (fwd_pos >= 0) ? substr(res.rules, fwd_pos) : '';
+						let rel_pos = index(fwd_blk, 'ct mark & 0x30 == 0x20 ct direction original ct state related drop');
+						let fk4_pos = index(fwd_blk, 'ct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject with icmpx type admin-prohibited');
+						let fk6_pos = index(fwd_blk, 'ct mark & 0x30 == 0x20 ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited');
+						let tcp_rst_pos = index(fwd_blk, 'ct mark & 0x30 == 0x20 meta l4proto tcp reject with tcp reset');
+						let non_icmp_pos = index(fwd_blk, 'ct mark & 0x30 == 0x20 meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
 						check(index(res.rules, 'ether saddr aa:bb:cc:dd:ee:01 ct mark set ct mark & 0xffffffcf | 0x10 return') >= 0 &&
 							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:02 goto acl_lan_proxy') >= 0 &&
 							index(res.rules, 'chain acl_lan_proxy {') >= 0 &&
 							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:03 ct mark set ct mark & 0xffffffcf | 0x30 return') >= 0 &&
-							index(res.rules, 'chain forward_acl {') >= 0 &&
-							index(res.rules, 'ct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject with icmpx type admin-prohibited') >= 0 &&
-							index(res.rules, 'ct mark & 0x30 == 0x20 ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited') >= 0 &&
-							index(res.rules, 'ct mark & 0x30 == 0x20 meta l4proto != { tcp, udp, icmp, ipv6-icmp } reject with icmpx type admin-prohibited') >= 0 &&
-							index(res.rules, 'meta l4proto tcp counter name "acl_blocked" reject with tcp reset') >= 0,
-							'device bypass/proxy/block and forward_acl Fake-IP + non-TCP/UDP/ICMP + TCP RST reject generated: ' + desc);
+							fwd_pos >= 0 && rel_pos >= 0 && fk4_pos > rel_pos && fk6_pos > fk4_pos &&
+							tcp_rst_pos > fk6_pos && non_icmp_pos > tcp_rst_pos &&
+							index(fwd_blk, 'meta l4proto tcp counter name "acl_blocked" reject with tcp reset') > non_icmp_pos,
+							'device bypass/proxy/block and tightened forward_acl leak guards generated in strict order: ' + desc);
 
 						// Verify LAN & router local destinations return BEFORE device block rules!
 						let pre_acl_pos = index(res.rules, 'chain prerouting_acl {');
@@ -423,8 +428,10 @@ check(length(ctx_net.lan_ifaces) == 2 &&
 check(nft.classify_ip_or_cidr('0.0.0.0/0') == null &&
 	nft.classify_ip_or_cidr('::/0') == null &&
 	nft.classify_ip_or_cidr('192.168.10.254/24')?.value == '192.168.10.0/24' &&
-	nft.classify_ip_or_cidr('2001:0db8:0000:0000::1/064')?.value == '2001:db8::/64',
-	'classify_ip_or_cidr rejects /0 prefixes, masks host bits, and canonicalizes IPv6 notation');
+	nft.classify_ip_or_cidr('192.168.10.9/32')?.value == '192.168.10.9/32' &&
+	nft.classify_ip_or_cidr('2001:0db8:0000:0000::1/064')?.value == '2001:db8::/64' &&
+	nft.classify_ip_or_cidr('2001:0db8::9/128')?.value == '2001:db8::9/128',
+	'classify_ip_or_cidr rejects /0 prefixes, masks host bits, preserves /32 & /128, and canonicalizes IPv6 notation');
 
 // 5. Plan C proxy_local=1 (meta skgid, NTP 123, output chains ignore block & port rules)
 let mock_group_file = work_dir + '/etc_group';
@@ -567,8 +574,10 @@ check(pl_direct_dns.ok === true &&
 	index(pl_direct_dns.rules, 'ip daddr 8.8.8.8 udp dport 53 ct mark set ct mark & 0xffffffcf | 0x10 return') >= 0 &&
 	index(pl_direct_dns.rules, 'ip daddr @reserved_v4 return') >= 0 &&
 	index(pl_direct_dns.rules, 'ct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject') < 0 &&
-	index(pl_direct_dns.rules, 'ct mark & 0x30 == 0x20 meta l4proto != { tcp, udp, icmp, ipv6-icmp } reject with icmpx type admin-prohibited') >= 0,
-	'proxy_local exempts acl_direct_dns :53, prerouting_dns exempts @reserved_v4/v6, and forward_acl allows real-IP ICMP while blocking non-TCP/UDP/ICMP 0x20 leaks');
+	index(pl_direct_dns.rules, 'ct mark & 0x30 == 0x20 ct direction original ct state related drop') >= 0 &&
+	index(pl_direct_dns.rules, 'ct mark & 0x30 == 0x20 meta l4proto tcp reject with tcp reset') >= 0 &&
+	index(pl_direct_dns.rules, 'ct mark & 0x30 == 0x20 meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited') >= 0,
+	'proxy_local exempts acl_direct_dns :53, prerouting_dns exempts @reserved_v4/v6, and forward_acl seals related ICMP, pre-existing TCP, and non-ICMP 0x20 leaks');
 
 let pl_fakeip_ula = nft.apply_rules({
 	nft_bin: nft_bin,
@@ -810,5 +819,144 @@ let snap_empty = nft.snapshot_dynamic_dom_sets({
 });
 check(length(keys(snap_empty)) == 0 && empty_target_calls == 0,
 	'snapshot_dynamic_dom_sets returns {} immediately without invoking nft when target_dom_sets is empty');
+
+// 9. Track 1 regressions: fast_hash_hex token truncation, list_sets.nft & wan_sets.nft sidecar invalidation, and reload_sets trusted + No-Op Skip
+let long_id_a = 'very_long_rule_identifier_exceeding_forty_characters_alpha';
+let long_id_b = 'very_long_rule_identifier_exceeding_forty_characters_bravo';
+let tok_a = nft.sanitize_set_token(long_id_a);
+let tok_b = nft.sanitize_set_token(long_id_b);
+check(length(tok_a) == 39 && length(tok_b) == 39 && tok_a != tok_b &&
+	substr(tok_a, 27) == substr(common.fast_hash_hex(long_id_a), 0, 12),
+	'sanitize_set_token truncates >40-char IDs deterministically using 12-char fast_hash_hex suffix');
+
+let sidecar_dir = work_dir + '/sidecar_run';
+check(common.ensure_dir(sidecar_dir, 0755), 'create sidecar_dir');
+let sc_rules = sidecar_dir + '/rules.nft';
+let sc_list_sets = sidecar_dir + '/list_sets.nft';
+let sc_wan_sets = sidecar_dir + '/wan_sets.nft';
+let sc_uci = {
+	global: { topology: 'main', ipv4_enable: '1', ipv6_enable: '1' },
+	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
+};
+let sc_src = {
+	cn_ipv4: { format: 'ip', enabled: true, trusted: true, v4: [ '1.0.1.0/24' ], v6: [], domains: [] }
+};
+let sc_acl = [
+	{ id: 'r_cn', enabled: '1', match_type: 'list', proto: 'all', list_id: 'cn_ipv4', policy: 'bypass' }
+];
+
+let sc_apply_1 = nft.apply_rules({
+	nft_bin: nft_bin,
+	output_path: sc_rules,
+	mode: 'tproxy_redirect',
+	uci: sc_uci,
+	access_rules: sc_acl,
+	source_entries: sc_src
+});
+check(sc_apply_1.ok === true && sc_apply_1.unchanged === false,
+	'initial sidecar test apply_rules builds live table');
+
+let sc_apply_noop = nft.apply_rules({
+	nft_bin: nft_bin,
+	output_path: sc_rules,
+	mode: 'tproxy_redirect',
+	uci: sc_uci,
+	access_rules: sc_acl,
+	source_entries: sc_src
+});
+check(sc_apply_noop.ok === true && sc_apply_noop.unchanged === true,
+	'apply_rules fast-skips when neither list_sets.nft nor wan_sets.nft exists');
+
+// Hot-reload src_cn_ipv4_v4 via reload_sets (trusted: true) -> creates list_sets.nft & mutates live set
+let rl_trusted_1 = nft.reload_sets({
+	src_cn_ipv4_v4: [ '9.9.9.0/24', '8.8.4.0/24' ]
+}, {
+	nft_bin: nft_bin,
+	trusted: true,
+	output_path: sc_list_sets
+});
+check(rl_trusted_1.ok === true && rl_trusted_1.unchanged === false &&
+	rl_trusted_1.counts?.src_cn_ipv4_v4 == 2 && fs.stat(sc_list_sets) != null,
+	'reload_sets with trusted=true writes list_sets.nft and computes element counts');
+
+// Second reload_sets with identical script fast-skips nft -f (unchanged=true)
+let rl_runner_calls = [];
+let rl_trusted_noop = nft.reload_sets({
+	src_cn_ipv4_v4: [ '9.9.9.0/24', '8.8.4.0/24' ]
+}, {
+	nft_bin: nft_bin,
+	trusted: true,
+	output_path: sc_list_sets,
+	runner: (argv) => {
+		push(rl_runner_calls, join(' ', argv));
+		return common.run_cmd_capture(argv, 5000, null);
+	}
+});
+check(rl_trusted_noop.ok === true && rl_trusted_noop.unchanged === true &&
+	rl_trusted_noop.counts?.src_cn_ipv4_v4 == 2 &&
+	length(rl_runner_calls) == 1 && index(rl_runner_calls[0], 'list counters table inet nimbus') >= 0,
+	'reload_sets fast-skips nft -f when script matches output_path and table inet nimbus exists');
+
+// Presence of list_sets.nft MUST prevent apply_rules from falsely skipping, restore canonical set, and unlink list_sets.nft!
+let sc_apply_after_list = nft.apply_rules({
+	nft_bin: nft_bin,
+	output_path: sc_rules,
+	mode: 'tproxy_redirect',
+	uci: sc_uci,
+	access_rules: sc_acl,
+	source_entries: sc_src
+});
+let sc_set_json = sidecar_dir + '/set_after_list.json';
+check(system([ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', sc_set_json, nft_bin, '-j', 'list', 'set', 'inet', 'nimbus', 'src_cn_ipv4_v4' ]) == 0,
+	'dump src_cn_ipv4_v4 after sidecar-invalidated apply_rules');
+let sc_set_raw = fs.readfile(sc_set_json) || '';
+check(sc_apply_after_list.ok === true && sc_apply_after_list.unchanged === false &&
+	fs.stat(sc_list_sets) == null &&
+	index(sc_set_raw, '1.0.1.0') >= 0 && index(sc_set_raw, '9.9.9.0') < 0,
+	'existing list_sets.nft prevents stale unchanged=true skip, restores canonical set in kernel, and gets unlinked');
+
+// Presence of wan_sets.nft MUST also prevent apply_rules from skipping and get unlinked on apply!
+let rl_wan_1 = nft.reload_iface_sets(sc_uci, {
+	nft_bin: nft_bin,
+	output_path: sc_wan_sets,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	wan_v4: [ '198.51.100.88' ]
+});
+check(rl_wan_1.ok === true && rl_wan_1.unchanged === false && fs.stat(sc_wan_sets) != null,
+	'reload_iface_sets writes wan_sets.nft');
+let rl_wan_noop = nft.reload_iface_sets(sc_uci, {
+	nft_bin: nft_bin,
+	output_path: sc_wan_sets,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	wan_v4: [ '198.51.100.88' ]
+});
+check(rl_wan_noop.ok === true && rl_wan_noop.unchanged === true,
+	'reload_iface_sets fast-skips unchanged wan_sets.nft');
+
+let sc_apply_after_wan = nft.apply_rules({
+	nft_bin: nft_bin,
+	output_path: sc_rules,
+	mode: 'tproxy_redirect',
+	uci: sc_uci,
+	access_rules: sc_acl,
+	source_entries: sc_src
+});
+check(sc_apply_after_wan.ok === true && sc_apply_after_wan.unchanged === false &&
+	fs.stat(sc_wan_sets) == null,
+	'existing wan_sets.nft prevents stale unchanged=true skip and gets unlinked by apply_rules');
+
+let sc_apply_clean_noop = nft.apply_rules({
+	nft_bin: nft_bin,
+	output_path: sc_rules,
+	mode: 'tproxy_redirect',
+	uci: sc_uci,
+	access_rules: sc_acl,
+	source_entries: sc_src
+});
+check(sc_apply_clean_noop.ok === true && sc_apply_clean_noop.unchanged === true,
+	'apply_rules resumes fast-skipping once sidecar nft files are unlinked');
+check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up sidecar test table');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

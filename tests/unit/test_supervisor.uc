@@ -710,4 +710,67 @@ check(common.read_state(state_file)?.state == 'lockdown' &&
 	dm_locked?.server?.[0] == '127.0.0.1#5353',
 	'boot-time lockdown with dns.mode=singbox backs up dhcp and sets noresolv=1 -> 127.0.0.1#5353 to prevent ISP DNS leaks');
 
+// 12. Track 1 regressions: supervisor flushes modified/removed domain IPs on BOTH --fail-handler AND --prepare-start (recovering from lockdown) while preserving unchanged domain sets
+function write_dom_flush_uci(r_keep_dom, r_mut_doms, dns_mode_val) {
+	let dom_lines = '';
+	for (let d in r_mut_doms)
+		dom_lines += "\tlist domains '" + d + "'\n";
+	let text =
+		"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
+		"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+		"config dns 'dns'\n\toption mode '" + dns_mode_val + "'\n\toption singbox_dns_port '5353'\n\n" +
+		"config core 'core'\n\toption bin_path '" + singbox_bin + "'\n\n" +
+		"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
+		"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
+		"config access_rule 'r_keep'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains '" + r_keep_dom + "'\n\toption policy 'bypass'\n\n" +
+		"config access_rule 'r_mut'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n" + dom_lines + "\toption policy 'bypass'\n";
+	return common.atomic_write(conf_dir + '/nimbus', text, 0644);
+}
+
+let live_dom_env = {
+	...hp_dns_env,
+	NIMBUS_NFT_CHECK_ONLY: '0',
+	NIMBUS_DNSMASQ_BIN: '/nonexistent/dnsmasq',
+	NIMBUS_LIST_SETS_FILE: list_sets_file,
+	NIMBUS_WAN_SETS_FILE: wan_sets_file
+};
+check(run_sup_cmd('--stop', live_dom_env) == 0, 'clean stop before live domain flush regression test');
+check(write_dom_flush_uci('keep.example.com', [ 'stay.example.com', 'dropme.example.com' ], 'none'),
+	'seed UCI with r_keep and r_mut domain bypass rules');
+check(run_sup_cmd('--prepare-start', live_dom_env) == 0, 'live --prepare-start loads dom_r_keep_v4 and dom_r_mut_v4');
+
+check(system([ '/usr/sbin/nft', 'add', 'element', 'inet', 'nimbus', 'dom_r_keep_v4', '{ 198.51.100.11 timeout 2h }' ]) == 0 &&
+	system([ '/usr/sbin/nft', 'add', 'element', 'inet', 'nimbus', 'dom_r_mut_v4', '{ 198.51.100.22 timeout 2h }' ]) == 0,
+	'populate live dom_r_keep_v4 (198.51.100.11) and dom_r_mut_v4 (198.51.100.22)');
+
+// Remove dropme.example.com from r_mut, then trigger --fail-handler (e.g. failed reload entering lockdown):
+// dom_r_mut_v4 MUST be flushed in lockdown so 198.51.100.22 cannot bypass lockdown, while dom_r_keep_v4 MUST stay!
+check(write_dom_flush_uci('keep.example.com', [ 'stay.example.com' ], 'none'),
+	'remove dropme.example.com from r_mut before --fail-handler');
+check(run_sup_cmd('--fail-handler', live_dom_env) == 0, 'live --fail-handler enters lockdown after domain removal');
+
+let dom_keep_json = work_dir + '/dom_keep_lock.json';
+let dom_mut_json = work_dir + '/dom_mut_lock.json';
+check(system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus dom_r_keep_v4 > "' + dom_keep_json + '"' ]) == 0 &&
+	system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus dom_r_mut_v4 > "' + dom_mut_json + '"' ]) == 0,
+	'query dom_r_keep_v4 and dom_r_mut_v4 in lockdown');
+check(index(fs.readfile(dom_keep_json) || '', '198.51.100.11') >= 0 &&
+	index(fs.readfile(dom_mut_json) || '', '198.51.100.22') < 0,
+	'--fail-handler flushes modified r_mut domain IPs while preserving unchanged r_keep domain IPs in lockdown');
+
+// Re-populate dom_r_mut_v4 during lockdown, then modify r_mut again and recover via --prepare-start (is_reload=false!):
+// --prepare-start MUST diff old_state.dom_rule_sigs from lockdown and flush dom_r_mut_v4 while keeping dom_r_keep_v4!
+check(system([ '/usr/sbin/nft', 'add', 'element', 'inet', 'nimbus', 'dom_r_mut_v4', '{ 198.51.100.33 timeout 2h }' ]) == 0,
+	'populate dom_r_mut_v4 (198.51.100.33) while in lockdown');
+check(write_dom_flush_uci('keep.example.com', [ 'fresh.example.com' ], 'none'),
+	'modify r_mut while in lockdown before --prepare-start recovery');
+check(run_sup_cmd('--prepare-start', live_dom_env) == 0, 'recover from lockdown to running via --prepare-start');
+check(system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus dom_r_keep_v4 > "' + dom_keep_json + '"' ]) == 0 &&
+	system([ '/bin/sh', '-c', '/usr/sbin/nft -j list set inet nimbus dom_r_mut_v4 > "' + dom_mut_json + '"' ]) == 0,
+	'query dom_r_keep_v4 and dom_r_mut_v4 after --prepare-start recovery from lockdown');
+check(index(fs.readfile(dom_keep_json) || '', '198.51.100.11') >= 0 &&
+	index(fs.readfile(dom_mut_json) || '', '198.51.100.33') < 0,
+	'--prepare-start recovering from lockdown flushes modified r_mut IPs and preserves unchanged r_keep IPs');
+check(run_sup_cmd('--stop', live_dom_env) == 0, 'clean up live table after domain flush regression test');
+
 printf('test_supervisor.uc: %d assertions passed\n', passed);

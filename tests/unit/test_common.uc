@@ -488,4 +488,27 @@ let sym_log_msg = work_dir + '/sym_log_msg.log';
 fs.symlink(work_dir + '/target.log', sym_log_msg);
 check(common.log_msg('info', 'blocked', sym_log_msg) === false, 'log_msg refuses to follow symlink log path');
 
+// 17. fast_hash_hex & acquire_lock O_CLOEXEC
+let h_short_a = common.fast_hash_hex('rule_1:bypass');
+let h_short_b = common.fast_hash_hex('rule_1:proxy');
+let big_payload = '';
+for (let i = 0; i < 300; i++)
+	big_payload += sprintf('domain-%04d.example.org\n', i);
+let h_big_a = common.fast_hash_hex(big_payload, true);
+let h_big_b = common.fast_hash_hex(big_payload + 'x', true);
+check(length(h_short_a) == 16 && h_short_a != h_short_b &&
+	length(h_big_a) == 16 && h_big_a != h_big_b &&
+	common.fast_hash_hex(big_payload, true) == h_big_a,
+	'fast_hash_hex produces deterministic 16-char digests for both small in-memory and >4KB payloads');
+
+let cloexec_lock_path = work_dir + '/cloexec.lock';
+let cloexec_fh = common.acquire_lock(0, cloexec_lock_path);
+let child_lock_rc = system([
+	'/usr/bin/ucode', '-S', '-e',
+	'import * as fs from "fs"; for (let d in (fs.lsdir("/proc/self/fd") || [])) { let t = fs.readlink("/proc/self/fd/" + d) || ""; if (index(t, "cloexec.lock") >= 0) exit(1); } exit(0);'
+]);
+common.release_lock(cloexec_fh);
+check(cloexec_fh != null && child_lock_rc == 0,
+	'acquire_lock opens lock file with O_CLOEXEC so child processes do not inherit lock fd');
+
 printf('test_common.uc: %d assertions passed\n', passed);

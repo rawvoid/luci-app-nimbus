@@ -1052,19 +1052,10 @@ msgstr ""
 msgid "Enter at least one IPv4/IPv6 address or CIDR."
 msgstr ""
 
-msgid "Invalid IP or CIDR: \"%s\" (default /0 is not allowed)."
-msgstr ""
-
 msgid "Enter at least one port or port range (1–65535)."
 msgstr ""
 
-msgid "Invalid port or range: \"%s\" (expected 1-65535 or start-end)."
-msgstr ""
-
 msgid "Enter at least one valid domain name."
-msgstr ""
-
-msgid "Invalid domain name: \"%s\"."
 msgstr ""
 
 msgid "Please create a list source in the \"List Sources\" tab first."
@@ -1190,12 +1181,6 @@ msgstr ""
 msgid "Specify at least a MAC address or an IP/CIDR."
 msgstr ""
 
-msgid "Invalid MAC address: \"%s\" (expected XX:XX:XX:XX:XX:XX)."
-msgstr ""
-
-msgid "Invalid IP or CIDR: \"%s\"."
-msgstr ""
-
 msgid "LAN device rule saved and applied."
 msgstr ""
 
@@ -1299,36 +1284,6 @@ msgid "Enter one IPv4, IPv6, or CIDR range per line. Comments beginning with \"#
 msgstr ""
 
 msgid "Upload .txt File"
-msgstr ""
-
-msgid "IPv4: %d"
-msgstr ""
-
-msgid "IPv6: %d"
-msgstr ""
-
-msgid "Ignored / Comments: %d"
-msgstr ""
-
-msgid "Invalid: %d"
-msgstr ""
-
-msgid "Unrecognized Lines (skipped):"
-msgstr ""
-
-msgid "Line %d: %s"
-msgstr ""
-
-msgid "(empty)"
-msgstr ""
-
-msgid "Cleaned list entries copied to clipboard."
-msgstr ""
-
-msgid "Copy Cleaned"
-msgstr ""
-
-msgid "Cleaned Preview: %s"
 msgstr ""
 
 msgid "e.g. Custom Direct / Ad Domains"

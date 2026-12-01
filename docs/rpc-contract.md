@@ -11,7 +11,7 @@
 - **非阻塞与并发安全**：
   - `rpcd-mod-ucode` 运行在 `rpcd` 单线程 `uloop` 主循环内，**严禁阻塞等锁或同步执行长耗时外部命令**。
   - 所有写方法均须先以非阻塞 `f.lock('xn')` 获取 `/var/run/nimbus/nimbus.lock`；若锁被占用，立即返回 `code: "E_LOCKED"`。
-  - 长耗时操作（`service_action`、`profile_save`、`profile_preview`、`profile_update`、`list_update`、`core_check_update`、`composer_preview`、`composer_save`）通过 `uloop.process` + 延迟 `req.reply()` 异步派发子进程执行；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
+  - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()` 异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`service_action`、`profile_preview`、`profile_save`、`profile_update`、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
 - **文件名安全校验**：
   - Profile / Composer 文件名必须匹配 `^[A-Za-z0-9._-]+\.json$`，分别固定映射至 `/etc/nimbus/profiles/` 与 `/etc/nimbus/composers/`。
   - 本地列表源文件名必须匹配 `^[A-Za-z0-9._-]+\.txt$`，固定映射至 `/etc/nimbus/lists/local/`。
@@ -38,8 +38,8 @@
 
 ## 2. 服务状态与控制接口
 
-### 2.1 `status`（只读）
-聚合 `/var/run/nimbus/state.json`（`0600`，不含明文密钥）、`/var/run/nimbus/sing-box.pid`、`/proc/<pid>/status`、`nft -j list counters table inet nimbus` 与内核二进制状态。
+### 2.1 `status`（只读，缓存未命中/运行态探测异步非阻塞派发）
+聚合 `/var/run/nimbus/state.json`（`0600`，不含明文密钥）、`/var/run/nimbus/access_cache.json`（`0600`）、`/var/run/nimbus/sing-box.pid`、`/proc/<pid>/status`；当服务处于运行/`lockdown` 态或缓存未命中需探测 `nft -j list counters table inet nimbus`、内核版本、`dnsmasq` 能力与访问控制摘要时，自动通过 `uloop.process` 派发 `rpc_worker.uc` 异步执行。
 
 - **请求**：`{}`
 - **响应**：
@@ -342,6 +342,7 @@
       "id": "main_sub",
       "status": "updated",
       "changed": true,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "size_bytes": 25120,
       "mtime": 1795190000,
       "error": null
@@ -349,7 +350,7 @@
   ]
 }
 ```
-> `status` 枚举：`"updated"` | `"unchanged"` | `"failed"`。
+> `status` 枚举：`"updated"` | `"unchanged"` | `"failed"`（成功或无变化条目附带文件 `sha256` 摘要；任一目标订阅失败时顶层返回 `ok: false` 并携带首个失败原因的 `code` 与 `error`）。
 
 ---
 
@@ -509,7 +510,7 @@
 ```
 
 ### 3.13 `composer_save`（写，异步非阻塞派发）
-校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 且内核存在时先走 Stage A + Stage B 与 `sing-box check`；`SHA256` 一致时不写盘；仅当 `reload == true` 且 `section_id == global.active_profile` 且服务处于运行/`lockdown` 态时触发平滑重载。
+校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 且内核存在时先走 Stage A + Stage B 与 `sing-box check`；规范化 JSON 文本内容与磁盘一致时不写盘；仅当 `reload == true` 且 `section_id == global.active_profile` 且服务处于运行/`lockdown` 态时触发平滑重载。
 
 - **请求**：`{ "section_id": "main_composer", "name": "Main Composer", "composer": { ... }, "composer_json": "", "validate": true, "reload": false }`
 > 请求支持传入 `composer` 对象或 `composer_json`（JSON 字符串，上限 `256KB`）；优先解析 `composer_json`，确保 RFC 7396 `null` 字段完整穿透 OpenWrt `rpcd` `blobmsg`；响应亦按需附带规范化后的 `composer_json` 字符串。
@@ -547,10 +548,10 @@
 
 ## 4. 访问控制与列表源管理接口（纯 RPC 驱动，100% 内核态热更新）
 
-所有访问控制修改均不触碰 `/var/run/nimbus/config.json`、不重启 `sing-box`；当服务处于 `running` 或 `lockdown` 态时通过后台异步 Worker 原子刷新 `table inet nimbus` 并按 `SHA256` 差分同步 `dnsmasq`。
+所有访问控制修改均不触碰 `/var/run/nimbus/config.json`、不重启 `sing-box`；当服务处于 `running` 或 `lockdown` 态时通过后台异步 Worker（`rpc_worker.uc`）原子刷新 `table inet nimbus`，并通过文本内容直接比对按需同步 `dnsmasq`（`99-nimbus-acl.conf` 内容未变时不触碰）。
 
-### 4.1 `access_status`（只读）
-返回全局 `access` 策略、`dnsmasq` `nftset` 编译能力探测结果、按优先级排序的全部 `access_rule` 与 `lan_device` 条目，以及全部 `list_source` 统计与被引用关系。
+### 4.1 `access_status`（只读，缓存未命中异步非阻塞派发）
+返回全局 `access` 策略、`dnsmasq` `nftset` 编译能力探测结果、按优先级排序的全部 `access_rule` 与 `lan_device` 条目，以及全部 `list_source` 统计与被引用关系（命中 `/var/run/nimbus/access_cache.json` 时直接返回，未命中时经 `uloop.process` 派发 `rpc_worker.uc` 异步统计并回填缓存）。
 
 - **请求**：`{}`
 - **响应**：
@@ -700,8 +701,8 @@
 ```
 - **响应**：`{ "ok": true, "target": "rule", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
 
-### 4.8 `list_source_save`（写，异步热更新）
-新建或更新 UCI `config list_source` 元数据（支持 `format: "ip" | "domain"`）；新建 `type='local'` 源时自动创建空 `.txt` 文件；若已有规则引用该源且尝试将 `format` 改为 `'domain'` 但引用规则 `proto != 'all'`，返回 `E_CONFLICT`；若已有非空本地文件不兼容目标 `format`，返回 `E_VALIDATE_FAILED`。当新建或修改未被任何生效规则引用的 `list_source` 时，`table inet nimbus` 保持不变且保留流量计数器（`hot_reloaded: false`）。
+### 4.8 `list_source_save`（写，本地列表校验与热更新异步派发）
+新建或更新 UCI `config list_source` 元数据（支持 `format: "ip" | "domain"`）；新建 `type='local'` 源时自动创建空 `.txt` 文件；若已有规则引用该源且尝试将 `format` 改为 `'domain'` 但引用规则 `proto != 'all'`，返回 `E_CONFLICT`；若已有非空本地文件需校验兼容性，经 `rpc_worker.uc` 异步解析校验（不兼容目标 `format` 返回 `E_VALIDATE_FAILED`）并在提交后异步热刷新数据面。当新建或修改未被任何生效规则引用的 `list_source` 时，`table inet nimbus` 保持不变且保留流量计数器（`hot_reloaded: false`）。
 
 - **请求**：
 ```json
@@ -734,8 +735,8 @@
 }
 ```
 
-### 4.10 `list_save`（写，异步热更新）
-按已注册 `type='local'` 的关联 `list_source` 的 `format`（`ip` 或 `domain`；未注册文件名返回 `E_NOT_FOUND`）严格校验并保存本地列表文件（支持直传 `content` 上限 `256KB` 或 `from_upload: true` 从 `/tmp/nimbus-upload.txt` 导入）。通过后仅在内容变化时原子落盘并触发数据面热刷新。
+### 4.10 `list_save`（写，异步解析校验与热更新）
+经 `rpc_worker.uc` 异步按已注册 `type='local'` 的关联 `list_source` 的 `format`（`ip` 或 `domain`；未注册文件名返回 `E_NOT_FOUND`）严格校验并保存本地列表文件（支持直传 `content` 上限 `256KB` 或 `from_upload: true` 从 `/tmp/nimbus-upload.txt` 导入）。通过后仅在文本内容变化时原子落盘并触发数据面热刷新。
 
 - **请求**：
 ```json
@@ -778,21 +779,24 @@
 - **响应**：`{ "ok": true, "section_id": "unused_list", "hot_reloaded": false, "dns_reloaded": false, "warnings": [] }`
 
 ### 4.12 `list_update`（写，异步非阻塞派发）
-通过 `uloop.process` 调用 `list_updater.uc` 立即拉取指定或全部已启用的 `type='url'` 远程列表源（按各自 `format` 校验），仅在 `SHA256` 变化时更新缓存，并按需刷新 `nftables` Set 与 `dnsmasq`。
+通过 `uloop.process` 调用 `rpc_worker.uc` -> `list_updater.uc` 立即拉取指定或全部已启用的 `type='url'` 远程列表源（按各自 `format` 校验），仅在 `SHA256` 变化时更新缓存，并按需刷新 `nftables` Set 与 `dnsmasq`。
 
 - **请求**：`{ "section_id": "cn_ipv4" }`（省略或为空字符串时更新全部已启用远程源）
 - **响应**：
 ```json
 {
   "ok": true,
+  "all_succeeded": true,
   "hot_reloaded": true,
   "dns_reloaded": false,
+  "warnings": [],
   "results": [
     {
       "id": "cn_ipv4",
       "format": "ip",
       "status": "updated",
       "changed": true,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "v4_count": 3903,
       "v6_count": 0,
       "domain_count": 0,
@@ -801,6 +805,9 @@
   ]
 }
 ```
+> - `status` 枚举：`"updated"` | `"unchanged"` | `"failed"`（成功或缓存未变条目附带 `sha256` 摘要）。
+> - `all_succeeded`：全部目标源成功时为 `true`，任一目标源失败时为 `false`。批量更新（未传单条 `section_id`）若有部分源成功、部分源失败，顶层返回 `ok: true, all_succeeded: false` 并对已更新源完成热重载；当**全部**目标源均失败（或单条指定 `section_id` 失败、或热重载失败）时，顶层返回 `ok: false`（附带 `code`、`error`、`all_succeeded: false` 与 `results`）。
+> - `warnings`：本次触发访问控制热重载时产生的诊断警告（如 `MAX_ACL_DOMAINS` 域名截断提示或 `dnsmasq` 缺失 `nftset` 提示；未触发重载时为 `[]`）。
 
 ---
 
@@ -808,8 +815,8 @@
 
 因跨网络下载大体积二进制可能超过 `uhttpd`/`ubus` 单次请求超时，`core_install` 采用**后台异步任务 + 轮询状态文件（`/var/run/nimbus/core_task.json`）**模式。
 
-### 5.1 `core_info`（只读）
-返回本机架构映射、已安装内核信息与关键挂载点可用空间。
+### 5.1 `core_info`（只读，异步非阻塞派发）
+通过 `uloop.process` 派发 `rpc_worker.uc` 异步探测并返回本机架构映射、已安装内核信息与关键挂载点可用空间。
 
 - **请求**：`{}`
 - **响应**：

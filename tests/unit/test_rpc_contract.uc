@@ -654,8 +654,8 @@ let lsave_dom_ok = call_rpc('list_save', {
 	content: '0.0.0.0 ads.bad.example\n||tracker.bad.example^\n'
 });
 check(lsave_dom_ok.ok === true && lsave_dom_ok.format == 'domain' &&
-	lsave_dom_ok.domain_count == 2 && lsave_dom_ok.hot_reloaded === true,
-	'list_save(format=domain) parses hosts & Adblock domains and hot reloads');
+	lsave_dom_ok.domain_count == 2 && lsave_dom_ok.hot_reloaded === false,
+	'list_save(format=domain) parses hosts & Adblock domains and skips reload when not yet referenced');
 
 let lread_ok = call_rpc('list_read', { filename: 'custom_direct.txt' });
 check(lread_ok.ok === true && index(lread_ok.content, '1.1.8.0/24') >= 0, 'list_read returns saved list content');
@@ -688,6 +688,13 @@ let ar_dom = call_rpc('access_rule_save', {
 check(ar_port.ok === true && ar_port.section_id == 'rule_bt_direct' &&
 	ar_list_ip.ok === true && ar_list_url.ok === true && ar_dom.ok === true,
 	'access_rule_save creates port, IP list, and domain list rules and hot reloads');
+
+let lsave_dom_ref = call_rpc('list_save', {
+	filename: 'ad_domains.txt',
+	content: '0.0.0.0 ads.bad.example\n||tracker.bad.example^\n||extra.bad.example^\n'
+});
+check(lsave_dom_ref.ok === true && lsave_dom_ref.domain_count == 3 && lsave_dom_ref.hot_reloaded === true,
+	'list_save(format=domain) triggers hot reload via rpc_worker when referenced by an active rule');
 
 // Switching custom_direct to format='domain' while referenced by proto='tcp' rule must fail with E_CONFLICT
 let ls_fmt_conflict = call_rpc('list_source_save', {
@@ -1586,5 +1593,211 @@ check(reord_e2e.ok === true && reord_e2e.target == 'rule' && reord_e2e.hot_reloa
 	join(',', after_rule_ids) == join(',', reversed_rule_ids) &&
 	index(applied_script_reord, 'counter tcp_proxied { packets 987 bytes 654321 }') >= 0,
 	'access_reorder(target=rule) executes end-to-end via rpc_worker.uc, updates order, and preserves counters');
+
+// 15. Track 2 RPC hardening regressions: dnsmasq binary stat invalidation, >256KB upload list_save, status fallback, & core_install crash recovery
+
+// 15.1 dnsmasq binary stat invalidates cached dnsmasq_nftset & reload_access_async never poisons dnsmasq_nftset from stale state.json
+let mock_dnsmasq_bin = work_dir + '/mock-dnsmasq.sh';
+check(common.atomic_write(mock_dnsmasq_bin,
+	'#!/bin/sh\n' +
+	'if [ "$1" = "--version" ]; then\n' +
+	'\techo "Dnsmasq version 2.90"\n' +
+	'\techo "Compile time options: IPv6 GNU-getopt no-DBus"\n' +
+	'fi\n' +
+	'exit 0\n',
+	0755), 'create mock minimal dnsmasq without nftset');
+
+rpc_cfg.dnsmasq_has_nftset = null;
+rpc_cfg.dnsmasq_bin = mock_dnsmasq_bin;
+
+let ar_dom_byp = call_rpc('access_rule_save', {
+	name: 'Domain Bypass Capability Test',
+	enabled: true,
+	match_type: 'domain',
+	proto: 'all',
+	domains: 'nftset-probe.example.com',
+	policy: 'bypass'
+});
+let st_no_nftset = call_rpc('status', {});
+let astat_no_nftset = call_rpc('access_status', {});
+check(ar_dom_byp.ok === true &&
+	length(filter(ar_dom_byp.warnings || [], (w) => index(w, 'lacks nftset support') >= 0)) == 1 &&
+	st_no_nftset.access.dnsmasq_nftset === false &&
+	astat_no_nftset.capabilities.dnsmasq_nftset === false,
+	'minimal dnsmasq binary is probed as nftset=false across reload_access_async, status, and access_status');
+
+// Replace mock_dnsmasq_bin in-place (new inode via atomic_write) with dnsmasq-full supporting nftset while state.json still has dnsmasq_nftset: false
+check(common.atomic_write(mock_dnsmasq_bin,
+	'#!/bin/sh\n' +
+	'if [ "$1" = "--version" ]; then\n' +
+	'\techo "Dnsmasq version 2.90 (dnsmasq-full)"\n' +
+	'\techo "Compile time options: IPv6 GNU-getopt no-DBus nftset"\n' +
+	'fi\n' +
+	'exit 0\n',
+	0755), 'upgrade mock dnsmasq to dnsmasq-full with nftset');
+
+let ap_after_upgrade = call_rpc('access_policy_save', {
+	enabled: true,
+	default_policy: 'proxy',
+	lan_device_mode: 'default_proxy',
+	auto_update: true,
+	update_cron: '15 3 * * *'
+});
+let acl_conf_txt = fs.readfile(acl_conf_dir + '/' + common.DNSMASQ_ACL_FILENAME) || '';
+let st_with_nftset = call_rpc('status', {});
+let astat_with_nftset = call_rpc('access_status', {});
+check(ap_after_upgrade.ok === true &&
+	length(filter(ap_after_upgrade.warnings || [], (w) => index(w, 'lacks nftset support') >= 0)) == 0 &&
+	index(acl_conf_txt, 'nftset=/nftset-probe.example.com/') >= 0 &&
+	st_with_nftset.access.dnsmasq_nftset === true &&
+	astat_with_nftset.capabilities.dnsmasq_nftset === true,
+	'installing dnsmasq-full invalidates dnsmasq_sig immediately via fs.stat without stale state.json poisoning');
+
+// Remove dnsmasq-full binary -> status & access_status immediately reflect dnsmasq_nftset=false
+fs.unlink(mock_dnsmasq_bin);
+let st_removed_dnsmasq = call_rpc('status', {});
+let astat_removed_dnsmasq = call_rpc('access_status', {});
+check(st_removed_dnsmasq.access.dnsmasq_nftset === false &&
+	astat_removed_dnsmasq.capabilities.dnsmasq_nftset === false,
+	'removing dnsmasq-full immediately invalidates cached dnsmasq_nftset to false');
+
+check(call_rpc('access_rule_delete', { section_id: ar_dom_byp.section_id }).ok === true, 'cleanup ar_dom_byp');
+rpc_cfg.dnsmasq_bin = null;
+rpc_cfg.dnsmasq_has_nftset = true;
+
+// 15.2 Async list_save(from_upload: true) handles >256KB uploaded list off-thread via rpc_worker.uc
+let large_upload_lines = [];
+for (let i = 0; i < 16000; i++) {
+	let b2 = int(i / 256, 10) + 1;
+	let b3 = i % 256;
+	push(large_upload_lines, sprintf('49.%d.%d.1 # padding comment to exceed 256KB direct ubus limit', b2, b3));
+}
+let large_upload_txt = join('\n', large_upload_lines) + '\n';
+check(length(large_upload_txt) > common.MAX_DIRECT_TEXT_BYTES, 'large upload list exceeds 256KB direct ubus limit');
+check(common.atomic_write(upload_list_path, large_upload_txt, 0600), 'stage >256KB upload_list_path');
+
+let ls_large_up = call_rpc('list_save', {
+	filename: 'big_custom.txt',
+	from_upload: true
+});
+check(ls_large_up.ok === true &&
+	ls_large_up.v4_count == 16000 &&
+	ls_large_up.hot_reloaded === true &&
+	fs.stat(upload_list_path) == null,
+	'async list_save(from_upload=true) parses >256KB list in rpc_worker, hot-reloads referenced IP set, and unlinks upload file');
+
+// 15.3 status fallback when probe_res is null preserves UCI access.enabled=false & default_policy='bypass'
+check(call_rpc('access_policy_save', {
+	enabled: false,
+	default_policy: 'bypass',
+	lan_device_mode: 'default_bypass',
+	auto_update: false,
+	update_cron: '15 3 * * *'
+}).ok === true, 'set access.enabled=false and default_policy=bypass');
+fs.unlink(access_cache_file);
+check(common.write_state({ state: 'stopped', warnings: [], last_error: null }, state_file),
+	'seed stopped state without access summary');
+
+let saved_ucode_for_fb = rpc_cfg.ucode_bin;
+rpc_cfg.ucode_bin = '/nonexistent/ucode_status_fallback';
+let st_fb = call_rpc('status', {});
+rpc_cfg.ucode_bin = saved_ucode_for_fb;
+check(st_fb.ok === true &&
+	st_fb.access.enabled === false &&
+	st_fb.access.default_policy == 'bypass' &&
+	st_fb.access.lan_device_mode == 'default_bypass',
+	'status fallback reads uci_cfg.access instead of fabricating enabled=true/default_policy=proxy when probe fails');
+
+// Verify status reuses st.composer synchronously when running, and computes composer_summary in status_probe when stopped
+set_active_profile(cc_main.section_id);
+rpc_cfg.skip_nft = true;
+check(common.write_state({
+	state: 'running',
+	active_profile: cc_main.section_id,
+	core: { bin_path: singbox_bin, version: '1.14.4' },
+	composer: {
+		initialized: true,
+		enabled_sources: 1,
+		extracted_nodes: 99,
+		groups: 1,
+		manual_outbounds: 1,
+		inbounds: 0,
+		dns_servers: 1,
+		route_rules: 0,
+		rule_sets: 0
+	},
+	access: {
+		enabled: false,
+		default_policy: 'bypass',
+		lan_device_mode: 'default_bypass',
+		rule_count: 0,
+		device_count: 0,
+		source_count: 0,
+		v4_count: 0,
+		v6_count: 0,
+		domain_count: 0,
+		dnsmasq_nftset: true
+	},
+	warnings: [],
+	last_error: null
+}, state_file), 'seed running state with cached st.composer');
+
+rpc_cfg.ucode_bin = '/nonexistent/ucode_must_not_run_for_cached_composer';
+let st_cached_comp = rpc.status.call({ args: {}, reply: () => {} });
+rpc_cfg.ucode_bin = saved_ucode_for_fb;
+check(type(st_cached_comp) == 'object' && st_cached_comp.ok === true &&
+	st_cached_comp.active_kind == 'composer' &&
+	st_cached_comp.composer?.extracted_nodes == 99,
+	'status reuses st.composer synchronously on rpcd without re-running compose() or spawning worker');
+
+check(common.write_state({
+	state: 'stopped',
+	core: { bin_path: singbox_bin, version: '1.14.4' },
+	warnings: [],
+	last_error: null
+}, state_file), 'seed stopped state without st.composer');
+let st_stopped_comp = call_rpc('status', {});
+check(st_stopped_comp.ok === true &&
+	st_stopped_comp.state == 'stopped' &&
+	st_stopped_comp.active_kind == 'composer' &&
+	st_stopped_comp.composer?.initialized === true,
+	'stopped status computes composer_summary off-thread via status_probe in rpc_worker.uc');
+
+// 15.4 core_install worker crash recovery marks core_task.json failed & unlocks write RPCs immediately
+let crash_worker_bin = work_dir + '/mock-crash-ucode.sh';
+check(common.atomic_write(crash_worker_bin, '#!/bin/sh\nexit 137\n', 0755), 'create mock crashing worker binary');
+check(common.atomic_write(upload_bin_path, 'mockpayload', 0600), 'stage upload_bin_path for crash test');
+
+rpc_cfg.ucode_bin = crash_worker_bin;
+let cinst_crash = call_rpc('core_install', { source: 'upload' });
+check(cinst_crash.ok === true && cinst_crash.started === true, 'core_install starts crashing worker');
+
+let crashed_task = null;
+let crash_polls = 0;
+function poll_crashed_task() {
+	crash_polls++;
+	let ts = call_rpc('core_task_status', {});
+	if (ts.state == 'failed' || ts.state == 'done' || crash_polls >= 50) {
+		crashed_task = ts;
+		uloop.end();
+		return;
+	}
+	uloop.timer(30, poll_crashed_task);
+}
+uloop.timer(30, poll_crashed_task);
+uloop.run();
+rpc_cfg.ucode_bin = saved_ucode_for_fb;
+fs.unlink(upload_bin_path);
+
+let raw_crashed_task = common.read_json(core_task_file);
+check(crashed_task != null &&
+	crashed_task.state == 'failed' &&
+	index(crashed_task.error || '', 'core install worker exited with code 137') >= 0 &&
+	raw_crashed_task?.code == common.ERR_INTERNAL,
+	'crashed core_install worker transitions core_task.json to failed with E_INTERNAL and exit code');
+
+let write_after_crash = call_rpc('log_clear', {});
+check(write_after_crash.ok === true,
+	'write RPCs are immediately unlocked after core_install worker crash without 120s lockout');
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

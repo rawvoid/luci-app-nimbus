@@ -177,18 +177,19 @@ return view.extend({
 			};
 		}
 
-		function refreshStatus(resetDraft) {
-			if (resetDraft)
-				policyDraft = {};
+		function refreshStatus() {
 			return nimbusApi.accessStatus().then(function(res) {
 				if (!res || res.ok === false) {
 					nimbusApi.notifyError(res);
+					renderAll();
 					return;
 				}
 				statusData = res;
+				policyDraft = {};
 				renderAll();
 			}).catch(function(err) {
 				nimbusApi.notifyError(err);
+				renderAll();
 			});
 		}
 
@@ -255,6 +256,9 @@ return view.extend({
 		}
 
 		function savePolicyPatch(patch, successMsg) {
+			if (busy)
+				return Promise.resolve(false);
+
 			var cur = statusData.access || {};
 			var cronExpr = ('update_cron' in patch)
 				? String(patch.update_cron || '').trim()
@@ -272,9 +276,17 @@ return view.extend({
 				update_cron: cronExpr
 			};
 
+			Object.keys(patch).forEach(function(k) {
+				policyDraft[k] = patch[k];
+			});
+			busy = true;
+			renderActiveTab();
+
 			return nimbusApi.accessPolicySave(next).then(function(res) {
+				busy = false;
 				if (!res || res.ok === false) {
 					nimbusApi.notifyError(res);
+					renderActiveTab();
 					return false;
 				}
 				Object.keys(patch).forEach(function(k) {
@@ -286,7 +298,9 @@ return view.extend({
 					: _('Access control policy saved.')));
 				return refreshStatus().then(function() { return true; });
 			}).catch(function(err) {
+				busy = false;
 				nimbusApi.notifyError(err);
+				renderActiveTab();
 				return false;
 			});
 		}
@@ -360,7 +374,7 @@ return view.extend({
 			var nameInput = E('input', {
 				'type': 'text',
 				'class': 'cbi-input-text',
-				'value': r.name || '',
+				'value': (r && (r.name || r.id)) || '',
 				'placeholder': _('e.g. BT Ports Direct / Block Ads')
 			});
 			var enabledCb = E('input', {
@@ -585,7 +599,7 @@ return view.extend({
 			runBusyMutation(function() {
 				return nimbusApi.accessRuleSave({
 					section_id: rule.id,
-					name: rule.name,
+					name: rule.name || rule.id,
 					enabled: !rule.enabled,
 					match_type: rule.match_type,
 					proto: rule.proto,
@@ -697,7 +711,7 @@ return view.extend({
 						'type': 'button',
 						'class': 'btn cbi-button',
 						'disabled': busy ? 'disabled' : null,
-						'click': function() { refreshStatus(true); }
+						'click': function() { refreshStatus(); }
 					}, _('Refresh'))
 				]),
 				E('small', { 'style': 'opacity:0.8;' }, _('Evaluated top-to-bottom (First-Match Wins).'))
@@ -973,7 +987,7 @@ return view.extend({
 						'type': 'button',
 						'class': 'btn cbi-button',
 						'disabled': busy ? 'disabled' : null,
-						'click': function() { refreshStatus(true); }
+						'click': function() { refreshStatus(); }
 					}, _('Refresh'))
 				]),
 				E('small', { 'style': 'opacity:0.8;' }, _('Evaluated top-to-bottom before Traffic Rules (First-Match Wins).'))
@@ -1080,17 +1094,30 @@ return view.extend({
 		}
 
 		function handleUploadList(src, btn, onDone) {
-			nimbusApi.uploadListFile(btn).then(function() {
+			if (busy)
+				return;
+			busy = true;
+			if (btn)
+				btn.disabled = true;
+
+			return Promise.resolve().then(function() {
+				return nimbusApi.uploadListFile(btn);
+			}).then(function() {
+				renderActiveTab();
 				return nimbusApi.listSave({
 					filename: src.filename,
 					from_upload: true
 				});
 			}).then(function(res) {
+				busy = false;
+				if (btn)
+					btn.disabled = false;
 				if (!res || res.ok === false) {
 					if (res && Array.isArray(res.invalid_lines) && res.invalid_lines.length > 0)
 						showInvalidUploadModal(src.filename, res);
 					else
 						nimbusApi.notifyError(res);
+					renderActiveTab();
 					return;
 				}
 				notifyReloadWarnings(res);
@@ -1100,6 +1127,10 @@ return view.extend({
 						onDone(res);
 				});
 			}).catch(function(err) {
+				busy = false;
+				if (btn)
+					btn.disabled = false;
+				renderActiveTab();
 				if (!nimbusApi.isUploadCancelled(err))
 					nimbusApi.notifyError(err);
 			});
@@ -1144,6 +1175,8 @@ return view.extend({
 				updateByteCount();
 
 				saveBtn.addEventListener('click', function() {
+					if (busy)
+						return;
 					errBox.hide();
 					var raw = textarea.value;
 					if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
@@ -1151,12 +1184,14 @@ return view.extend({
 						return;
 					}
 
+					busy = true;
 					saveBtn.disabled = true;
 					nimbusApi.listSave({
 						filename: src.filename,
 						content: raw,
 						from_upload: false
 					}).then(function(sres) {
+						busy = false;
 						saveBtn.disabled = false;
 						if (!sres || sres.ok === false) {
 							errBox.showNode(renderInvalidLinesBox(sres));
@@ -1167,6 +1202,7 @@ return view.extend({
 						nimbusApi.notifySuccess(formatSavedListNotice(src.filename, sres));
 						return refreshStatus();
 					}).catch(function(err) {
+						busy = false;
 						saveBtn.disabled = false;
 						errBox.showMsg(nimbusApi.formatError(err));
 					});
@@ -1353,6 +1389,8 @@ return view.extend({
 						errs.push('%s: %s'.format(r.id, r.error || _('failed')));
 					}
 				});
+				if (res && res.ok !== false)
+					notifyReloadWarnings(res);
 				if (!res || (res.ok === false && failed === 0)) {
 					nimbusApi.notifyError(res);
 				} else if (failed > 0 || res.all_succeeded === false) {
@@ -1449,7 +1487,7 @@ return view.extend({
 						'type': 'button',
 						'class': 'btn cbi-button',
 						'disabled': busy ? 'disabled' : null,
-						'click': function() { refreshStatus(true); }
+						'click': function() { refreshStatus(); }
 					}, _('Refresh'))
 				]),
 				busy ? E('span', { 'class': 'spinning' }, _('Updating...')) : ''

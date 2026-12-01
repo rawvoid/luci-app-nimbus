@@ -455,7 +455,7 @@ msgid "No nodes matched this provider binding."
 msgstr "此配置源绑定未匹配到任何节点。"
 
 msgid "Preview"
-msgstr "清洗预览"
+msgstr "预览"
 
 msgid "Remove"
 msgstr "移除"
@@ -1057,20 +1057,11 @@ msgstr "必须填写规则名称。"
 msgid "Enter at least one IPv4/IPv6 address or CIDR."
 msgstr "请至少填写一条 IPv4/IPv6 地址或 CIDR 网段。"
 
-msgid "Invalid IP or CIDR: \"%s\" (default /0 is not allowed)."
-msgstr "无效的 IP 或 CIDR：“%s”（不允许默认路由 /0）。"
-
 msgid "Enter at least one port or port range (1–65535)."
 msgstr "请至少填写一个端口或端口范围（1–65535）。"
 
-msgid "Invalid port or range: \"%s\" (expected 1-65535 or start-end)."
-msgstr "无效的端口或端口段：“%s”（格式应为 1-65535 或 起始-结束）。"
-
 msgid "Enter at least one valid domain name."
 msgstr "请至少填写一个合法域名。"
-
-msgid "Invalid domain name: \"%s\"."
-msgstr "无效的域名：“%s”。"
 
 msgid "Please create a list source in the \"List Sources\" tab first."
 msgstr "请先在“列表源”标签页中创建一个列表源。"
@@ -1195,12 +1186,6 @@ msgstr "-- 从已发现的局域网设备快速填充 --"
 msgid "Specify at least a MAC address or an IP/CIDR."
 msgstr "MAC 地址与 IP/CIDR 至少需填写一项。"
 
-msgid "Invalid MAC address: \"%s\" (expected XX:XX:XX:XX:XX:XX)."
-msgstr "无效的 MAC 地址：“%s”（格式应为 XX:XX:XX:XX:XX:XX）。"
-
-msgid "Invalid IP or CIDR: \"%s\"."
-msgstr "无效的 IP 或 CIDR：“%s”。"
-
 msgid "LAN device rule saved and applied."
 msgstr "局域网设备规则已保存并实时生效。"
 
@@ -1305,36 +1290,6 @@ msgstr "每行填写一条 IPv4、IPv6 或 CIDR 网段；支持 \"#\"、\";\" �
 
 msgid "Upload .txt File"
 msgstr "上传 .txt 文件"
-
-msgid "IPv4: %d"
-msgstr "IPv4: %d"
-
-msgid "IPv6: %d"
-msgstr "IPv6: %d"
-
-msgid "Ignored / Comments: %d"
-msgstr "已忽略 / 注释行: %d"
-
-msgid "Invalid: %d"
-msgstr "无效行: %d"
-
-msgid "Unrecognized Lines (skipped):"
-msgstr "未识别行（已跳过）:"
-
-msgid "Line %d: %s"
-msgstr "第 %d 行: %s"
-
-msgid "(empty)"
-msgstr "（空）"
-
-msgid "Cleaned list entries copied to clipboard."
-msgstr "清洗后的列表条目已复制到剪贴板。"
-
-msgid "Copy Cleaned"
-msgstr "复制清洗结果"
-
-msgid "Cleaned Preview: %s"
-msgstr "清洗预览: %s"
 
 msgid "e.g. Custom Direct / Ad Domains"
 msgstr "例如：自定义直连 / 广告域名列表"

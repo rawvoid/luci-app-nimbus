@@ -131,6 +131,7 @@ define Package/nimbus/install
 	$(INSTALL_DATA) ./files/usr/share/nimbus/list_updater.uc $(1)/usr/share/nimbus/list_updater.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/profile_updater.uc $(1)/usr/share/nimbus/profile_updater.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/core_manager.uc $(1)/usr/share/nimbus/core_manager.uc
+	$(INSTALL_DATA) ./files/usr/share/nimbus/rpc_worker.uc $(1)/usr/share/nimbus/rpc_worker.uc
 	$(INSTALL_BIN) ./files/usr/share/nimbus/supervisor.uc $(1)/usr/share/nimbus/supervisor.uc
 
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/ucode

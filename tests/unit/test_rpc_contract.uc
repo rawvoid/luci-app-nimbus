@@ -1321,4 +1321,270 @@ let ls_bad_flip = call_rpc('list_source_save', {
 check(ls_bad_flip.ok === false && ls_bad_flip.code == common.ERR_VALIDATE_FAILED,
 	'list_source_save refuses to flip format=ip->domain when existing local file contains IP CIDRs');
 
+// 14. Regression suite: rpc_worker.uc off-thread list parsing, access_cache.json hits, URL cache eviction & live counter preservation
+
+// 14.1 Stopped state with uncached large list dispatches status_probe worker (populating access_cache.json),
+//      and subsequent status / access_status calls hit access_cache.json synchronously without spawning a worker
+let big_custom_lines = [];
+for (let i = 1; i <= 250; i++)
+	push(big_custom_lines, sprintf('45.%d.%d.0/24', int((i - 1) / 250, 10) + 1, ((i - 1) % 250) + 1));
+let big_custom_txt = join('\n', big_custom_lines) + '\n';
+
+let ls_big = call_rpc('list_source_save', {
+	name: 'Big Custom List',
+	type: 'local',
+	format: 'ip',
+	enabled: true,
+	family: 'ipv4',
+	filename: 'big_custom.txt'
+});
+check(ls_big.ok === true, 'create big_custom.txt list_source');
+check(common.atomic_write(local_lists_dir + '/big_custom.txt', big_custom_txt, 0644), 'write 250-CIDR big_custom.txt');
+
+let ar_big = call_rpc('access_rule_save', {
+	name: 'Big Custom Rule',
+	enabled: true,
+	match_type: 'list',
+	proto: 'all',
+	list_id: ls_big.section_id,
+	policy: 'bypass'
+});
+check(ar_big.ok === true, 'create access_rule referencing big_custom.txt');
+
+let access_cache_file = run_dir + '/access_cache.json';
+fs.unlink(access_cache_file);
+check(fs.stat(access_cache_file) == null, 'evict access_cache.json before stopped status probe');
+check(common.write_state({
+	state: 'stopped',
+	core: { bin_path: singbox_bin, version: '1.14.4' },
+	warnings: [],
+	last_error: null
+}, state_file), 'seed stopped state without access summary');
+
+let cold_replied_sync = false;
+let cold_out = null;
+let cold_ret = rpc.status.call({
+	args: {},
+	reply: (r) => {
+		cold_out = r;
+		uloop.end();
+	}
+});
+if (type(cold_ret) == 'object' && exists(cold_ret, 'ok')) {
+	cold_replied_sync = true;
+	cold_out = cold_ret;
+} else {
+	let g_timer = uloop.timer(10000, () => uloop.end());
+	uloop.run();
+	g_timer.cancel();
+}
+let st_cache_file = fs.lstat(access_cache_file);
+check(!cold_replied_sync && cold_out?.ok === true &&
+	cold_out.state == 'stopped' && cold_out.access.v4_count >= 250 &&
+	st_cache_file != null && (st_cache_file.mode & 0777) == 0600,
+	'stopped status with uncached list dispatches async status_probe worker and persists 0600 access_cache.json');
+
+// Prove subsequent status & access_status hit access_cache.json synchronously with zero worker spawns
+let real_ucode_bin = rpc_cfg.ucode_bin;
+rpc_cfg.ucode_bin = '/nonexistent/ucode_worker_must_not_spawn';
+let t_hit0 = clock(true);
+let warm_st = rpc.status.call({ args: {}, reply: () => {} });
+let warm_astat = rpc.access_status.call({ args: {}, reply: () => {} });
+let t_hit1 = clock(true);
+rpc_cfg.ucode_bin = real_ucode_bin;
+
+let hit_elapsed_ms = ((t_hit1[0] - t_hit0[0]) * 1000) + int((t_hit1[1] - t_hit0[1]) / 1000000);
+let warm_big_src = filter(warm_astat?.sources || [], (s) => s.id == ls_big.section_id)[0];
+check(type(warm_st) == 'object' && warm_st.ok === true && warm_st.access.v4_count == cold_out.access.v4_count &&
+	type(warm_astat) == 'object' && warm_astat.ok === true && warm_big_src?.v4_count == 250 &&
+	hit_elapsed_ms < 50,
+	sprintf('subsequent status & access_status hit access_cache.json synchronously in %dms without spawning worker', hit_elapsed_ms));
+
+// 14.2 list_source_save changing a remote source URL or format evicts stale cache/<id>.txt
+let ls_evict = call_rpc('list_source_save', {
+	name: 'Evict Feed',
+	type: 'url',
+	format: 'ip',
+	enabled: true,
+	family: 'auto',
+	url: 'https://example.com/feed_v1.txt',
+	via_proxy: false
+});
+check(ls_evict.ok === true, 'create remote list_source for cache eviction test');
+let evict_cache_path = cache_lists_dir + '/' + ls_evict.section_id + '.txt';
+check(common.atomic_write(evict_cache_path, '9.9.9.0/24\n', 0644) && fs.stat(evict_cache_path) != null,
+	'seed cached remote list file');
+
+let ls_evict_same = call_rpc('list_source_save', {
+	section_id: ls_evict.section_id,
+	name: 'Evict Feed Renamed',
+	type: 'url',
+	format: 'ip',
+	enabled: true,
+	family: 'auto',
+	url: 'https://example.com/feed_v1.txt',
+	via_proxy: true
+});
+check(ls_evict_same.ok === true && fs.stat(evict_cache_path) != null,
+	'list_source_save preserves cache/<id>.txt when remote URL and format are unchanged');
+
+let ls_evict_url = call_rpc('list_source_save', {
+	section_id: ls_evict.section_id,
+	name: 'Evict Feed Renamed',
+	type: 'url',
+	format: 'ip',
+	enabled: true,
+	family: 'auto',
+	url: 'https://example.com/feed_v2.txt',
+	via_proxy: true
+});
+check(ls_evict_url.ok === true && fs.stat(evict_cache_path) == null,
+	'list_source_save changing remote source URL evicts stale cache/<id>.txt');
+
+check(common.atomic_write(evict_cache_path, '9.9.9.0/24\n', 0644), 're-seed cached remote list file for format change');
+let ls_evict_fmt = call_rpc('list_source_save', {
+	section_id: ls_evict.section_id,
+	name: 'Evict Feed Domains',
+	type: 'url',
+	format: 'domain',
+	enabled: true,
+	family: 'auto',
+	url: 'https://example.com/feed_v2.txt',
+	via_proxy: true
+});
+check(ls_evict_fmt.ok === true && fs.stat(evict_cache_path) == null,
+	'list_source_save changing remote source format evicts stale cache/<id>.txt');
+check(call_rpc('list_delete', { section_id: ls_evict.section_id }).ok === true, 'cleanup evict test list_source');
+
+// 14.3 Unreferenced list_source_save & list_delete return hot_reloaded === false (table untouched),
+//      while active rule edits & access_reorder(target="rule") return hot_reloaded === true and preserve live counters
+let live_nft_bin = work_dir + '/mock-live-nft.sh';
+let live_table_flag = work_dir + '/live_table_exists.flag';
+let live_apply_log = work_dir + '/live_nft_apply.log';
+let live_last_nft = work_dir + '/live_last_applied.nft';
+fs.unlink(live_table_flag);
+fs.unlink(live_apply_log);
+fs.unlink(live_last_nft);
+
+check(common.atomic_write(live_nft_bin, sprintf(
+	'#!/bin/sh\n' +
+	'if [ "$1" = "list" ] && [ "$2" = "table" ]; then\n' +
+	'\tif [ -f "%s" ]; then exit 0; fi\n' +
+	'\techo "Error: No such file or directory" >&2\n' +
+	'\texit 1\n' +
+	'fi\n' +
+	'if [ "$1" = "-j" ] && [ "$2" = "list" ] && [ "$3" = "counters" ]; then\n' +
+	'\tif [ ! -f "%s" ]; then echo "Error: No such file or directory" >&2; exit 1; fi\n' +
+	'\tprintf \'{"nftables":[{"counter":{"table":"nimbus","name":"tcp_proxied","packets":987,"bytes":654321}},{"counter":{"table":"nimbus","name":"udp_proxied","packets":54,"bytes":10800}},{"counter":{"table":"nimbus","name":"acl_blocked","packets":33,"bytes":3300}}]}\n\'\n' +
+	'\texit 0\n' +
+	'fi\n' +
+	'if [ "$1" = "-j" ] && [ "$2" = "list" ] && [ "$3" = "set" ]; then\n' +
+	'\techo "Error: No such file or directory" >&2\n' +
+	'\texit 1\n' +
+	'fi\n' +
+	'if [ "$1" = "-f" ] && [ -n "$2" ]; then\n' +
+	'\tcp -f "$2" "%s"\n' +
+	'\tprintf \'apply\\n\' >> "%s"\n' +
+	'\t: > "%s"\n' +
+	'\texit 0\n' +
+	'fi\n' +
+	'exit 0\n',
+	live_table_flag, live_table_flag, live_last_nft, live_apply_log, live_table_flag
+), 0755), 'write mock live nft binary');
+
+check(common.write_state({
+	state: 'running',
+	effective: {
+		outbound_mark: '0xff',
+		redirect_port: 7891,
+		tproxy_port: 7892,
+		dns_mode: 'none'
+	},
+	access: {
+		enabled: true,
+		dnsmasq_nftset: true
+	},
+	warnings: [],
+	last_error: null
+}, state_file), 'seed running state for live nft hot_reloaded and counter preservation test');
+
+rpc_cfg.nft_bin = live_nft_bin;
+rpc_cfg.nft_dry_run = false;
+rpc_cfg.skip_nft = false;
+
+let ar_live_init = call_rpc('access_rule_save', {
+	name: 'Live Port Rule',
+	enabled: true,
+	match_type: 'port',
+	proto: 'tcp',
+	ports: '8443',
+	policy: 'bypass'
+});
+let apply_cnt_1 = length(filter(split(fs.readfile(live_apply_log) || '', '\n'), (l) => length(l) > 0));
+check(ar_live_init.ok === true && ar_live_init.hot_reloaded === true && apply_cnt_1 == 1,
+	'initial active access_rule_save applies table inet nimbus via rpc_worker.uc (hot_reloaded=true)');
+
+let ls_unused_create = call_rpc('list_source_save', {
+	name: 'Unused Source',
+	type: 'local',
+	format: 'ip',
+	enabled: true,
+	family: 'auto',
+	filename: 'unused_live.txt'
+});
+let ls_unused_edit = call_rpc('list_source_save', {
+	section_id: ls_unused_create.section_id,
+	name: 'Unused Source Edited',
+	type: 'local',
+	format: 'ip',
+	enabled: true,
+	family: 'ipv4',
+	filename: 'unused_live.txt'
+});
+let ldel_unused = call_rpc('list_delete', { section_id: ls_unused_create.section_id });
+let apply_cnt_after_unused = length(filter(split(fs.readfile(live_apply_log) || '', '\n'), (l) => length(l) > 0));
+check(ls_unused_create.ok === true && ls_unused_create.hot_reloaded === false &&
+	ls_unused_edit.ok === true && ls_unused_edit.hot_reloaded === false &&
+	ldel_unused.ok === true && ldel_unused.hot_reloaded === false &&
+	apply_cnt_after_unused == 1,
+	'unreferenced list_source_save and list_delete return hot_reloaded=false and leave table inet nimbus untouched');
+
+let ar_live_edit = call_rpc('access_rule_save', {
+	section_id: ar_live_init.section_id,
+	name: 'Live Port Rule',
+	enabled: true,
+	match_type: 'port',
+	proto: 'tcp',
+	ports: '8443, 9443',
+	policy: 'bypass'
+});
+let apply_cnt_after_edit = length(filter(split(fs.readfile(live_apply_log) || '', '\n'), (l) => length(l) > 0));
+let applied_script_edit = fs.readfile(live_last_nft) || '';
+check(ar_live_edit.ok === true && ar_live_edit.hot_reloaded === true &&
+	apply_cnt_after_edit == 2 &&
+	index(applied_script_edit, 'counter tcp_proxied { packets 987 bytes 654321 }') >= 0 &&
+	index(applied_script_edit, 'counter udp_proxied { packets 54 bytes 10800 }') >= 0 &&
+	index(applied_script_edit, 'counter acl_blocked { packets 33 bytes 3300 }') >= 0,
+	'active rule edit returns hot_reloaded=true and preserves live table inet nimbus counters');
+
+// 14.4 access_reorder (target: 'rule') end-to-end via rpc_worker.uc
+let cur_astat = call_rpc('access_status', {});
+let cur_rule_ids = map(cur_astat.rules || [], (r) => r.id);
+check(length(cur_rule_ids) >= 2, 'at least 2 access rules exist before end-to-end access_reorder');
+let reversed_rule_ids = [];
+for (let i = length(cur_rule_ids) - 1; i >= 0; i--)
+	push(reversed_rule_ids, cur_rule_ids[i]);
+
+let reord_e2e = call_rpc('access_reorder', {
+	target: 'rule',
+	section_ids: join(',', reversed_rule_ids)
+});
+let after_reord_astat = call_rpc('access_status', {});
+let after_rule_ids = map(after_reord_astat.rules || [], (r) => r.id);
+let applied_script_reord = fs.readfile(live_last_nft) || '';
+check(reord_e2e.ok === true && reord_e2e.target == 'rule' && reord_e2e.hot_reloaded === true &&
+	join(',', after_rule_ids) == join(',', reversed_rule_ids) &&
+	index(applied_script_reord, 'counter tcp_proxied { packets 987 bytes 654321 }') >= 0,
+	'access_reorder(target=rule) executes end-to-end via rpc_worker.uc, updates order, and preserves counters');
+
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

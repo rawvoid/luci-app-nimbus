@@ -90,6 +90,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │       └── usr/share/nimbus/
 │           ├── common.uc                # 常量、UCI 读取、互斥锁、state.json 与通用校验工具
 │           ├── supervisor.uc            # procd 托管的 ucode 监督器：PID 管理、崩溃重试与 Fail Handler、日志滞回轮转
+│           ├── rpc_worker.uc            # rpcd 异步子进程统一任务执行入口
 │           ├── config_composer.uc       # 多套配置蓝图编排、多订阅节点筛选提取与合成
 │           ├── config_builder.uc        # 配置合成、入站复用/补齐、Fake-IP 与双 API 探测
 │           ├── nft_manager.uc           # 独立表生成、统一访问控制管道、双态切换、Set 原子热更新与计数器解析
@@ -155,7 +156,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 
 每次完成代码修改后，必须按实际环境执行对应校验，全部通过方可结束任务：
 
-1. **ucode 语法校验**：独立可执行脚本与 `rpcd` 插件（`supervisor.uc`、`luci.nimbus.uc`、`tests/unit/*.uc`）执行 `ucode -S -c -o /dev/null <file>`；带 `export` 的 ES 模块（`/usr/share/nimbus/*.uc`）通过 `ucode -S -L <dir> -e "import * as _m from '<module>';"` 编译校验，严禁遗留 `./uc.out`。
+1. **ucode 语法校验**：独立可执行脚本与 `rpcd` 插件（`supervisor.uc`、`rpc_worker.uc`、`luci.nimbus.uc`、`tests/unit/*.uc`）执行 `ucode -S -c -o /dev/null <file>`；带 `export` 的 ES 模块（`/usr/share/nimbus/*.uc`）通过 `ucode -S -L <dir> -e "import * as _m from '<module>';"` 编译校验，严禁遗留 `./uc.out`。
 2. **Shell 静态检查**：对所有变更的 Shell 脚本执行 `shellcheck -s sh <file>`（OpenWrt init 脚本可按需忽略标准 `rc.common` 预定义变量提示）。
 3. **JSON 语法检查**：校验所有 `menu.d`、`acl.d` 及测试 Fixture 的 JSON 合法性。
 4. **核心逻辑单测**：运行 `tests/run_tests.sh` 覆盖 `tests/unit/` 下的全部单元测试，确保：

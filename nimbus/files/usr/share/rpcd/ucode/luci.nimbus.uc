@@ -7,8 +7,6 @@ import * as uloop from 'uloop';
 import * as common from 'nimbus.common';
 import * as cb from 'nimbus.config_builder';
 import * as cc from 'nimbus.config_composer';
-import * as nft from 'nimbus.nft_manager';
-import * as dns from 'nimbus.dns_manager';
 import * as lu from 'nimbus.list_updater';
 import * as pu from 'nimbus.profile_updater';
 import * as cm from 'nimbus.core_manager';
@@ -16,162 +14,6 @@ import * as cm from 'nimbus.core_manager';
 const LOG_READ_DEFAULT_LINES = 200;
 const LOG_READ_MAX_LINES = 2000;
 const CORE_STALE_SEC = 120;
-
-const WORKER_DISPATCH =
-	"'use strict';\n" +
-	"import * as fs from 'fs';\n" +
-	"import * as common from 'common';\n" +
-	"import * as cb from 'config_builder';\n" +
-	"import * as cc from 'config_composer';\n" +
-	"import * as nft from 'nft_manager';\n" +
-	"import * as dns from 'dns_manager';\n" +
-	"import * as lu from 'list_updater';\n" +
-	"import * as pu from 'profile_updater';\n" +
-	"import * as cm from 'core_manager';\n" +
-	"let op = ARGV[0], args_p = ARGV[1], out_p = ARGV[2];\n" +
-	"let a = common.read_json(args_p) || {};\n" +
-	"let res = null;\n" +
-	"if (op == 'status_probe') {\n" +
-	"\tlet cnt = a.need_nft ? nft.get_counters(a.nft_opts || {}) : null;\n" +
-	"\tlet ver = a.need_ver ? cb.probe_core_version(a.bin_path) : null;\n" +
-	"\tlet nftset = a.need_nftset ? dns.probe_dnsmasq_capabilities(a.dns_opts || {}).nftset : null;\n" +
-	"\tres = { ok: true, counters: cnt, core_version: (ver && ver.ok) ? ver.version : null, dnsmasq_nftset: nftset };\n" +
-	"} else if (op == 'access_status') {\n" +
-	"\tres = lu.get_access_status(null, a.opts || {});\n" +
-	"} else if (op == 'profile_check') {\n" +
-	"\tlet raw = fs.readfile(a.raw_path);\n" +
-	"\tif (raw == null) {\n" +
-	"\t\tres = { ok: false, code: common.ERR_INTERNAL, error: 'failed to read staged profile' };\n" +
-	"\t} else {\n" +
-	"\t\tlet parsed = null;\n" +
-	"\t\ttry { parsed = json(raw); } catch (e) { parsed = null; }\n" +
-	"\t\tif (a.as_config === true) {\n" +
-	"\t\t\tif (type(parsed) != 'object') {\n" +
-	"\t\t\t\tres = { ok: false, code: common.ERR_VALIDATE_FAILED, error: 'profile content must be a valid JSON object' };\n" +
-	"\t\t\t} else {\n" +
-	"\t\t\t\tres = cb.build_config({ ...(a.opts || {}), raw_config: parsed, validate_only: true });\n" +
-	"\t\t\t}\n" +
-	"\t\t}\n" +
-	"\t\tif ((!res || res.ok === true) && a.check_composer === true) {\n" +
-	"\t\t\tif (type(parsed) != 'object' && type(parsed) != 'array') {\n" +
-	"\t\t\t\tres = { ok: false, code: common.ERR_VALIDATE_FAILED, error: 'profile content must be a valid JSON object or array' };\n" +
-	"\t\t\t} else {\n" +
-	"\t\t\t\tlet pids = (type(a.profile_ids) == 'array') ? a.profile_ids : [];\n" +
-	"\t\t\t\tlet ov_docs = {};\n" +
-	"\t\t\t\tlet src_err = null;\n" +
-	"\t\t\t\tfor (let pid in pids) {\n" +
-	"\t\t\t\t\tif (a.composer?.sources?.[pid]?.enabled === true) {\n" +
-	"\t\t\t\t\t\tlet s_ext = cc.extract_source_nodes(parsed, a.composer.sources[pid], {});\n" +
-	"\t\t\t\t\t\tif (!s_ext.ok) { src_err = s_ext; break; }\n" +
-	"\t\t\t\t\t\tov_docs[pid] = parsed;\n" +
-	"\t\t\t\t\t}\n" +
-	"\t\t\t\t}\n" +
-	"\t\t\t\tif (src_err)\n" +
-	"\t\t\t\t\tres = src_err;\n" +
-	"\t\t\t\telse if (length(keys(ov_docs)) > 0)\n" +
-	"\t\t\t\t\tres = cb.build_config({ ...(a.opts || {}), compose_from_composer: true, composer: a.composer, override_profile_docs: ov_docs, validate_only: true });\n" +
-	"\t\t\t}\n" +
-	"\t\t}\n" +
-	"\t\tif (!res)\n" +
-	"\t\t\tres = { ok: true, checked: false };\n" +
-	"\t}\n" +
-	"} else if (op == 'profile_preview') {\n" +
-	"\tlet bres = cb.build_config({ ...(a.opts || {}), profile_path: a.profile_path, validate_only: true, skip_check: true });\n" +
-	"\tif (!bres || !bres.ok) {\n" +
-	"\t\tres = { ok: false, code: bres?.code || common.ERR_VALIDATE_FAILED, error: bres?.error || 'profile synthesis failed', warnings: bres?.warnings || [] };\n" +
-	"\t} else {\n" +
-	"\t\tlet checked = false, check_ok = null, check_error = null;\n" +
-	"\t\tif (a.validate !== false && a.bin_ok === true) {\n" +
-	"\t\t\tchecked = true;\n" +
-	"\t\t\tlet tmp_cfg = sprintf('%s/nimbus-profile-preview.%s.%d.json', getenv('TMPDIR') || '/tmp', fs.readlink('/proc/self') || '0', time());\n" +
-	"\t\t\tif (!common.write_json_atomic(tmp_cfg, bres.config, 0600)) {\n" +
-	"\t\t\t\tcheck_ok = false;\n" +
-	"\t\t\t\tcheck_error = 'failed to stage preview config for sing-box check';\n" +
-	"\t\t\t} else {\n" +
-	"\t\t\t\tlet base_chk = a.check_dir || a.opts?.check_dir || common.CHECK_DIR;\n" +
-	"\t\t\t\tlet uniq_chk = sprintf('%s.%s', base_chk, fs.readlink('/proc/self') || '0');\n" +
-	"\t\t\t\tlet chk = cb.run_singbox_check(a.bin_path, tmp_cfg, uniq_chk);\n" +
-	"\t\t\t\tfs.unlink(tmp_cfg);\n" +
-	"\t\t\t\tcheck_ok = (chk.ok === true);\n" +
-	"\t\t\t\tcheck_error = check_ok ? null : (chk.error || 'sing-box check failed');\n" +
-	"\t\t\t}\n" +
-	"\t\t}\n" +
-	"\t\tres = {\n" +
-	"\t\t\tok: true,\n" +
-	"\t\t\teffective: bres.config,\n" +
-	"\t\t\teffective_json: sprintf('%.2J\\n', bres.config),\n" +
-	"\t\t\twarnings: bres.context?.warnings || [],\n" +
-	"\t\t\tchecked: checked,\n" +
-	"\t\t\tcheck_ok: check_ok,\n" +
-	"\t\t\tcheck_error: check_error\n" +
-	"\t\t};\n" +
-	"\t}\n" +
-	"} else if (op == 'composer_preview') {\n" +
-	"\tlet bres = cb.build_config({ ...(a.opts || {}), compose_from_composer: true, composer: a.composer, composer_file: a.composer_file, validate_only: true, skip_check: true });\n" +
-	"\tif (!bres || !bres.ok) {\n" +
-	"\t\tres = { ok: false, code: bres?.code || common.ERR_VALIDATE_FAILED, error: bres?.error || 'composer transform failed', warnings: bres?.warnings || [] };\n" +
-	"\t} else {\n" +
-	"\t\tlet checked = false, check_ok = null, check_error = null;\n" +
-	"\t\tif (a.validate !== false && a.bin_ok === true) {\n" +
-	"\t\t\tchecked = true;\n" +
-	"\t\t\tlet tmp_cfg = sprintf('%s/nimbus-composer-preview.%s.%d.json', getenv('TMPDIR') || '/tmp', fs.readlink('/proc/self') || '0', time());\n" +
-	"\t\t\tif (!common.write_json_atomic(tmp_cfg, bres.config, 0600)) {\n" +
-	"\t\t\t\tcheck_ok = false;\n" +
-	"\t\t\t\tcheck_error = 'failed to stage preview config for sing-box check';\n" +
-	"\t\t\t} else {\n" +
-	"\t\t\t\tlet base_chk = a.check_dir || a.opts?.check_dir || common.CHECK_DIR;\n" +
-	"\t\t\t\tlet uniq_chk = sprintf('%s.%s', base_chk, fs.readlink('/proc/self') || '0');\n" +
-	"\t\t\t\tlet chk = cb.run_singbox_check(a.bin_path, tmp_cfg, uniq_chk);\n" +
-	"\t\t\t\tfs.unlink(tmp_cfg);\n" +
-	"\t\t\t\tcheck_ok = (chk.ok === true);\n" +
-	"\t\t\t\tcheck_error = check_ok ? null : (chk.error || 'sing-box check failed');\n" +
-	"\t\t\t}\n" +
-	"\t\t}\n" +
-	"\t\tres = {\n" +
-	"\t\t\tok: true,\n" +
-	"\t\t\tcomposed: bres.composed_config,\n" +
-	"\t\t\teffective: bres.config,\n" +
-	"\t\t\tcomposed_json: sprintf('%.2J\\n', bres.composed_config),\n" +
-	"\t\t\teffective_json: sprintf('%.2J\\n', bres.config),\n" +
-	"\t\t\twarnings: bres.context?.warnings || [],\n" +
-	"\t\t\tchecked: checked,\n" +
-	"\t\t\tcheck_ok: check_ok,\n" +
-	"\t\t\tcheck_error: check_error,\n" +
-	"\t\t\tsummary: bres.composer_summary || bres.context?.composer || null\n" +
-	"\t\t};\n" +
-	"\t}\n" +
-	"} else if (op == 'composer_save') {\n" +
-	"\tlet want_check = (a.validate !== false && a.bin_ok === true);\n" +
-	"\tlet bres = cb.build_config({ ...(a.opts || {}), compose_from_composer: true, composer: a.composer, validate_only: true, skip_check: !want_check });\n" +
-	"\tif (want_check && (!bres || !bres.ok)) {\n" +
-	"\t\tres = { ok: false, code: bres?.code || common.ERR_VALIDATE_FAILED, error: bres?.error || 'composer validation failed', warnings: bres?.warnings || [] };\n" +
-	"\t}\n" +
-	"\tif (!res) {\n" +
-	"\t\tlet sv = cc.save_composer(a.composer, a.composer_file);\n" +
-	"\t\tif (!sv || !sv.ok) {\n" +
-	"\t\t\tres = sv || { ok: false, code: common.ERR_INTERNAL, error: 'failed to save composer configuration' };\n" +
-	"\t\t} else {\n" +
-	"\t\t\tlet w = bres?.ok ? (bres.context?.warnings || []) : (bres?.warnings || []);\n" +
-	"\t\t\tres = { ok: true, checked: want_check, changed: sv.changed, mtime: sv.mtime, composer: sv.composer, composer_json: sprintf('%.2J\\n', sv.composer), warnings: w };\n" +
-	"\t\t}\n" +
-	"\t}\n" +
-	"} else if (op == 'profile_update') {\n" +
-	"\tres = pu.update_profiles(a.section_id, a.opts);\n" +
-	"} else if (op == 'list_update') {\n" +
-	"\tres = lu.update_lists(a.section_id, a.opts);\n" +
-	"} else if (op == 'reload_access') {\n" +
-	"\tres = lu.reload_access_control(null, a.opts);\n" +
-	"} else if (op == 'core_info') {\n" +
-	"\tres = cm.get_core_info(null, a.opts);\n" +
-	"} else if (op == 'core_check_update') {\n" +
-	"\tres = cm.check_update(null, a.opts);\n" +
-	"} else if (op == 'core_install') {\n" +
-	"\tres = cm.install_core(a.opts);\n" +
-	"} else {\n" +
-	"\tres = { ok: false, code: common.ERR_INTERNAL, error: 'unknown worker op' };\n" +
-	"}\n" +
-	"if (out_p && length(out_p) > 0)\n" +
-	"\tcommon.write_json_atomic(out_p, res, 0600);\n";
 
 let shared_ubus = null;
 let in_flight_write = false;
@@ -600,7 +442,7 @@ function run_ucode_worker_manual(req, cfg, op, worker_args, on_result, on_cleanu
 	}
 
 	return run_async_manual(req, cfg, cfg.ucode_bin,
-		[ '-S', '-L', cfg.lib_dir, '-e', WORKER_DISPATCH, op, args_path, out_path ],
+		[ '-S', '-L', cfg.lib_dir, cfg.lib_dir + '/rpc_worker.uc', op, args_path, out_path ],
 		(rc, reply_once) => {
 			let res = common.read_json(out_path);
 			fs.unlink(args_path);
@@ -669,67 +511,14 @@ function with_write_lock(cfg, fn) {
 function sync_cron_nonblocking(kind, uci_cfg, cfg) {
 	let cpath = cfg.crontab_file || common.CRONTABS_ROOT;
 	let is_root = (cpath == common.CRONTABS_ROOT);
-	let tag = (kind == 'profile') ? pu.CRON_TAG : lu.CRON_TAG;
+	let res = (kind == 'profile')
+		? pu.sync_cron(uci_cfg, { crontab_path: cpath, skip_reload: true })
+		: lu.sync_cron(uci_cfg, { crontab_path: cpath, skip_reload: true });
 
-	let g = uci_cfg?.global || {};
-	let global_on = (!exists(g, 'enabled') || (g.enabled != '0' && g.enabled !== false));
-
-	let want = false;
-	let line = null;
-	if (kind == 'profile') {
-		want = global_on && pu.has_auto_update_subscriptions(uci_cfg);
-		if (want) {
-			let cmd = "/usr/bin/ucode -S -L /usr/share/nimbus -e 'import * as p from \"profile_updater\"; p.run_scheduled_updates();'";
-			line = sprintf('%s %s', pu.CRON_EXPR, cmd);
-		}
-	} else {
-		let acc = uci_cfg?.access || {};
-		let acc_on = (acc.enabled != '0' && acc.enabled !== false);
-		let auto_on = (acc.auto_update != '0' && acc.auto_update !== false);
-		want = (global_on && acc_on && auto_on);
-		if (want) {
-			let expr = trim('' + (acc.update_cron || '30 4 * * *'));
-			let cmd = "/usr/bin/ucode -S -L /usr/share/nimbus -e 'import * as l from \"list_updater\"; l.update_lists();'";
-			line = sprintf('%s %s', expr, cmd);
-		}
-	}
-
-	if (!is_root) {
-		return (kind == 'profile')
-			? pu.sync_cron(uci_cfg, { crontab_path: cpath })
-			: lu.sync_cron(uci_cfg, { crontab_path: cpath });
-	}
-
-	// Update /etc/crontabs/root without blocking system(); reload cron via uloop.process
-	let old_raw = fs.readfile(cpath);
-	let marker = '# ' + tag;
-	if (old_raw == null && !want)
-		return { ok: true, changed: false };
-
-	let kept = [];
-	if (type(old_raw) == 'string' && length(old_raw) > 0) {
-		let lines = split(old_raw, '\n');
-		if (length(lines) > 0 && lines[length(lines) - 1] == '')
-			pop(lines);
-		for (let l in lines) {
-			if (index(l, marker) < 0)
-				push(kept, l);
-		}
-	}
-	if (want && line)
-		push(kept, line + ' # ' + tag);
-
-	let new_raw = length(kept) ? (join('\n', kept) + '\n') : '';
-	if (old_raw != null && new_raw == old_raw)
-		return { ok: true, changed: false };
-
-	if (!common.atomic_write(cpath, new_raw, 0600))
-		return { ok: false, changed: false };
-
-	if (!cfg.skip_cron_reload && fs.access(cfg.cron_init, 'x'))
+	if (res?.changed && is_root && !cfg.skip_cron_reload && fs.access(cfg.cron_init, 'x'))
 		run_detached(cfg.cron_init, [ 'reload' ], build_child_env(cfg), null);
 
-	return { ok: true, changed: true };
+	return res;
 }
 
 function read_text_or_upload(args, upload_path) {
@@ -886,35 +675,19 @@ function resolve_cached_nftset(cfg, st) {
 	return null;
 }
 
-function build_access_summary(uci_cfg, st, cfg, nftset_bool) {
-	let st_name = normalize_state_name(st?.state);
-	if ((st_name == 'running' || st_name == 'lockdown') && type(st?.access) == 'object' && exists(st.access, 'rule_count')) {
-		let sa = st.access;
-		return {
-			enabled: (sa.enabled !== false),
-			default_policy: sa.default_policy || 'proxy',
-			lan_device_mode: sa.lan_device_mode || 'default_proxy',
-			rule_count: sa.rule_count ?? 0,
-			device_count: sa.device_count ?? 0,
-			source_count: sa.source_count ?? 0,
-			v4_count: sa.v4_count ?? 0,
-			v6_count: sa.v6_count ?? 0,
-			domain_count: sa.domain_count ?? 0,
-			dnsmasq_nftset: (nftset_bool != null) ? (nftset_bool === true) : (sa.dnsmasq_nftset === true)
-		};
-	}
-
-	let model = lu.collect_access_model(uci_cfg, {
-		uci_confdir: cfg.uci_confdir,
-		uci_savedir: cfg.uci_savedir,
-		local_dir: cfg.local_lists_dir,
-		cache_dir: cfg.cache_lists_dir,
-		state_file: cfg.state_file,
-		need_entries: false
-	});
+function format_access_summary(sa, nftset_bool) {
+	let src = (type(sa) == 'object') ? sa : {};
 	return {
-		...model.summary,
-		dnsmasq_nftset: (nftset_bool === true)
+		enabled: (src.enabled !== false),
+		default_policy: src.default_policy || 'proxy',
+		lan_device_mode: src.lan_device_mode || 'default_proxy',
+		rule_count: src.rule_count ?? 0,
+		device_count: src.device_count ?? 0,
+		source_count: src.source_count ?? 0,
+		v4_count: src.v4_count ?? 0,
+		v6_count: src.v6_count ?? 0,
+		domain_count: src.domain_count ?? 0,
+		dnsmasq_nftset: (nftset_bool != null) ? (nftset_bool === true) : (src.dnsmasq_nftset === true)
 	};
 }
 
@@ -1012,25 +785,16 @@ function read_validated_file(filename, validator, base_dir, kind_label) {
 	};
 }
 
-function reload_access_async_or_sync(req, cfg, release_once, extra_opts, build_reply) {
+function reload_access_async(req, cfg, release_once, extra_opts, build_reply) {
 	let st = common.read_state(cfg.state_file) || {};
-	let active_svc = (st.state == 'running' || st.state == 'lockdown');
 	let cached_nftset = resolve_cached_nftset(cfg, st);
 	let merged_opts = {
 		...build_worker_opts(cfg),
 		...(extra_opts || {}),
 		skip_lock: true
 	};
-
-	if (!active_svc && cached_nftset != null) {
+	if (cached_nftset != null)
 		merged_opts.dnsmasq_has_nftset = cached_nftset;
-		let uci_cfg = read_uci(cfg);
-		let res = lu.reload_access_control(uci_cfg, merged_opts);
-		release_once();
-		if (!res || res.ok === false)
-			return fail(res?.code || common.ERR_INTERNAL, res?.error || 'failed to reload access control');
-		return build_reply(res);
-	}
 
 	in_flight_write = true;
 	let ar = run_ucode_worker(req, cfg, 'reload_access',
@@ -1206,9 +970,29 @@ const methods = {
 				})
 				: null;
 
-			if (!need_nft && !need_ver && !need_nftset) {
+			let access_opts = {
+				uci_confdir: cfg.uci_confdir,
+				uci_savedir: cfg.uci_savedir,
+				local_dir: cfg.local_lists_dir,
+				cache_dir: cfg.cache_lists_dir,
+				state_file: cfg.state_file,
+				write_cache: true
+			};
+			let pre_access = null;
+			let need_access = false;
+			if ((st_name == 'running' || st_name == 'lockdown') && type(st?.access) == 'object' && exists(st.access, 'rule_count')) {
+				pre_access = st.access;
+			} else {
+				let cached_acc = lu.try_get_cached_access_summary(uci_cfg, access_opts);
+				if (cached_acc.hit)
+					pre_access = cached_acc.summary;
+				else
+					need_access = true;
+			}
+
+			if (!need_nft && !need_ver && !need_nftset && !need_access) {
 				let cnt = cfg.mock_counters || {};
-				let acc_sum = build_access_summary(uci_cfg, st, cfg, cached_nftset);
+				let acc_sum = format_access_summary(pre_access, cached_nftset);
 				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, cnt, active_target, composer_summary, acc_sum);
 			}
 
@@ -1216,14 +1000,16 @@ const methods = {
 				need_nft: need_nft,
 				need_ver: need_ver,
 				need_nftset: need_nftset,
+				need_access_summary: need_access,
 				bin_path: bin_path,
 				nft_opts: { nft_bin: cfg.nft_bin },
-				dns_opts: { dnsmasq_bin: cfg.dnsmasq_bin, dnsmasq_has_nftset: cfg.dnsmasq_has_nftset }
+				dns_opts: { dnsmasq_bin: cfg.dnsmasq_bin, dnsmasq_has_nftset: cfg.dnsmasq_has_nftset },
+				access_opts: need_access ? access_opts : null
 			}, (probe_res) => {
 				let cnt = cfg.mock_counters || probe_res?.counters || {};
 				let ver = core_ver ?? probe_res?.core_version ?? null;
 				let nftset_bool = cached_nftset ?? probe_res?.dnsmasq_nftset ?? false;
-				let acc_sum = build_access_summary(uci_cfg, st, cfg, nftset_bool);
+				let acc_sum = format_access_summary(pre_access ?? probe_res?.access_summary, nftset_bool);
 				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, ver, cnt, active_target, composer_summary, acc_sum);
 			});
 		}
@@ -1737,13 +1523,19 @@ const methods = {
 		args: {},
 		call: function(req) {
 			let cfg = get_cfg();
+			let uci_cfg = read_uci(cfg);
 			let st = common.read_state(cfg.state_file) || {};
 			let cached_nftset = resolve_cached_nftset(cfg, st);
-			let opts = build_worker_opts(cfg);
+			let opts = {
+				...build_worker_opts(cfg),
+				write_cache: true
+			};
 
 			if (cached_nftset != null) {
+				let cached = lu.try_get_cached_access_status(uci_cfg, cached_nftset, opts);
+				if (cached.hit)
+					return cached.status;
 				opts.dnsmasq_has_nftset = cached_nftset;
-				return lu.get_access_status(read_uci(cfg), opts);
 			}
 
 			return dispatch_async_read(req, cfg, 'access_status', {
@@ -1808,7 +1600,7 @@ const methods = {
 
 				sync_cron_nonblocking('access', read_uci(cfg), cfg);
 
-				return reload_access_async_or_sync(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						hot_reloaded: (rl?.hot_reloaded === true),
@@ -1914,13 +1706,10 @@ const methods = {
 				}
 
 				let target_id = req_id;
-				let exclude_dom_sets = [];
 				if (length(target_id) > 0) {
 					let existing = uci_cfg?.[target_id];
 					if (type(existing) != 'object' || existing['.type'] != 'access_rule')
 						return fail(common.ERR_NOT_FOUND, sprintf('access_rule section "%s" not found', target_id));
-					let dn = nft.make_dom_set_names(target_id);
-					exclude_dom_sets = [ dn.v4, dn.v6 ];
 				} else {
 					let pref = match(lc(name), /^rule_/) ? name : ('rule_' + name);
 					target_id = make_unique_section_id(uci_cfg, pref, 'rule');
@@ -1956,7 +1745,7 @@ const methods = {
 				if (!committed)
 					return fail(common.ERR_INTERNAL, 'failed to commit access_rule');
 
-				return reload_access_async_or_sync(req, cfg, release_once, { exclude_dom_sets: exclude_dom_sets }, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						section_id: target_id,
@@ -1993,7 +1782,7 @@ const methods = {
 				if (!committed)
 					return fail(common.ERR_INTERNAL, 'failed to delete access_rule section');
 
-				return reload_access_async_or_sync(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						section_id: section_id,
@@ -2072,7 +1861,7 @@ const methods = {
 				if (!committed)
 					return fail(common.ERR_INTERNAL, 'failed to commit lan_device');
 
-				return reload_access_async_or_sync(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						section_id: target_id,
@@ -2109,7 +1898,7 @@ const methods = {
 				if (!committed)
 					return fail(common.ERR_INTERNAL, 'failed to delete lan_device section');
 
-				return reload_access_async_or_sync(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						section_id: section_id,
@@ -2176,7 +1965,7 @@ const methods = {
 						return fail(common.ERR_INTERNAL, 'failed to commit reordered sections');
 				}
 
-				return reload_access_async_or_sync(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						target: target,
@@ -2290,13 +2079,10 @@ const methods = {
 
 				let old_type = existing ? (existing.type || 'url') : null;
 				let old_fname = existing ? (existing.filename || '') : '';
-				let refs = existing ? lu.find_rules_using_list(uci_cfg, target_id) : [];
-				let exclude_dom_sets = [];
-				for (let r in refs) {
-					let dn = nft.make_dom_set_names(r.id);
-					push(exclude_dom_sets, dn.v4);
-					push(exclude_dom_sets, dn.v6);
-				}
+				let old_url = existing ? trim('' + (existing.url || '')) : '';
+				let old_fmt = existing ? lc(trim('' + (existing.format || 'ip'))) : 'ip';
+				if (old_fmt != 'ip' && old_fmt != 'domain')
+					old_fmt = 'ip';
 
 				let cur = open_uci(cfg);
 				if (!cur)
@@ -2327,7 +2113,7 @@ const methods = {
 					if (old_type == 'local' && (ltype != 'local' || old_fname != filename)) {
 						if (common.is_valid_list_filename(old_fname) && !find_list_by_filename(read_uci(cfg), old_fname, null))
 							fs.unlink(cfg.local_lists_dir + '/' + old_fname);
-					} else if (old_type == 'url' && ltype != 'url') {
+					} else if (old_type == 'url' && (ltype != 'url' || old_url != url || old_fmt != fmt)) {
 						fs.unlink(cfg.cache_lists_dir + '/' + target_id + '.txt');
 					}
 				}
@@ -2338,7 +2124,7 @@ const methods = {
 						common.atomic_write(local_path, '', 0644);
 				}
 
-				return reload_access_async_or_sync(req, cfg, release_once, { exclude_dom_sets: exclude_dom_sets }, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						section_id: target_id,
@@ -2426,18 +2212,8 @@ const methods = {
 					};
 				}
 
-				let exclude_dom_sets = [];
-				if (fmt == 'domain') {
-					for (let r in lu.find_rules_using_list(uci_cfg, match_src.id)) {
-						let dn = nft.make_dom_set_names(r.id);
-						push(exclude_dom_sets, dn.v4);
-						push(exclude_dom_sets, dn.v6);
-					}
-				}
-
-				return reload_access_async_or_sync(req, cfg, release_once, {
-					ip_sets_only: (fmt == 'ip'),
-					exclude_dom_sets: exclude_dom_sets
+				return reload_access_async(req, cfg, release_once, {
+					ip_sets_only: (fmt == 'ip')
 				}, (rl) => {
 					return {
 						ok: true,
@@ -2495,7 +2271,7 @@ const methods = {
 					fs.unlink(cfg.cache_lists_dir + '/' + section_id + '.txt');
 				}
 
-				return reload_access_async_or_sync(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
 						ok: true,
 						section_id: section_id,
@@ -2602,7 +2378,7 @@ const methods = {
 				core_task_running = true;
 				let spawned = run_detached(
 					cfg.ucode_bin,
-					[ '-S', '-L', cfg.lib_dir, '-e', WORKER_DISPATCH, 'core_install', args_path, '' ],
+					[ '-S', '-L', cfg.lib_dir, cfg.lib_dir + '/rpc_worker.uc', 'core_install', args_path, '' ],
 					build_child_env(cfg),
 					() => {
 						core_task_running = false;

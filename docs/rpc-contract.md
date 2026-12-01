@@ -701,7 +701,7 @@
 - **响应**：`{ "ok": true, "target": "rule", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
 
 ### 4.8 `list_source_save`（写，异步热更新）
-新建或更新 UCI `config list_source` 元数据（支持 `format: "ip" | "domain"`）；新建 `type='local'` 源时自动创建空 `.txt` 文件；若已有规则引用该源且尝试将 `format` 改为 `'domain'` 但引用规则 `proto != 'all'`，返回 `E_CONFLICT`；若已有非空本地文件不兼容目标 `format`，返回 `E_VALIDATE_FAILED`。
+新建或更新 UCI `config list_source` 元数据（支持 `format: "ip" | "domain"`）；新建 `type='local'` 源时自动创建空 `.txt` 文件；若已有规则引用该源且尝试将 `format` 改为 `'domain'` 但引用规则 `proto != 'all'`，返回 `E_CONFLICT`；若已有非空本地文件不兼容目标 `format`，返回 `E_VALIDATE_FAILED`。当新建或修改未被任何生效规则引用的 `list_source` 时，`table inet nimbus` 保持不变且保留流量计数器（`hot_reloaded: false`）。
 
 - **请求**：
 ```json
@@ -717,7 +717,7 @@
   "via_proxy": false
 }
 ```
-- **响应**：`{ "ok": true, "section_id": "custom_direct", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
+- **响应**：`{ "ok": true, "section_id": "custom_direct", "hot_reloaded": false, "dns_reloaded": false, "warnings": [] }`
 
 ### 4.9 `list_read`（只读）
 读取指定本地列表文本文件内容。
@@ -772,10 +772,10 @@
 ```
 
 ### 4.11 `list_delete`（写，异步热更新）
-删除未被任何 `access_rule` 引用的 `config list_source` Section 及其对应本地/缓存文件（若仍被规则引用返回 `E_CONFLICT`）。
+删除未被任何 `access_rule` 引用的 `config list_source` Section 及其对应本地/缓存文件（若仍被规则引用返回 `E_CONFLICT`；删除未引用列表源不触碰 `table inet nimbus` 且保留流量计数器，`hot_reloaded: false`）。
 
 - **请求**：`{ "section_id": "unused_list" }`
-- **响应**：`{ "ok": true, "section_id": "unused_list", "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
+- **响应**：`{ "ok": true, "section_id": "unused_list", "hot_reloaded": false, "dns_reloaded": false, "warnings": [] }`
 
 ### 4.12 `list_update`（写，异步非阻塞派发）
 通过 `uloop.process` 调用 `list_updater.uc` 立即拉取指定或全部已启用的 `type='url'` 远程列表源（按各自 `format` 校验），仅在 `SHA256` 变化时更新缓存，并按需刷新 `nftables` Set 与 `dnsmasq`。

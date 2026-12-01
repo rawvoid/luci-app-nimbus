@@ -353,7 +353,7 @@ if [ -d "$NIMBUS_LIB" ]; then
     for uc_file in "$NIMBUS_LIB"/*.uc; do
         [ -f "$uc_file" ] || continue
         base_name=$(basename "$uc_file" .uc)
-        if [ "$base_name" = "supervisor" ]; then
+        if [ "$base_name" = "supervisor" ] || [ "$base_name" = "rpc_worker" ]; then
             printf '[container] ucode compile check: %s\n' "$uc_file"
             ucode -S -L "$NIMBUS_LIB" -c -o /dev/null "$uc_file"
             uc_script_count=$((uc_script_count + 1))

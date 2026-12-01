@@ -427,7 +427,49 @@ function hash_cache_key(s) {
 	return sprintf('%08x%08x', h1 & 0xffffffff, h2 & 0xffffffff);
 }
 
-function collect_access_model(uci_cfg, opts) {
+function is_cached_source_hit(ls, cs) {
+	return (type(cs) == 'object' &&
+		cs.exists === ls.exists_file &&
+		cs.path === (ls.path || '') &&
+		cs.format === ls.fmt &&
+		cs.family === ls.family &&
+		(!ls.exists_file || (
+			cs.size_bytes === ls.st.size &&
+			cs.mtime === ls.st.mtime &&
+			cs.inode === (ls.st.inode ?? null) &&
+			type(cs.v4_count) == 'int' &&
+			type(cs.v6_count) == 'int' &&
+			type(cs.domain_count) == 'int'
+		)));
+}
+
+function build_source_info(ls, refs_by_list, v4_cnt, v6_cnt, dom_cnt) {
+	let sec = ls.sec;
+	let src_info = {
+		id: ls.id,
+		name: sec.name || ls.id,
+		type: sec.type || 'url',
+		format: ls.fmt,
+		enabled: ls.enabled,
+		family: ls.family,
+		exists: ls.exists_file,
+		size_bytes: ls.exists_file ? ls.st.size : 0,
+		mtime: ls.exists_file ? ls.st.mtime : null,
+		v4_count: v4_cnt,
+		v6_count: v6_cnt,
+		domain_count: dom_cnt,
+		used_by_rules: refs_by_list[ls.id] || []
+	};
+	if (src_info.type == 'local') {
+		src_info.filename = sec.filename || '';
+	} else {
+		src_info.url = sec.url || '';
+		src_info.via_proxy = (sec.via_proxy == '1' || sec.via_proxy === true);
+	}
+	return src_info;
+}
+
+function inspect_access_metadata(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let acc = uci_data?.access || {};
@@ -442,8 +484,6 @@ function collect_access_model(uci_cfg, opts) {
 	let auto_update = (acc.auto_update != '0' && acc.auto_update !== false);
 	let update_cron = trim('' + (acc.update_cron || DEFAULT_CRON_EXPR));
 
-	let need_entries = (options.need_entries !== false);
-	let parse_all = (options.parse_all_sources === true);
 	let access_cache_path = options.access_cache_file ||
 		(options.state_file ? (fs.dirname(options.state_file) + '/access_cache.json') : (common.RUN_DIR + '/access_cache.json'));
 
@@ -581,18 +621,110 @@ function collect_access_model(uci_cfg, opts) {
 	let summary_key = sprintf('%d:%s', length(summary_parts), hash_cache_key(join('\n', summary_parts)));
 	let raw_cache = common.read_json(access_cache_path);
 	let cached_sources = (type(raw_cache?.sources) == 'object') ? raw_cache.sources : {};
+
+	return {
+		options: options,
+		acc_enabled: acc_enabled,
+		default_policy: default_policy,
+		lan_device_mode: lan_device_mode,
+		access: {
+			enabled: acc_enabled,
+			default_policy: default_policy,
+			lan_device_mode: lan_device_mode,
+			auto_update: auto_update,
+			update_cron: update_cron
+		},
+		access_cache_path: access_cache_path,
+		refs_by_list: refs_by_list,
+		active_ref_map: active_ref_map,
+		rules: rules,
+		devices: devices,
+		stat_sources: stat_sources,
+		active_rule_count: active_rule_count,
+		active_device_count: active_device_count,
+		active_source_count: active_source_count,
+		uniq_v4: uniq_v4,
+		uniq_v6: uniq_v6,
+		uniq_dom: uniq_dom,
+		summary_key: summary_key,
+		raw_cache: raw_cache,
+		cached_sources: cached_sources
+	};
+}
+
+function try_get_cached_access_summary(uci_cfg, opts) {
+	let meta = inspect_access_metadata(uci_cfg, opts);
+	let raw_cache = meta.raw_cache;
+	if (type(raw_cache) != 'object' ||
+		raw_cache.summary_key != meta.summary_key ||
+		type(raw_cache.summary) != 'object') {
+		return { hit: false };
+	}
+
+	for (let ls in meta.stat_sources) {
+		if (ls.exists_file && !is_cached_source_hit(ls, meta.cached_sources[ls.id]))
+			return { hit: false };
+	}
+
+	return {
+		hit: true,
+		summary: raw_cache.summary
+	};
+}
+
+function try_get_cached_access_status(uci_cfg, nftset_cap, opts) {
+	if (type(nftset_cap) != 'bool')
+		return { hit: false };
+
+	let meta = inspect_access_metadata(uci_cfg, opts);
+	let sources = [];
+
+	for (let ls in meta.stat_sources) {
+		if (!ls.exists_file) {
+			push(sources, build_source_info(ls, meta.refs_by_list, 0, 0, 0));
+			continue;
+		}
+		let cs = meta.cached_sources[ls.id];
+		if (!is_cached_source_hit(ls, cs))
+			return { hit: false };
+		push(sources, build_source_info(ls, meta.refs_by_list, cs.v4_count, cs.v6_count, cs.domain_count));
+	}
+
+	return {
+		hit: true,
+		status: {
+			ok: true,
+			access: meta.access,
+			capabilities: {
+				dnsmasq_nftset: nftset_cap
+			},
+			rules: meta.rules,
+			devices: meta.devices,
+			sources: sources
+		}
+	};
+}
+
+function collect_access_model(uci_cfg, opts) {
+	let meta = inspect_access_metadata(uci_cfg, opts);
+	let options = meta.options;
+	let need_entries = (options.need_entries !== false);
+	let parse_all = (options.parse_all_sources === true);
+
+	let raw_cache = meta.raw_cache;
+	let cached_sources = meta.cached_sources;
+	let summary_key = meta.summary_key;
 	let summary_hit = (!need_entries && raw_cache?.summary_key == summary_key && type(raw_cache?.summary) == 'object');
 	let cache_dirty = (type(raw_cache) != 'object' ||
 		raw_cache.summary_key != summary_key ||
-		length(keys(cached_sources)) != length(stat_sources));
+		length(keys(cached_sources)) != length(meta.stat_sources));
 
 	let sources = [];
 	let source_entries = {};
 	let next_cached_sources = {};
 
-	for (let ls in stat_sources) {
+	for (let ls in meta.stat_sources) {
 		let id = ls.id;
-		let sec = ls.sec;
 		let enabled = ls.enabled;
 		let fmt = ls.fmt;
 		let family = ls.family;
@@ -601,21 +733,8 @@ function collect_access_model(uci_cfg, opts) {
 		let exists_file = ls.exists_file;
 
 		let cs = cached_sources[id];
-		let src_hit = (type(cs) == 'object' &&
-			cs.exists === exists_file &&
-			cs.path === (path || '') &&
-			cs.format === fmt &&
-			cs.family === family &&
-			(!exists_file || (
-				cs.size_bytes === st.size &&
-				cs.mtime === st.mtime &&
-				cs.inode === (st.inode ?? null) &&
-				type(cs.v4_count) == 'int' &&
-				type(cs.v6_count) == 'int' &&
-				type(cs.domain_count) == 'int'
-			)));
-
-		let is_active_ref = (enabled && acc_enabled && active_ref_map[id] === true);
+		let src_hit = is_cached_source_hit(ls, cs);
+		let is_active_ref = (enabled && meta.acc_enabled && meta.active_ref_map[id] === true);
 		let must_parse = exists_file && (!src_hit || parse_all || (is_active_ref && (need_entries || !summary_hit)));
 
 		let v4_cnt = 0;
@@ -670,11 +789,11 @@ function collect_access_model(uci_cfg, opts) {
 
 			if (is_active_ref && !summary_hit) {
 				for (let e4 in parsed.v4)
-					uniq_v4[e4] = true;
+					meta.uniq_v4[e4] = true;
 				for (let e6 in parsed.v6)
-					uniq_v6[e6] = true;
+					meta.uniq_v6[e6] = true;
 				for (let dm in parsed.domains)
-					uniq_dom[dm] = true;
+					meta.uniq_dom[dm] = true;
 			}
 
 			next_cached_sources[id] = {
@@ -707,47 +826,26 @@ function collect_access_model(uci_cfg, opts) {
 			next_cached_sources[id] = cs;
 		}
 
-		let src_info = {
-			id: id,
-			name: sec.name || id,
-			type: sec.type || 'url',
-			format: fmt,
-			enabled: enabled,
-			family: family,
-			exists: exists_file,
-			size_bytes: exists_file ? st.size : 0,
-			mtime: exists_file ? st.mtime : null,
-			v4_count: v4_cnt,
-			v6_count: v6_cnt,
-			domain_count: dom_cnt,
-			used_by_rules: refs_by_list[id] || []
-		};
-		if (src_info.type == 'local') {
-			src_info.filename = sec.filename || '';
-		} else {
-			src_info.url = sec.url || '';
-			src_info.via_proxy = (sec.via_proxy == '1' || sec.via_proxy === true);
-		}
-		push(sources, src_info);
+		push(sources, build_source_info(ls, meta.refs_by_list, v4_cnt, v6_cnt, dom_cnt));
 	}
 
 	let final_summary = summary_hit
 		? raw_cache.summary
 		: {
-			enabled: acc_enabled,
-			default_policy: default_policy,
-			lan_device_mode: lan_device_mode,
-			rule_count: active_rule_count,
-			device_count: active_device_count,
-			source_count: active_source_count,
-			v4_count: length(keys(uniq_v4)),
-			v6_count: length(keys(uniq_v6)),
-			domain_count: length(keys(uniq_dom))
+			enabled: meta.acc_enabled,
+			default_policy: meta.default_policy,
+			lan_device_mode: meta.lan_device_mode,
+			rule_count: meta.active_rule_count,
+			device_count: meta.active_device_count,
+			source_count: meta.active_source_count,
+			v4_count: length(keys(meta.uniq_v4)),
+			v6_count: length(keys(meta.uniq_v6)),
+			domain_count: length(keys(meta.uniq_dom))
 		};
 
-	let cache_parent = fs.dirname(access_cache_path);
+	let cache_parent = fs.dirname(meta.access_cache_path);
 	if (cache_dirty && (options.write_cache === true || (cache_parent && fs.stat(cache_parent)?.type == 'directory'))) {
-		common.write_json_atomic(access_cache_path, {
+		common.write_json_atomic(meta.access_cache_path, {
 			summary_key: summary_key,
 			summary: final_summary,
 			sources: next_cached_sources
@@ -755,15 +853,9 @@ function collect_access_model(uci_cfg, opts) {
 	}
 
 	return {
-		access: {
-			enabled: acc_enabled,
-			default_policy: default_policy,
-			lan_device_mode: lan_device_mode,
-			auto_update: auto_update,
-			update_cron: update_cron
-		},
-		rules: rules,
-		devices: devices,
+		access: meta.access,
+		rules: meta.rules,
+		devices: meta.devices,
 		sources: sources,
 		source_entries: source_entries,
 		summary: final_summary
@@ -775,7 +867,9 @@ function get_access_status(uci_cfg, opts) {
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let model = collect_access_model(uci_data, { ...options, need_entries: false });
 	let st = common.read_state(options.state_file || common.STATE_FILE);
-	let nftset_cap = st?.access?.dnsmasq_nftset;
+	let nftset_cap = (type(options.dnsmasq_has_nftset) == 'bool')
+		? options.dnsmasq_has_nftset
+		: st?.access?.dnsmasq_nftset;
 	if (type(nftset_cap) != 'bool')
 		nftset_cap = dns.probe_dnsmasq_capabilities(options).nftset;
 
@@ -899,7 +993,9 @@ function reload_access_control(uci_cfg, opts) {
 	let used_ip_set_only = false;
 	let new_dom_sigs = null;
 	let acl_warnings = [];
-	let nftset_cap = st?.access?.dnsmasq_nftset;
+	let nftset_cap = (type(options.dnsmasq_has_nftset) == 'bool')
+		? options.dnsmasq_has_nftset
+		: st?.access?.dnsmasq_nftset;
 	let latest_uses_direct_dns = st?.effective?.acl_uses_direct_dns ?? false;
 	let latest_acl_direct_dns = st?.effective?.acl_direct_dns ?? null;
 
@@ -1621,6 +1717,8 @@ export {
 	parse_list_content,
 	clean_list_content,
 	find_rules_using_list,
+	try_get_cached_access_summary,
+	try_get_cached_access_status,
 	collect_access_model,
 	get_access_status,
 	save_local_list,

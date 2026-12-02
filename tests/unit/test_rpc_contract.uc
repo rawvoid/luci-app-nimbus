@@ -1066,7 +1066,7 @@ let comp_draft = {
 			id: 'grp_proxy', enabled: true, type: 'selector', tag: 'Proxy',
 			outbounds: [ 'direct' ],
 			providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
-			fallback_outbound: 'direct', config: {}
+			config: {}
 		}
 	],
 	outbounds: [

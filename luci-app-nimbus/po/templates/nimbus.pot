@@ -143,7 +143,13 @@ msgstr ""
 msgid "DNS"
 msgstr ""
 
-msgid "Route & Rule Sets"
+msgid "Route"
+msgstr ""
+
+msgid "Rule Sets"
+msgstr ""
+
+msgid "Shared rule sets (route.rule_set) referenced by both DNS rules and Route rules."
 msgstr ""
 
 msgid "Automatically follows OpenWrt upstream DNS: %s (auto-reloads on ISP DNS changes via hotplug)."
@@ -431,7 +437,28 @@ msgstr ""
 msgid "Optional remark"
 msgstr ""
 
-msgid "Comma or newline separated tags, e.g. Auto, direct"
+msgid "Enter unique group tag"
+msgstr ""
+
+msgid "Enter unique outbound tag"
+msgstr ""
+
+msgid "Enter unique inbound tag"
+msgstr ""
+
+msgid "Enter unique DNS server tag"
+msgstr ""
+
+msgid "Enter unique rule set tag"
+msgstr ""
+
+msgid "Select or enter outbound tag"
+msgstr ""
+
+msgid "Select or enter DNS server tag"
+msgstr ""
+
+msgid "Comma or newline separated outbound tags"
 msgstr ""
 
 msgid "+ Pick Existing Tag"
@@ -491,12 +518,6 @@ msgstr ""
 msgid "Included before matched subscription nodes."
 msgstr ""
 
-msgid "Fallback Outbound"
-msgstr ""
-
-msgid "Used automatically if this group resolves to zero members."
-msgstr ""
-
 msgid "Provider Bindings"
 msgstr ""
 
@@ -543,9 +564,6 @@ msgid "* All"
 msgstr ""
 
 msgid "Sources: %s"
-msgstr ""
-
-msgid "Fallback: %s"
 msgstr ""
 
 msgid "Edit"
@@ -788,16 +806,19 @@ msgstr ""
 msgid "Auto Best"
 msgstr ""
 
+msgid "local (Auto Upstream DNS)"
+msgstr ""
+
 msgid "Upstream Direct DNS"
 msgstr ""
 
 msgid "udp (223.5.5.5)"
 msgstr ""
 
-msgid "China Direct DNS"
+msgid "Direct DNS"
 msgstr ""
 
-msgid "https (1.1.1.1 DoH)"
+msgid "https (8.8.8.8 DoH)"
 msgstr ""
 
 msgid "Proxy DoH"
@@ -824,7 +845,7 @@ msgstr ""
 msgid "Auto upstream (waiting for interface DNS)"
 msgstr ""
 
-msgid "China Rule Set -> dns-cn"
+msgid "China Rule Set -> dns-direct"
 msgstr ""
 
 msgid "China domains direct"
@@ -860,13 +881,13 @@ msgstr ""
 msgid "Hijack DNS"
 msgstr ""
 
-msgid "Private IP -> direct"
+msgid "Private IP -> Direct"
 msgstr ""
 
 msgid "Private IP Direct"
 msgstr ""
 
-msgid "Rule Set -> direct"
+msgid "Rule Set -> Direct"
 msgstr ""
 
 msgid "China Traffic Direct"

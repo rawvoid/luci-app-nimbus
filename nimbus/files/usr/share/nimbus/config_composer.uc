@@ -6,6 +6,9 @@ import * as common from 'common';
 const SCHEMA_VERSION = 1;
 const DEFAULT_EXCLUDE_TYPES = [ 'selector', 'urltest', 'direct', 'block', 'dns' ];
 const DEFAULT_STRIP_FIELDS = [ 'domain_resolver', 'routing_mark' ];
+const DEFAULT_PROXY_TAG = '🚀 Proxy';
+const DEFAULT_AUTO_TAG = '⚡ Auto';
+const DEFAULT_DIRECT_TAG = '🎯 Direct';
 
 function fail(code, error, extra) {
 	return {
@@ -56,9 +59,9 @@ function create_empty_composer() {
 				id: 'grp_proxy',
 				enabled: true,
 				type: 'selector',
-				tag: 'Proxy',
+				tag: DEFAULT_PROXY_TAG,
 				remark: 'Main Proxy',
-				outbounds: [ 'direct' ],
+				outbounds: [ DEFAULT_DIRECT_TAG ],
 				providers: [
 					{
 						profile_id: '*',
@@ -66,7 +69,6 @@ function create_empty_composer() {
 						exclude_regex: ''
 					}
 				],
-				fallback_outbound: 'direct',
 				config: {}
 			}
 		],
@@ -75,7 +77,7 @@ function create_empty_composer() {
 				id: 'out_direct',
 				enabled: true,
 				type: 'direct',
-				tag: 'direct',
+				tag: DEFAULT_DIRECT_TAG,
 				remark: 'Direct',
 				config: {}
 			}
@@ -88,19 +90,17 @@ function create_empty_composer() {
 				{
 					id: 'dns_direct',
 					enabled: true,
-					type: 'udp',
+					type: 'local',
 					tag: 'dns-direct',
-					remark: 'Direct DNS',
-					config: {
-						server: '223.5.5.5'
-					}
+					remark: 'Upstream Direct DNS',
+					config: {}
 				}
 			],
 			rules: []
 		},
 		rule_sets: [],
 		route: {
-			final: 'Proxy',
+			final: DEFAULT_PROXY_TAG,
 			default_domain_resolver: 'dns-direct',
 			extra: {},
 			rules: []
@@ -131,9 +131,9 @@ function create_standard_114_preset() {
 				id: 'grp_proxy',
 				enabled: true,
 				type: 'selector',
-				tag: 'Proxy',
+				tag: DEFAULT_PROXY_TAG,
 				remark: 'Manual Select',
-				outbounds: [ 'Auto', 'direct' ],
+				outbounds: [ DEFAULT_AUTO_TAG, DEFAULT_DIRECT_TAG ],
 				providers: [
 					{
 						profile_id: '*',
@@ -141,16 +141,13 @@ function create_standard_114_preset() {
 						exclude_regex: ''
 					}
 				],
-				fallback_outbound: 'direct',
-				config: {
-					default: 'Auto'
-				}
+				config: {}
 			},
 			{
 				id: 'grp_auto',
 				enabled: true,
 				type: 'urltest',
-				tag: 'Auto',
+				tag: DEFAULT_AUTO_TAG,
 				remark: 'Auto Best',
 				outbounds: [],
 				providers: [
@@ -160,7 +157,6 @@ function create_standard_114_preset() {
 						exclude_regex: ''
 					}
 				],
-				fallback_outbound: 'direct',
 				config: {
 					url: 'https://www.gstatic.com/generate_204',
 					interval: '5m',
@@ -173,7 +169,7 @@ function create_standard_114_preset() {
 				id: 'out_direct',
 				enabled: true,
 				type: 'direct',
-				tag: 'direct',
+				tag: DEFAULT_DIRECT_TAG,
 				remark: 'Direct',
 				config: {}
 			}
@@ -184,14 +180,12 @@ function create_standard_114_preset() {
 			extra: {},
 			servers: [
 				{
-					id: 'dns_cn',
+					id: 'dns_direct',
 					enabled: true,
-					type: 'udp',
-					tag: 'dns-cn',
-					remark: 'China Direct DNS',
-					config: {
-						server: '223.5.5.5'
-					}
+					type: 'local',
+					tag: 'dns-direct',
+					remark: 'Upstream Direct DNS',
+					config: {}
 				},
 				{
 					id: 'dns_proxy',
@@ -200,19 +194,8 @@ function create_standard_114_preset() {
 					tag: 'dns-proxy',
 					remark: 'Proxy DoH',
 					config: {
-						server: '1.1.1.1',
-						detour: 'Proxy'
-					}
-				},
-				{
-					id: 'dns_fakeip',
-					enabled: true,
-					type: 'fakeip',
-					tag: 'dns-fakeip',
-					remark: 'Fake-IP Pool',
-					config: {
-						inet4_range: '198.18.0.0/15',
-						inet6_range: 'fc00::/18'
+						server: '8.8.8.8',
+						detour: DEFAULT_PROXY_TAG
 					}
 				}
 			],
@@ -222,19 +205,9 @@ function create_standard_114_preset() {
 					enabled: true,
 					remark: 'China domains direct',
 					action: 'route',
-					server: 'dns-cn',
+					server: 'dns-direct',
 					config: {
 						rule_set: [ 'geosite-cn' ]
-					}
-				},
-				{
-					id: 'dr_fakeip',
-					enabled: true,
-					remark: 'Fake-IP A/AAAA',
-					action: 'route',
-					server: 'dns-fakeip',
-					config: {
-						query_type: [ 'A', 'AAAA' ]
 					}
 				}
 			]
@@ -250,7 +223,7 @@ function create_standard_114_preset() {
 				config: {
 					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
 					http_client: {
-						detour: 'Proxy'
+						detour: DEFAULT_PROXY_TAG
 					},
 					update_interval: '1d'
 				}
@@ -265,41 +238,23 @@ function create_standard_114_preset() {
 				config: {
 					url: 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs',
 					http_client: {
-						detour: 'Proxy'
+						detour: DEFAULT_PROXY_TAG
 					},
 					update_interval: '1d'
 				}
 			}
 		],
 		route: {
-			final: 'Proxy',
-			default_domain_resolver: 'dns-cn',
+			final: DEFAULT_PROXY_TAG,
+			default_domain_resolver: 'dns-direct',
 			extra: {},
 			rules: [
-				{
-					id: 'rr_sniff',
-					enabled: true,
-					remark: 'Protocol Sniff',
-					action: 'sniff',
-					outbound: '',
-					config: {}
-				},
-				{
-					id: 'rr_dns',
-					enabled: true,
-					remark: 'Hijack DNS',
-					action: 'hijack-dns',
-					outbound: '',
-					config: {
-						protocol: 'dns'
-					}
-				},
 				{
 					id: 'rr_private',
 					enabled: true,
 					remark: 'Private IP Direct',
 					action: 'route',
-					outbound: 'direct',
+					outbound: DEFAULT_DIRECT_TAG,
 					config: {
 						ip_is_private: true
 					}
@@ -309,7 +264,7 @@ function create_standard_114_preset() {
 					enabled: true,
 					remark: 'China Traffic Direct',
 					action: 'route',
-					outbound: 'direct',
+					outbound: DEFAULT_DIRECT_TAG,
 					config: {
 						rule_set: [ 'geosite-cn', 'geoip-cn' ]
 					}
@@ -328,8 +283,7 @@ function create_standard_114_preset() {
 			],
 			experimental: {
 				cache_file: {
-					enabled: true,
-					store_fakeip: true
+					enabled: true
 				}
 			}
 		}
@@ -617,14 +571,6 @@ function normalize_composer(raw) {
 			if (!st_out.ok)
 				return st_out;
 
-			let fb = 'direct';
-			if (exists(g_raw, 'fallback_outbound') && g_raw.fallback_outbound != null) {
-				if (type(g_raw.fallback_outbound) != 'string')
-					return fail(common.ERR_VALIDATE_FAILED,
-						sprintf('composer.outbound_groups[%d].fallback_outbound must be a string', i));
-				fb = g_raw.fallback_outbound;
-			}
-
 			let norm_provs = [];
 			if (exists(g_raw, 'providers') && g_raw.providers != null) {
 				if (type(g_raw.providers) != 'array')
@@ -675,7 +621,6 @@ function normalize_composer(raw) {
 				remark: base.item.remark,
 				outbounds: st_out.value,
 				providers: norm_provs,
-				fallback_outbound: fb,
 				config: base.item.config
 			});
 		}
@@ -1229,15 +1174,9 @@ function compose(uci_cfg, opts) {
 		}
 
 		if (length(members) == 0) {
-			let fb = trim('' + (g.fallback_outbound ?? 'direct'));
-			if (length(fb) > 0) {
-				push(members, fb);
-				push(warnings, sprintf('outbound group "%s" had no matching nodes; fell back to "%s"', g.tag, fb));
-			} else {
-				return fail(common.ERR_VALIDATE_FAILED,
-					sprintf('outbound group "%s" resolved to 0 members and fallback_outbound is empty', g.tag),
-					{ warnings: warnings });
-			}
+			return fail(common.ERR_VALIDATE_FAILED,
+				sprintf('outbound group "%s" resolved to 0 members; enable a matching subscription source, add a static outbound, or disable this group', g.tag),
+				{ warnings: warnings });
 		}
 
 		let gobj = {
@@ -1648,7 +1587,6 @@ function import_from_singbox(raw_cfg) {
 					remark: '',
 					outbounds: members,
 					providers: [],
-					fallback_outbound: 'direct',
 					config: cobj
 				});
 			} else {

@@ -150,7 +150,7 @@ let preset_comp = cc.create_standard_114_preset();
 let preset_norm = cc.normalize_composer(preset_comp);
 check(preset_norm.ok === true, 'create_standard_114_preset passes normalize_composer');
 
-let preset_build = cb.build_config({
+let preset_no_nodes = cb.build_config({
 	uci: make_composer_uci('main_comp'),
 	compose_from_composer: true,
 	composer: preset_comp,
@@ -160,13 +160,38 @@ let preset_build = cb.build_config({
 	check_dir: check_dir,
 	validate_only: true
 });
+check(preset_no_nodes.ok === false &&
+	preset_no_nodes.code == common.ERR_VALIDATE_FAILED &&
+	index(preset_no_nodes.error || '', '⚡ Auto') >= 0 &&
+	index(preset_no_nodes.error || '', '0 members') >= 0,
+	'create_standard_114_preset fails clearly when ⚡ Auto resolves to 0 members (no silent fallback)');
+
+let preset_with_sub = cc.deep_clone(preset_comp);
+preset_with_sub.sources = {
+	sub_a: { enabled: true, tag_prefix: '', include_regex: '', exclude_regex: '' }
+};
+let preset_build = cb.build_config({
+	uci: make_composer_uci('main_comp'),
+	compose_from_composer: true,
+	composer: preset_with_sub,
+	profiles_dir: profiles_dir,
+	composers_dir: composers_dir,
+	override_profile_docs: {
+		sub_a: [
+			{ type: 'shadowsocks', tag: 'Sample-Node', server: '198.51.100.1', server_port: 8388, method: 'aes-128-gcm', password: 'pw' }
+		]
+	},
+	bin_path: singbox_bin,
+	check_dir: check_dir,
+	validate_only: true
+});
 check(preset_build.ok === true &&
 	preset_build.context.apis?.singbox_api?.detected === true &&
 	preset_build.context.apis?.singbox_api?.dashboard_enabled === true &&
-	index(preset_build.context.fakeip?.ipv4 || [], '198.18.0.0/15') >= 0 &&
-	index(preset_build.context.fakeip?.ipv6 || [], 'fc00::/18') >= 0 &&
-	length(preset_build.context.warnings || []) >= 1,
-	'create_standard_114_preset compiles, detects API/Fake-IP, warns on empty Auto fallback, and passes real sing-box 1.14.4 check');
+	length(preset_build.context.fakeip?.ipv4 || []) == 0 &&
+	length(preset_build.context.fakeip?.ipv6 || []) == 0 &&
+	preset_build.config.route.rules[0].action == 'sniff',
+	'create_standard_114_preset with enabled node compiles without Fake-IP, detects API, auto-injects sniff, and passes real sing-box check');
 check(length(preset_build.composed_config.inbounds) == 1 &&
 	preset_build.composed_config.inbounds[0].tag == 'mixed-in' &&
 	length(preset_build.config.inbounds) == 3,
@@ -226,6 +251,18 @@ check(cfg_style_norm.ok === true &&
 	cfg_style_norm.composer.route.rules[0].outbound == 'direct',
 	'normalize_composer supports rules without tag and config-nested type/tag/action/server/outbound');
 
+let legacy_fb_norm = cc.normalize_composer({
+	outbound_groups: [
+		{ enabled: true, type: 'selector', tag: '🚀 Proxy', fallback_outbound: '🎯 Direct' }
+	],
+	outbounds: [
+		{ enabled: true, type: 'direct', tag: '🎯 Direct' }
+	]
+});
+check(legacy_fb_norm.ok === true &&
+	!exists(legacy_fb_norm.composer.outbound_groups[0], 'fallback_outbound'),
+	'normalize_composer drops legacy fallback_outbound field from outbound_groups');
+
 // 4. read_composer & save_composer (0600, skip write when content unchanged)
 check(cc.read_composer(composer_file) == null, 'read_composer returns null when missing');
 let sv1 = cc.save_composer(preset_comp, composer_file);
@@ -284,7 +321,45 @@ check(ext_bad.ok === false && ext_bad.code == common.ERR_VALIDATE_FAILED,
 check(common.write_json_atomic(profiles_dir + '/sub_a.json', sub_a_doc, 0644), 'write sub_a.json');
 check(common.write_json_atomic(profiles_dir + '/sub_b.json', sub_b_doc, 0644), 'write sub_b.json');
 
+let blank_preset = cc.create_empty_composer();
+check(blank_preset.outbound_groups[0].tag == '🚀 Proxy' &&
+	blank_preset.outbound_groups[0].outbounds[0] == '🎯 Direct' &&
+	!exists(blank_preset.outbound_groups[0], 'fallback_outbound') &&
+	blank_preset.outbounds[0].tag == '🎯 Direct' &&
+	blank_preset.route.final == '🚀 Proxy' &&
+	length(blank_preset.dns.servers) == 1 &&
+	blank_preset.dns.servers[0].type == 'local' &&
+	blank_preset.dns.servers[0].tag == 'dns-direct' &&
+	blank_preset.dns.final == 'dns-direct' &&
+	blank_preset.route.default_domain_resolver == 'dns-direct',
+	'create_empty_composer uses emoji Proxy/Direct tags and type=local dns-direct');
+
 let custom_comp = cc.create_standard_114_preset();
+check(custom_comp.outbound_groups[0].tag == '🚀 Proxy' &&
+	custom_comp.outbound_groups[0].outbounds[0] == '⚡ Auto' &&
+	custom_comp.outbound_groups[0].outbounds[1] == '🎯 Direct' &&
+	!exists(custom_comp.outbound_groups[0], 'fallback_outbound') &&
+	!exists(custom_comp.outbound_groups[0].config || {}, 'default') &&
+	custom_comp.outbound_groups[1].tag == '⚡ Auto' &&
+	!exists(custom_comp.outbound_groups[1], 'fallback_outbound') &&
+	custom_comp.outbounds[0].tag == '🎯 Direct' &&
+	length(custom_comp.dns.servers) == 2 &&
+	custom_comp.dns.servers[0].type == 'local' && custom_comp.dns.servers[0].tag == 'dns-direct' &&
+	custom_comp.dns.servers[1].type == 'https' && custom_comp.dns.servers[1].tag == 'dns-proxy' &&
+	custom_comp.dns.servers[1].config?.server == '8.8.8.8' &&
+	custom_comp.dns.servers[1].config?.detour == '🚀 Proxy' &&
+	length(custom_comp.dns.rules) == 1 && custom_comp.dns.rules[0].server == 'dns-direct' &&
+	length(custom_comp.rule_sets) == 2 &&
+	custom_comp.rule_sets[0].config?.http_client?.detour == '🚀 Proxy' &&
+	custom_comp.rule_sets[1].tag == 'geoip-cn' &&
+	custom_comp.rule_sets[1].config?.http_client?.detour == '🚀 Proxy' &&
+	custom_comp.route.final == '🚀 Proxy' &&
+	custom_comp.route.default_domain_resolver == 'dns-direct' &&
+	length(custom_comp.route.rules) == 2 &&
+	custom_comp.route.rules[0].outbound == '🎯 Direct' &&
+	custom_comp.route.rules[1].outbound == '🎯 Direct' &&
+	!exists(custom_comp.override?.experimental?.cache_file || {}, 'store_fakeip'),
+	'create_standard_114_preset uses emoji Proxy/Auto/Direct tags, minimal dns-direct + dns-proxy, no redundant selector default, and clean 2-rule route');
 custom_comp.sources = {
 	sub_a: { enabled: true, tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
 	sub_b: { enabled: true, tag_prefix: '[B] ', include_regex: '', exclude_regex: '' },
@@ -295,11 +370,10 @@ custom_comp.outbound_groups = [
 		id: 'grp_proxy',
 		enabled: true,
 		type: 'selector',
-		tag: 'Proxy',
+		tag: '🚀 Proxy',
 		remark: '',
-		outbounds: [ 'Auto', 'HK-Only', 'direct' ],
+		outbounds: [ '⚡ Auto', 'HK-Only', '🎯 Direct' ],
 		providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
-		fallback_outbound: 'direct',
 		config: { default: 'NonExistentDefault' }
 	},
 	{
@@ -310,18 +384,16 @@ custom_comp.outbound_groups = [
 		remark: '',
 		outbounds: [],
 		providers: [ { profile_id: 'sub_a', include_regex: '\\[A\\] HK', exclude_regex: '' } ],
-		fallback_outbound: 'direct',
 		config: {}
 	},
 	{
 		id: 'grp_auto',
 		enabled: true,
 		type: 'urltest',
-		tag: 'Auto',
+		tag: '⚡ Auto',
 		remark: '',
 		outbounds: [],
 		providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
-		fallback_outbound: 'direct',
 		config: { url: 'https://www.gstatic.com/generate_204', interval: '5m', tolerance: 50 }
 	}
 ];
@@ -337,21 +409,18 @@ custom_comp.rule_sets = [
 	}
 ];
 custom_comp.dns.rules = [
-	{ id: 'dr_cn', enabled: true, remark: '', action: 'route', server: 'dns-cn', config: { rule_set: [ 'inline-cn' ] } },
-	{ id: 'dr_fake', enabled: true, remark: '', action: 'route', server: 'dns-fakeip', config: { query_type: [ 'A', 'AAAA' ] } }
+	{ id: 'dr_cn', enabled: true, remark: '', action: 'route', server: 'dns-direct', config: { rule_set: [ 'inline-cn' ] } }
 ];
 custom_comp.route.rules = [
-	{ id: 'rr_sniff', enabled: true, remark: '', action: 'sniff', outbound: '', config: {} },
-	{ id: 'rr_dns', enabled: true, remark: '', action: 'hijack-dns', outbound: '', config: { protocol: 'dns' } },
-	{ id: 'rr_priv', enabled: true, remark: '', action: 'route', outbound: 'direct', config: { ip_is_private: true } },
-	{ id: 'rr_cn', enabled: true, remark: '', action: 'route', outbound: 'direct', config: { rule_set: [ 'inline-cn' ] } }
+	{ id: 'rr_priv', enabled: true, remark: '', action: 'route', outbound: '🎯 Direct', config: { ip_is_private: true } },
+	{ id: 'rr_cn', enabled: true, remark: '', action: 'route', outbound: '🎯 Direct', config: { rule_set: [ 'inline-cn' ] } }
 ];
 custom_comp.override = {
 	services: [
 		{ type: 'api', tag: 'api', listen: '::', listen_port: 9091, dashboard: true }
 	],
 	experimental: {
-		cache_file: { enabled: true, store_fakeip: true },
+		cache_file: { enabled: true },
 		clash_api: null
 	}
 };
@@ -365,15 +434,21 @@ let full_build = cb.build_config({
 	profiles_dir: profiles_dir,
 	bin_path: singbox_bin,
 	check_dir: check_dir,
-	validate_only: true
+	validate_only: true,
+	wan_dns_servers: [ '223.5.5.5' ],
+	skip_ubus: true,
+	skip_network_uci: true
 });
-check(full_build.ok === true && full_build.context.active_kind == 'composer',
-	'active_profile pointing to composer section compiles and passes real sing-box 1.14.4 check');
+check(full_build.ok === true && full_build.context.active_kind == 'composer' &&
+	full_build.config.dns.servers[0].type == 'udp' &&
+	full_build.config.dns.servers[0].server == '223.5.5.5' &&
+	full_build.config.route.rules[0].action == 'sniff',
+	'active_profile pointing to composer section compiles, resolves local DNS, auto-injects sniff, and passes real sing-box 1.14 check');
 let outb_list = full_build.composed_config.outbounds;
-check(outb_list[0].tag == 'Proxy' && !exists(outb_list[0], 'default') &&
+check(outb_list[0].tag == '🚀 Proxy' && !exists(outb_list[0], 'default') &&
 	outb_list[1].tag == 'HK-Only' && length(outb_list[1].outbounds) == 1 && outb_list[1].outbounds[0] == '[A] HK-01' &&
-	outb_list[2].tag == 'Auto' && length(outb_list[2].outbounds) == 4 &&
-	outb_list[3].tag == 'direct' && outb_list[4].tag == '[A] HK-01' && outb_list[6].tag == '[B] HK-01',
+	outb_list[2].tag == '⚡ Auto' && length(outb_list[2].outbounds) == 4 &&
+	outb_list[3].tag == '🎯 Direct' && outb_list[4].tag == '[A] HK-01' && outb_list[6].tag == '[B] HK-01',
 	'outbounds ordered [groups, manual, ordered sources], provider filters final tags, and invalid selector.default pruned');
 check(!exists(full_build.composed_config.route.rule_set[0], 'format'),
 	'inline rule_set omits format field');
@@ -394,13 +469,13 @@ let refs_a = cc.find_composers_using_profile(uci_comp, 'sub_a', { composers_dir:
 check(length(refs_a) == 1 && refs_a[0].id == 'main_comp' && refs_a[0].name == 'Main Composer',
 	'find_composers_using_profile finds enabled source references');
 
-// Empty group with empty fallback_outbound fails
-let empty_fb_comp = cc.deep_clone(custom_comp);
-empty_fb_comp.outbound_groups[1].providers = [ { profile_id: 'sub_a', include_regex: '^NO_SUCH_NODE$', exclude_regex: '' } ];
-empty_fb_comp.outbound_groups[1].fallback_outbound = '';
-let empty_fb_res = cc.compose(uci_comp, { composer: empty_fb_comp, profiles_dir: profiles_dir });
-check(empty_fb_res.ok === false && empty_fb_res.code == common.ERR_VALIDATE_FAILED,
-	'compose rejects empty group when fallback_outbound is empty');
+// Empty enabled group fails immediately with clear error
+let empty_grp_comp = cc.deep_clone(custom_comp);
+empty_grp_comp.outbound_groups[1].providers = [ { profile_id: 'sub_a', include_regex: '^NO_SUCH_NODE$', exclude_regex: '' } ];
+let empty_grp_res = cc.compose(uci_comp, { composer: empty_grp_comp, profiles_dir: profiles_dir });
+check(empty_grp_res.ok === false && empty_grp_res.code == common.ERR_VALIDATE_FAILED &&
+	index(empty_grp_res.error || '', 'HK-Only') >= 0 && index(empty_grp_res.error || '', '0 members') >= 0,
+	'compose rejects empty enabled group with clear E_VALIDATE_FAILED error');
 
 // Missing composer file returns ERR_NOT_FOUND
 let missing_comp_res = cc.compose(uci_comp, { composer_file: work_dir + '/nonexistent.json' });
@@ -434,10 +509,11 @@ let imp_res = cc.import_from_singbox(full_build.config);
 check(imp_res.ok === true &&
 	length(imp_res.composer.inbounds) == 1 &&
 	length(imp_res.composer.outbound_groups) == 3 &&
+	!exists(imp_res.composer.outbound_groups[0], 'fallback_outbound') &&
 	length(imp_res.composer.outbounds) == 5 &&
 	!exists(imp_res.composer.override, 'log') &&
 	length(imp_res.composer.override.services || []) == 1 &&
-	length(filter(imp_res.warnings, (w) => index(w, 'nimbus-redirect-in') >= 0)) == 1,
+	length(filter(imp_res.warnings, (w) => index(w, 'nimbus-redirect-in') >= 0)) >= 1,
 	'import_from_singbox excludes auto-injected inbounds and log, splits groups/outbounds, and preserves override');
 
 // 8. profile_updater with active composer (array & object, unused vs enabled source, bad protocol rejection)
@@ -482,8 +558,8 @@ pu_comp.sources = {
 	sub_unused: { enabled: false, tag_prefix: '', include_regex: '', exclude_regex: '' }
 };
 pu_comp.rule_sets = [];
-pu_comp.dns.rules = [ { id: 'dr_f', enabled: true, remark: '', action: 'route', server: 'dns-fakeip', config: { query_type: [ 'A', 'AAAA' ] } } ];
-pu_comp.route.rules = [ { id: 'rr_p', enabled: true, remark: '', action: 'route', outbound: 'direct', config: { ip_is_private: true } } ];
+pu_comp.dns.rules = [ { id: 'dr_f', enabled: true, remark: '', action: 'route', server: 'dns-direct', config: { domain_suffix: [ '.cn' ] } } ];
+pu_comp.route.rules = [ { id: 'rr_p', enabled: true, remark: '', action: 'route', outbound: '🎯 Direct', config: { ip_is_private: true } } ];
 check(cc.save_composer(pu_comp, pu_comp_file).ok === true, 'save pu_comp.json');
 
 let pu_reloads = 0;
@@ -552,8 +628,10 @@ let sup_cfg = sup_run + '/config.json';
 let sup_rules = sup_run + '/rules.nft';
 let sup_pid = sup_run + '/sing-box.pid';
 let sup_group = sup_run + '/group_empty';
+let sup_resolv = sup_run + '/resolv.conf.auto';
 common.ensure_dir(sup_run, 0755);
 common.atomic_write(sup_group, 'root:x:0:\n', 0644);
+common.atomic_write(sup_resolv, '# Interface wan\nnameserver 223.5.5.5\n', 0644);
 common.write_json_atomic(pu_prof_dir + '/sub_used.json', sub_b_doc, 0644);
 common.atomic_write(sup_pid, (fs.readlink('/proc/self') || '1') + '\n', 0644);
 
@@ -583,6 +661,7 @@ let run_sup = (arg) => {
 			NIMBUS_LOCAL_LISTS_DIR: sup_run + '/lists_local',
 			NIMBUS_CACHE_LISTS_DIR: sup_run + '/lists_cache',
 			NIMBUS_GROUP_FILE: sup_group,
+			NIMBUS_RESOLV_AUTO_PATH: sup_resolv,
 			NIMBUS_CHECK_DIR: check_dir,
 			NIMBUS_NFT_CHECK_ONLY: '1',
 			NIMBUS_SKIP_ROUTES: '1'
@@ -663,12 +742,12 @@ fix_comp.sources = {
 };
 fix_comp.rule_sets = [];
 fix_comp.dns.rules = [
-	{ id: 'dr_fix_fake', enabled: true, remark: '', action: 'route', server: 'dns-fakeip', config: { query_type: [ 'A', 'AAAA' ] } }
+	{ id: 'dr_fix_cn', enabled: true, remark: '', action: 'route', server: 'dns-direct', config: { domain_suffix: [ '.cn' ] } }
 ];
 fix_comp.route.rules = [
 	{ id: 'rr_fix_sniff', enabled: true, remark: '', action: 'sniff', outbound: '', config: {} },
 	{ id: 'rr_fix_dns', enabled: true, remark: '', action: 'hijack-dns', outbound: '', config: { protocol: 'dns' } },
-	{ id: 'rr_fix_priv', enabled: true, remark: '', action: 'route', outbound: 'direct', config: { ip_is_private: true } }
+	{ id: 'rr_fix_priv', enabled: true, remark: '', action: 'route', outbound: '🎯 Direct', config: { ip_is_private: true } }
 ];
 fix_comp.override = {
 	services: [
@@ -691,7 +770,7 @@ fix_comp.override = {
 		}
 	],
 	experimental: {
-		cache_file: { enabled: true, store_fakeip: true }
+		cache_file: { enabled: true }
 	}
 };
 
@@ -703,7 +782,10 @@ let fix_build = cb.build_config({
 	profiles_dir: fixtures_dir,
 	output_path: fix_out_path,
 	bin_path: singbox_bin,
-	check_dir: check_dir
+	check_dir: check_dir,
+	wan_dns_servers: [ '223.5.5.5' ],
+	skip_ubus: true,
+	skip_network_uci: true
 });
 let st_fix_out = fs.stat(fix_out_path);
 check(fix_build.ok === true && st_fix_out != null && (st_fix_out.mode & 0777) == 0600,
@@ -741,34 +823,46 @@ check(fix_q.ok === true && length(fix_q.nodes) == 5 &&
 	fix_q.per_source_counts.sub_nodes_a == 3 && fix_q.per_source_counts.sub_nodes_b == 2,
 	'query_nodes reads sub_nodes_a.json and sub_nodes_b.json directly from fixtures_dir');
 
-// 11. Empty-group fallback_outbound: 'direct' recovery with valid sing-box 1.14.4 check
-let fb_rec_comp = cc.deep_clone(fix_comp);
-push(fb_rec_comp.outbound_groups, {
+// 11. Empty enabled group fails strictly (no fallback), while disabled empty group is ignored
+let zero_grp_comp = cc.deep_clone(fix_comp);
+push(zero_grp_comp.outbound_groups, {
 	id: 'grp_zero',
 	enabled: true,
 	type: 'urltest',
 	tag: 'Zero-Match',
-	remark: 'Empty fallback test',
+	remark: 'Empty group test',
 	outbounds: [],
 	providers: [ { profile_id: '*', include_regex: '^NO_MATCHING_NODE_XYZ$', exclude_regex: '' } ],
-	fallback_outbound: 'direct',
 	config: {}
 });
-let fb_rec_build = cb.build_config({
+let zero_grp_build = cb.build_config({
 	uci: fix_uci,
 	compose_from_composer: true,
-	composer: fb_rec_comp,
+	composer: zero_grp_comp,
 	profiles_dir: fixtures_dir,
 	bin_path: singbox_bin,
 	check_dir: check_dir,
 	validate_only: true
 });
-let zero_grp = filter(fb_rec_build.composed_config?.outbounds || [], (o) => o.tag == 'Zero-Match')[0];
-check(fb_rec_build.ok === true &&
-	zero_grp != null &&
-	length(zero_grp.outbounds) == 1 && zero_grp.outbounds[0] == 'direct' &&
-	length(filter(fb_rec_build.context.warnings, (w) => index(w, 'Zero-Match') >= 0 && index(w, 'direct') >= 0)) == 1,
-	'empty group recovers via fallback_outbound="direct", emits warning, and passes real sing-box 1.14.4 check');
+check(zero_grp_build.ok === false &&
+	zero_grp_build.code == common.ERR_VALIDATE_FAILED &&
+	index(zero_grp_build.error || '', 'Zero-Match') >= 0 &&
+	index(zero_grp_build.error || '', '0 members') >= 0,
+	'empty enabled group fails build_config strictly without silent fallback');
+
+zero_grp_comp.outbound_groups[length(zero_grp_comp.outbound_groups) - 1].enabled = false;
+let zero_dis_build = cb.build_config({
+	uci: fix_uci,
+	compose_from_composer: true,
+	composer: zero_grp_comp,
+	profiles_dir: fixtures_dir,
+	bin_path: singbox_bin,
+	check_dir: check_dir,
+	validate_only: true
+});
+check(zero_dis_build.ok === true &&
+	length(filter(zero_dis_build.composed_config?.outbounds || [], (o) => o.tag == 'Zero-Match')) == 0,
+	'disabling empty group allows compose and real sing-box check to pass');
 
 // 12. import_from_singbox round-trip on v114_modern.json and dual_api_v115.json
 let v114_raw = fs.readfile(fixtures_dir + '/v114_modern.json');
@@ -879,7 +973,7 @@ auto_rules_comp.inbounds = [
 ];
 auto_rules_comp.route.rules = [
 	{ id: 'rr_dns', enabled: true, remark: '', action: 'hijack-dns', outbound: '', config: { protocol: 'dns' } },
-	{ id: 'rr_priv', enabled: true, remark: '', action: 'route', outbound: 'direct', config: { ip_is_private: true } }
+	{ id: 'rr_priv', enabled: true, remark: '', action: 'route', outbound: '🎯 Direct', config: { ip_is_private: true } }
 ];
 let auto_rules_build = cb.build_config({
 	uci: uci_dns_sb,
@@ -909,8 +1003,8 @@ check(imp_auto.ok === true &&
 	'import_from_singbox strips auto-injected nimbus-dns-in/nimbus-redirect-in rules so re-compose with dns.mode=none passes sing-box check');
 
 let eff_with_mixed = cc.deep_clone(auto_rules_build.config);
-push(eff_with_mixed.dns.rules, { inbound: [ 'nimbus-dns-in' ], action: 'route', server: 'dns-cn' });
-push(eff_with_mixed.dns.rules, { inbound: [ 'mixed-in', 'nimbus-dns-in' ], domain_suffix: [ 'test.local' ], action: 'route', server: 'dns-cn' });
+push(eff_with_mixed.dns.rules, { inbound: [ 'nimbus-dns-in' ], action: 'route', server: 'dns-direct' });
+push(eff_with_mixed.dns.rules, { inbound: [ 'mixed-in', 'nimbus-dns-in' ], domain_suffix: [ 'test.local' ], action: 'route', server: 'dns-direct' });
 push(eff_with_mixed.route.rules, { inbound: [ 'mixed-in', 'nimbus-redirect-in' ], action: 'sniff' });
 push(eff_with_mixed.route.rules, {
 	type: 'logical',
@@ -920,7 +1014,7 @@ push(eff_with_mixed.route.rules, {
 		{ domain_suffix: [ 'example.org' ] }
 	],
 	action: 'route',
-	outbound: 'direct'
+	outbound: '🎯 Direct'
 });
 push(eff_with_mixed.route.rules, {
 	type: 'logical',

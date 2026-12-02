@@ -4,13 +4,17 @@
 var comboSeq = 0;
 var idSeq = 0;
 
+var DEFAULT_PROXY_TAG = '🚀 Proxy';
+var DEFAULT_AUTO_TAG = '⚡ Auto';
+var DEFAULT_DIRECT_TAG = '🎯 Direct';
+
 var INBOUND_TYPES = [
 	'mixed', 'socks', 'http', 'redirect', 'tproxy', 'direct', 'tun',
 	'vless', 'vmess', 'shadowsocks', 'trojan', 'hysteria2', 'anytls'
 ];
 
 var OUTBOUND_TYPES = [
-	'direct', 'block', 'vless', 'vmess', 'trojan', 'shadowsocks',
+	'direct', 'vless', 'vmess', 'trojan', 'shadowsocks',
 	'hysteria2', 'anytls', 'tuic', 'naive', 'socks', 'http', 'ssh', 'tor'
 ];
 
@@ -88,7 +92,7 @@ var OUTBOUND_SNIPPETS = [
 		id: 'direct',
 		label: _('direct'),
 		type: 'direct',
-		tag: 'direct',
+		tag: DEFAULT_DIRECT_TAG,
 		remark: _('Direct'),
 		config: {}
 	},
@@ -170,53 +174,54 @@ var GROUP_SNIPPETS = [
 		id: 'selector',
 		label: _('selector (Manual Select)'),
 		type: 'selector',
-		tag: 'Proxy',
+		tag: DEFAULT_PROXY_TAG,
 		remark: _('Manual Select'),
-		outbounds: [ 'Auto', 'direct' ],
-		fallback_outbound: 'direct',
-		config: {
-			default: 'Auto',
-			interrupt_exist_connections: false
-		}
+		outbounds: [ DEFAULT_AUTO_TAG, DEFAULT_DIRECT_TAG ],
+		config: {}
 	},
 	{
 		id: 'urltest',
 		label: _('urltest (Auto Best)'),
 		type: 'urltest',
-		tag: 'Auto',
+		tag: DEFAULT_AUTO_TAG,
 		remark: _('Auto Best'),
 		outbounds: [],
-		fallback_outbound: 'direct',
 		config: {
 			url: 'https://www.gstatic.com/generate_204',
 			interval: '5m',
-			tolerance: 50,
-			idle_timeout: '30m',
-			interrupt_exist_connections: false
+			tolerance: 50
 		}
 	}
 ];
 
 var DNS_SERVER_SNIPPETS = [
 	{
+		id: 'local_upstream',
+		label: _('local (Auto Upstream DNS)'),
+		type: 'local',
+		tag: 'dns-direct',
+		remark: _('Upstream Direct DNS'),
+		config: {}
+	},
+	{
 		id: 'udp_223',
 		label: _('udp (223.5.5.5)'),
 		type: 'udp',
-		tag: 'dns-cn',
-		remark: _('China Direct DNS'),
+		tag: 'dns-direct',
+		remark: _('Direct DNS'),
 		config: {
 			server: '223.5.5.5'
 		}
 	},
 	{
-		id: 'https_1111',
-		label: _('https (1.1.1.1 DoH)'),
+		id: 'https_8888',
+		label: _('https (8.8.8.8 DoH)'),
 		type: 'https',
 		tag: 'dns-proxy',
 		remark: _('Proxy DoH'),
 		config: {
-			server: '1.1.1.1',
-			detour: 'Proxy'
+			server: '8.8.8.8',
+			detour: DEFAULT_PROXY_TAG
 		}
 	},
 	{
@@ -228,7 +233,7 @@ var DNS_SERVER_SNIPPETS = [
 		config: {
 			server: '8.8.8.8',
 			server_port: 853,
-			detour: 'Proxy'
+			detour: DEFAULT_PROXY_TAG
 		}
 	},
 	{
@@ -247,9 +252,9 @@ var DNS_SERVER_SNIPPETS = [
 var DNS_RULE_SNIPPETS = [
 	{
 		id: 'cn_ruleset',
-		label: _('China Rule Set -> dns-cn'),
+		label: _('China Rule Set -> dns-direct'),
 		action: 'route',
-		server: 'dns-cn',
+		server: 'dns-direct',
 		remark: _('China domains direct'),
 		config: {
 			rule_set: [ 'geosite-cn' ]
@@ -279,7 +284,7 @@ var DNS_RULE_SNIPPETS = [
 		id: 'logical_dns',
 		label: _('Logical Rule'),
 		action: 'route',
-		server: 'dns-cn',
+		server: 'dns-direct',
 		remark: _('Logical DNS Rule'),
 		config: {
 			type: 'logical',
@@ -313,9 +318,9 @@ var ROUTE_RULE_SNIPPETS = [
 	},
 	{
 		id: 'private_direct',
-		label: _('Private IP -> direct'),
+		label: _('Private IP -> Direct'),
 		action: 'route',
-		outbound: 'direct',
+		outbound: DEFAULT_DIRECT_TAG,
 		remark: _('Private IP Direct'),
 		config: {
 			ip_is_private: true
@@ -323,9 +328,9 @@ var ROUTE_RULE_SNIPPETS = [
 	},
 	{
 		id: 'ruleset_direct',
-		label: _('Rule Set -> direct'),
+		label: _('Rule Set -> Direct'),
 		action: 'route',
-		outbound: 'direct',
+		outbound: DEFAULT_DIRECT_TAG,
 		remark: _('China Traffic Direct'),
 		config: {
 			rule_set: [ 'geosite-cn', 'geoip-cn' ]
@@ -345,7 +350,7 @@ var ROUTE_RULE_SNIPPETS = [
 		id: 'logical_route',
 		label: _('Logical Rule'),
 		action: 'route',
-		outbound: 'direct',
+		outbound: DEFAULT_DIRECT_TAG,
 		remark: _('Logical Route Rule'),
 		config: {
 			type: 'logical',
@@ -369,7 +374,7 @@ var RULE_SET_SNIPPETS = [
 		config: {
 			url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
 			http_client: {
-				detour: 'Proxy'
+				detour: DEFAULT_PROXY_TAG
 			},
 			update_interval: '1d'
 		}
@@ -384,7 +389,7 @@ var RULE_SET_SNIPPETS = [
 		config: {
 			url: 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs',
 			http_client: {
-				detour: 'Proxy'
+				detour: DEFAULT_PROXY_TAG
 			},
 			update_interval: '1d'
 		}
@@ -485,7 +490,7 @@ var OVERRIDE_SNIPPETS = [
 			http_clients: [
 				{
 					tag: 'proxy-client',
-					detour: 'Proxy'
+					detour: DEFAULT_PROXY_TAG
 				}
 			]
 		}
@@ -589,9 +594,9 @@ function createBlankPreset() {
 				id: 'grp_proxy',
 				enabled: true,
 				type: 'selector',
-				tag: 'Proxy',
+				tag: DEFAULT_PROXY_TAG,
 				remark: 'Main Proxy',
-				outbounds: [ 'direct' ],
+				outbounds: [ DEFAULT_DIRECT_TAG ],
 				providers: [
 					{
 						profile_id: '*',
@@ -599,7 +604,6 @@ function createBlankPreset() {
 						exclude_regex: ''
 					}
 				],
-				fallback_outbound: 'direct',
 				config: {}
 			}
 		],
@@ -608,7 +612,7 @@ function createBlankPreset() {
 				id: 'out_direct',
 				enabled: true,
 				type: 'direct',
-				tag: 'direct',
+				tag: DEFAULT_DIRECT_TAG,
 				remark: 'Direct',
 				config: {}
 			}
@@ -621,19 +625,17 @@ function createBlankPreset() {
 				{
 					id: 'dns_direct',
 					enabled: true,
-					type: 'udp',
+					type: 'local',
 					tag: 'dns-direct',
-					remark: 'Direct DNS',
-					config: {
-						server: '223.5.5.5'
-					}
+					remark: 'Upstream Direct DNS',
+					config: {}
 				}
 			],
 			rules: []
 		},
 		rule_sets: [],
 		route: {
-			final: 'Proxy',
+			final: DEFAULT_PROXY_TAG,
 			default_domain_resolver: 'dns-direct',
 			extra: {},
 			rules: []
@@ -664,9 +666,9 @@ function createStandard114Preset() {
 				id: 'grp_proxy',
 				enabled: true,
 				type: 'selector',
-				tag: 'Proxy',
+				tag: DEFAULT_PROXY_TAG,
 				remark: 'Manual Select',
-				outbounds: [ 'Auto', 'direct' ],
+				outbounds: [ DEFAULT_AUTO_TAG, DEFAULT_DIRECT_TAG ],
 				providers: [
 					{
 						profile_id: '*',
@@ -674,16 +676,13 @@ function createStandard114Preset() {
 						exclude_regex: ''
 					}
 				],
-				fallback_outbound: 'direct',
-				config: {
-					default: 'Auto'
-				}
+				config: {}
 			},
 			{
 				id: 'grp_auto',
 				enabled: true,
 				type: 'urltest',
-				tag: 'Auto',
+				tag: DEFAULT_AUTO_TAG,
 				remark: 'Auto Best',
 				outbounds: [],
 				providers: [
@@ -693,7 +692,6 @@ function createStandard114Preset() {
 						exclude_regex: ''
 					}
 				],
-				fallback_outbound: 'direct',
 				config: {
 					url: 'https://www.gstatic.com/generate_204',
 					interval: '5m',
@@ -706,7 +704,7 @@ function createStandard114Preset() {
 				id: 'out_direct',
 				enabled: true,
 				type: 'direct',
-				tag: 'direct',
+				tag: DEFAULT_DIRECT_TAG,
 				remark: 'Direct',
 				config: {}
 			}
@@ -717,14 +715,12 @@ function createStandard114Preset() {
 			extra: {},
 			servers: [
 				{
-					id: 'dns_cn',
+					id: 'dns_direct',
 					enabled: true,
-					type: 'udp',
-					tag: 'dns-cn',
-					remark: 'China Direct DNS',
-					config: {
-						server: '223.5.5.5'
-					}
+					type: 'local',
+					tag: 'dns-direct',
+					remark: 'Upstream Direct DNS',
+					config: {}
 				},
 				{
 					id: 'dns_proxy',
@@ -733,19 +729,8 @@ function createStandard114Preset() {
 					tag: 'dns-proxy',
 					remark: 'Proxy DoH',
 					config: {
-						server: '1.1.1.1',
-						detour: 'Proxy'
-					}
-				},
-				{
-					id: 'dns_fakeip',
-					enabled: true,
-					type: 'fakeip',
-					tag: 'dns-fakeip',
-					remark: 'Fake-IP Pool',
-					config: {
-						inet4_range: '198.18.0.0/15',
-						inet6_range: 'fc00::/18'
+						server: '8.8.8.8',
+						detour: DEFAULT_PROXY_TAG
 					}
 				}
 			],
@@ -755,19 +740,9 @@ function createStandard114Preset() {
 					enabled: true,
 					remark: 'China domains direct',
 					action: 'route',
-					server: 'dns-cn',
+					server: 'dns-direct',
 					config: {
 						rule_set: [ 'geosite-cn' ]
-					}
-				},
-				{
-					id: 'dr_fakeip',
-					enabled: true,
-					remark: 'Fake-IP A/AAAA',
-					action: 'route',
-					server: 'dns-fakeip',
-					config: {
-						query_type: [ 'A', 'AAAA' ]
 					}
 				}
 			]
@@ -783,7 +758,7 @@ function createStandard114Preset() {
 				config: {
 					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
 					http_client: {
-						detour: 'Proxy'
+						detour: DEFAULT_PROXY_TAG
 					},
 					update_interval: '1d'
 				}
@@ -798,41 +773,23 @@ function createStandard114Preset() {
 				config: {
 					url: 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs',
 					http_client: {
-						detour: 'Proxy'
+						detour: DEFAULT_PROXY_TAG
 					},
 					update_interval: '1d'
 				}
 			}
 		],
 		route: {
-			final: 'Proxy',
-			default_domain_resolver: 'dns-cn',
+			final: DEFAULT_PROXY_TAG,
+			default_domain_resolver: 'dns-direct',
 			extra: {},
 			rules: [
-				{
-					id: 'rr_sniff',
-					enabled: true,
-					remark: 'Protocol Sniff',
-					action: 'sniff',
-					outbound: '',
-					config: {}
-				},
-				{
-					id: 'rr_dns',
-					enabled: true,
-					remark: 'Hijack DNS',
-					action: 'hijack-dns',
-					outbound: '',
-					config: {
-						protocol: 'dns'
-					}
-				},
 				{
 					id: 'rr_private',
 					enabled: true,
 					remark: 'Private IP Direct',
 					action: 'route',
-					outbound: 'direct',
+					outbound: DEFAULT_DIRECT_TAG,
 					config: {
 						ip_is_private: true
 					}
@@ -842,7 +799,7 @@ function createStandard114Preset() {
 					enabled: true,
 					remark: 'China Traffic Direct',
 					action: 'route',
-					outbound: 'direct',
+					outbound: DEFAULT_DIRECT_TAG,
 					config: {
 						rule_set: [ 'geosite-cn', 'geoip-cn' ]
 					}
@@ -861,8 +818,7 @@ function createStandard114Preset() {
 			],
 			experimental: {
 				cache_file: {
-					enabled: true,
-					store_fakeip: true
+					enabled: true
 				}
 			}
 		}
@@ -1016,6 +972,10 @@ function summarizeRuleSet(item) {
 }
 
 return baseclass.extend({
+	DEFAULT_PROXY_TAG: DEFAULT_PROXY_TAG,
+	DEFAULT_AUTO_TAG: DEFAULT_AUTO_TAG,
+	DEFAULT_DIRECT_TAG: DEFAULT_DIRECT_TAG,
+
 	INBOUND_TYPES: INBOUND_TYPES,
 	OUTBOUND_TYPES: OUTBOUND_TYPES,
 	GROUP_TYPES: GROUP_TYPES,

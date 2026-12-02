@@ -408,7 +408,8 @@ function renderWorkspace(opts) {
 		{ id: 'outbounds', label: _('Outbounds') },
 		{ id: 'inbounds', label: _('Inbounds') },
 		{ id: 'dns', label: _('DNS') },
-		{ id: 'route', label: _('Route & Rule Sets') },
+		{ id: 'route', label: _('Route') },
+		{ id: 'rule_sets', label: _('Rule Sets') },
 		{ id: 'override', label: _('Override') }
 	];
 
@@ -477,9 +478,83 @@ function renderWorkspace(opts) {
 		}
 		draft.outbound_groups.forEach(function(g) { add(g.tag); });
 		draft.outbounds.forEach(function(o) { add(o.tag); });
-		add('direct');
-		add('block');
 		return tags;
+	}
+
+	function getDefaultDirectTag() {
+		var found = '';
+		draft.outbounds.some(function(o) {
+			if (o && o.enabled !== false && o.type === 'direct' && o.tag) {
+				found = o.tag;
+				return true;
+			}
+			return false;
+		});
+		if (!found) {
+			draft.outbounds.some(function(o) {
+				if (o && o.type === 'direct' && o.tag) {
+					found = o.tag;
+					return true;
+				}
+				return false;
+			});
+		}
+		return found || snippets.DEFAULT_DIRECT_TAG;
+	}
+
+	function getDefaultProxyTag() {
+		var found = '';
+		draft.outbound_groups.some(function(g) {
+			if (g && g.enabled !== false && g.type === 'selector' && g.tag) {
+				found = g.tag;
+				return true;
+			}
+			return false;
+		});
+		if (!found) {
+			draft.outbound_groups.some(function(g) {
+				if (g && g.enabled !== false && g.tag) {
+					found = g.tag;
+					return true;
+				}
+				return false;
+			});
+		}
+		return found || snippets.DEFAULT_PROXY_TAG;
+	}
+
+	function getDefaultAutoTag() {
+		var found = '';
+		draft.outbound_groups.some(function(g) {
+			if (g && g.enabled !== false && g.type === 'urltest' && g.tag) {
+				found = g.tag;
+				return true;
+			}
+			return false;
+		});
+		return found || snippets.DEFAULT_AUTO_TAG;
+	}
+
+	function resolveSnippetTags(val) {
+		if (typeof val === 'string') {
+			if (val === snippets.DEFAULT_DIRECT_TAG)
+				return getDefaultDirectTag();
+			if (val === snippets.DEFAULT_PROXY_TAG)
+				return getDefaultProxyTag();
+			if (val === snippets.DEFAULT_AUTO_TAG)
+				return getDefaultAutoTag();
+			return val;
+		}
+		if (Array.isArray(val))
+			return val.map(resolveSnippetTags);
+		if (val && typeof val === 'object') {
+			var out = {};
+			Object.keys(val).forEach(function(k) {
+				out[k] = resolveSnippetTags(val[k]);
+			});
+			return out;
+		}
+		return val;
 	}
 
 	function getEnabledSourceIds() {
@@ -1466,6 +1541,7 @@ function renderWorkspace(opts) {
 
 	function openGroupModal(editIndex) {
 		var isEdit = (editIndex != null && editIndex >= 0);
+		var defaultDirect = getDefaultDirectTag();
 		var g = isEdit
 			? snippets.deepClone(draft.outbound_groups[editIndex])
 			: {
@@ -1474,9 +1550,8 @@ function renderWorkspace(opts) {
 				type: 'selector',
 				tag: '',
 				remark: '',
-				outbounds: [ 'direct' ],
+				outbounds: [ defaultDirect ],
 				providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
-				fallback_outbound: 'direct',
 				config: {}
 			};
 
@@ -1488,7 +1563,7 @@ function renderWorkspace(opts) {
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': g.tag || '',
-			'placeholder': 'Proxy'
+			'placeholder': _('Enter unique group tag')
 		});
 		var remarkInput = E('input', {
 			'type': 'text',
@@ -1501,7 +1576,7 @@ function renderWorkspace(opts) {
 			'class': 'cbi-input-textarea',
 			'rows': '2',
 			'spellcheck': 'false',
-			'placeholder': _('Comma or newline separated tags, e.g. Auto, direct'),
+			'placeholder': _('Comma or newline separated outbound tags'),
 			'style': 'width:100%;font-family:monospace;font-size:12px;resize:vertical;'
 		}, (Array.isArray(g.outbounds) ? g.outbounds : []).join(', '));
 
@@ -1525,12 +1600,6 @@ function renderWorkspace(opts) {
 			return E('option', { 'value': t }, t);
 		})));
 
-		var fallbackCombo = snippets.createComboInput(
-			g.fallback_outbound != null ? g.fallback_outbound : 'direct',
-			getKnownOutboundTags(g.tag),
-			'direct'
-		);
-
 		var providers = Array.isArray(g.providers) ? snippets.deepClone(g.providers) : [];
 		var providersBox = E('div', {});
 
@@ -1550,10 +1619,8 @@ function renderWorkspace(opts) {
 					lastSnipRemark = remarkInput.value;
 				}
 				if (!isEdit && Array.isArray(snip.outbounds))
-					staticTextarea.value = snip.outbounds.join(', ');
-				if (!isEdit && snip.fallback_outbound != null)
-					fallbackCombo.input.value = snip.fallback_outbound;
-				ta.value = snippets.prettyJson(snip.config || {});
+					staticTextarea.value = resolveSnippetTags(snip.outbounds).join(', ');
+				ta.value = snippets.prettyJson(resolveSnippetTags(snip.config || {}));
 			},
 			errBox,
 			8
@@ -1575,7 +1642,6 @@ function renderWorkspace(opts) {
 						exclude_regex: pv.exclude_regex || ''
 					};
 				}),
-				fallback_outbound: fallbackCombo.input.value.trim(),
 				config: parsedCfg
 			};
 			if (isEdit)
@@ -1752,13 +1818,6 @@ function renderWorkspace(opts) {
 				])
 			]),
 			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Fallback Outbound')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					fallbackCombo.container,
-					E('div', { 'class': 'cbi-value-description' }, _('Used automatically if this group resolves to zero members.'))
-				])
-			]),
-			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Provider Bindings')),
 				E('div', { 'class': 'cbi-value-field' }, [
 					providersBox,
@@ -1885,7 +1944,7 @@ function renderWorkspace(opts) {
 					remarkInput.value = snip.remark || '';
 					lastSnipRemark = remarkInput.value;
 				}
-				ta.value = snippets.prettyJson(snip.config || {});
+				ta.value = snippets.prettyJson(resolveSnippetTags(snip.config || {}));
 			},
 			errBox,
 			10
@@ -2001,12 +2060,12 @@ function renderWorkspace(opts) {
 			cfg.snippets,
 			function(snip, ta) {
 				actionCombo.input.value = snip.action || '';
-				targetCombo.input.value = snip[cfg.targetKey] || '';
+				targetCombo.input.value = resolveSnippetTags(snip[cfg.targetKey] || '');
 				if (!isEdit && (!remarkInput.value.trim() || remarkInput.value === lastSnipRemark)) {
 					remarkInput.value = snip.remark || '';
 					lastSnipRemark = remarkInput.value;
 				}
-				ta.value = snippets.prettyJson(snip.config || {});
+				ta.value = snippets.prettyJson(resolveSnippetTags(snip.config || {}));
 			},
 			errBox,
 			10
@@ -2176,8 +2235,6 @@ function renderWorkspace(opts) {
 					}).join('; ');
 					summaryParts.push(_('Sources: %s').format(provDesc));
 				}
-				if (g.fallback_outbound)
-					summaryParts.push(_('Fallback: %s').format(g.fallback_outbound));
 
 				var summaryCell = E('div', {}, [
 					E('div', {}, summaryParts.length ? summaryParts.join(' · ') : '-'),
@@ -2242,7 +2299,7 @@ function renderWorkspace(opts) {
 						defaultType: 'direct',
 						typeSuggestions: snippets.OUTBOUND_TYPES,
 						snippets: snippets.OUTBOUND_SNIPPETS,
-						tagPlaceholder: 'direct'
+						tagPlaceholder: _('Enter unique outbound tag')
 					});
 				}
 			}, _('Add Outbound'))
@@ -2294,7 +2351,7 @@ function renderWorkspace(opts) {
 									defaultType: 'direct',
 									typeSuggestions: snippets.OUTBOUND_TYPES,
 									snippets: snippets.OUTBOUND_SNIPPETS,
-									tagPlaceholder: 'direct'
+									tagPlaceholder: _('Enter unique outbound tag')
 								});
 							}
 						}, _('Edit')),
@@ -2349,7 +2406,7 @@ function renderWorkspace(opts) {
 						defaultType: 'mixed',
 						typeSuggestions: snippets.INBOUND_TYPES,
 						snippets: snippets.INBOUND_SNIPPETS,
-						tagPlaceholder: 'mixed-in'
+						tagPlaceholder: _('Enter unique inbound tag')
 					});
 				}
 			}, _('Add Inbound'))
@@ -2401,7 +2458,7 @@ function renderWorkspace(opts) {
 									defaultType: 'mixed',
 									typeSuggestions: snippets.INBOUND_TYPES,
 									snippets: snippets.INBOUND_SNIPPETS,
-									tagPlaceholder: 'mixed-in'
+									tagPlaceholder: _('Enter unique inbound tag')
 								});
 							}
 						}, _('Edit')),
@@ -2430,7 +2487,7 @@ function renderWorkspace(opts) {
 
 	function renderDnsTab() {
 		var dnsTags = getKnownDnsTags();
-		var finalCombo = snippets.createComboInput(draft.dns.final || '', dnsTags, 'dns-proxy');
+		var finalCombo = snippets.createComboInput(draft.dns.final || '', dnsTags, _('Select or enter DNS server tag'));
 		finalCombo.input.addEventListener('input', function() {
 			draft.dns.final = finalCombo.input.value.trim();
 			markDirty({ skipTabRender: true });
@@ -2505,10 +2562,10 @@ function renderWorkspace(opts) {
 						idPrefix: 'dns',
 						list: draft.dns.servers,
 						editIndex: null,
-						defaultType: 'udp',
+						defaultType: 'local',
 						typeSuggestions: snippets.DNS_SERVER_TYPES,
 						snippets: snippets.DNS_SERVER_SNIPPETS,
-						tagPlaceholder: 'dns-cn',
+						tagPlaceholder: _('Enter unique DNS server tag'),
 						typeHintFn: formatDnsTypeHint
 					});
 				}
@@ -2558,10 +2615,10 @@ function renderWorkspace(opts) {
 									idPrefix: 'dns',
 									list: draft.dns.servers,
 									editIndex: idx,
-									defaultType: 'udp',
+									defaultType: 'local',
 									typeSuggestions: snippets.DNS_SERVER_TYPES,
 									snippets: snippets.DNS_SERVER_SNIPPETS,
-									tagPlaceholder: 'dns-cn',
+									tagPlaceholder: _('Enter unique DNS server tag'),
 									typeHintFn: formatDnsTypeHint
 								});
 							}
@@ -2597,7 +2654,7 @@ function renderWorkspace(opts) {
 						editIndex: null,
 						targetKey: 'server',
 						targetLabel: _('Target Server'),
-						targetPlaceholder: 'dns-cn',
+						targetPlaceholder: _('Select or enter DNS server tag'),
 						actionSuggestions: snippets.DNS_RULE_ACTIONS,
 						targetSuggestions: getKnownDnsTags(),
 						snippets: snippets.DNS_RULE_SNIPPETS
@@ -2667,7 +2724,7 @@ function renderWorkspace(opts) {
 									editIndex: idx,
 									targetKey: 'server',
 									targetLabel: _('Target Server'),
-									targetPlaceholder: 'dns-cn',
+									targetPlaceholder: _('Select or enter DNS server tag'),
 									actionSuggestions: snippets.DNS_RULE_ACTIONS,
 									targetSuggestions: getKnownDnsTags(),
 									snippets: snippets.DNS_RULE_SNIPPETS
@@ -2703,13 +2760,13 @@ function renderWorkspace(opts) {
 		var outTags = getKnownOutboundTags();
 		var dnsTags = getKnownDnsTags();
 
-		var finalCombo = snippets.createComboInput(draft.route.final || '', outTags, 'Proxy');
+		var finalCombo = snippets.createComboInput(draft.route.final || '', outTags, _('Select or enter outbound tag'));
 		finalCombo.input.addEventListener('input', function() {
 			draft.route.final = finalCombo.input.value.trim();
 			markDirty({ skipTabRender: true });
 		});
 
-		var resolverCombo = snippets.createComboInput(draft.route.default_domain_resolver || '', dnsTags, 'dns-cn');
+		var resolverCombo = snippets.createComboInput(draft.route.default_domain_resolver || '', dnsTags, _('Select or enter DNS server tag'));
 		resolverCombo.input.addEventListener('input', function() {
 			draft.route.default_domain_resolver = resolverCombo.input.value.trim();
 			markDirty({ skipTabRender: true });
@@ -2758,7 +2815,7 @@ function renderWorkspace(opts) {
 						editIndex: null,
 						targetKey: 'outbound',
 						targetLabel: _('Target Outbound'),
-						targetPlaceholder: 'Proxy',
+						targetPlaceholder: _('Select or enter outbound tag'),
 						actionSuggestions: snippets.ROUTE_RULE_ACTIONS,
 						targetSuggestions: getKnownOutboundTags(),
 						snippets: snippets.ROUTE_RULE_SNIPPETS
@@ -2828,7 +2885,7 @@ function renderWorkspace(opts) {
 									editIndex: idx,
 									targetKey: 'outbound',
 									targetLabel: _('Target Outbound'),
-									targetPlaceholder: 'Proxy',
+									targetPlaceholder: _('Select or enter outbound tag'),
 									actionSuggestions: snippets.ROUTE_RULE_ACTIONS,
 									targetSuggestions: getKnownOutboundTags(),
 									snippets: snippets.ROUTE_RULE_SNIPPETS
@@ -2851,8 +2908,15 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		// Section B: Rule Sets
-		var rsHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 8px;' }, [
+		dom.content(tabPanel, [
+			globalBar,
+			rrHeader,
+			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rrRows) ])
+		]);
+	}
+
+	function renderRuleSetsTab() {
+		var rsHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
 			E('h3', { 'style': 'margin:0;' }, _('Rule Sets (rule_set)')),
 			E('button', {
 				'type': 'button',
@@ -2869,7 +2933,7 @@ function renderWorkspace(opts) {
 						showFormat: true,
 						formatSuggestions: snippets.RULE_SET_FORMATS,
 						snippets: snippets.RULE_SET_SNIPPETS,
-						tagPlaceholder: 'geosite-cn'
+						tagPlaceholder: _('Enter unique rule set tag')
 					});
 				}
 			}, _('Add Rule Set'))
@@ -2925,7 +2989,7 @@ function renderWorkspace(opts) {
 									showFormat: true,
 									formatSuggestions: snippets.RULE_SET_FORMATS,
 									snippets: snippets.RULE_SET_SNIPPETS,
-									tagPlaceholder: 'geosite-cn'
+									tagPlaceholder: _('Enter unique rule set tag')
 								});
 							}
 						}, _('Edit')),
@@ -2946,9 +3010,8 @@ function renderWorkspace(opts) {
 		}
 
 		dom.content(tabPanel, [
-			globalBar,
-			rrHeader,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rrRows) ]),
+			E('div', { 'class': 'cbi-section-descr', 'style': 'margin:0 0 10px;' },
+				_('Shared rule sets (route.rule_set) referenced by both DNS rules and Route rules.')),
 			rsHeader,
 			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rsRows) ])
 		]);
@@ -3013,7 +3076,7 @@ function renderWorkspace(opts) {
 					return;
 				}
 				hideModalError(errBox);
-				draft.override = mergeOverridePatch(cur.value, found.patch || {});
+				draft.override = mergeOverridePatch(cur.value, resolveSnippetTags(found.patch || {}));
 				syncOverrideTextFromDraft();
 				textarea.value = overrideText;
 				markDirty({ skipTabRender: true });
@@ -3066,6 +3129,9 @@ function renderWorkspace(opts) {
 			break;
 		case 'route':
 			renderRouteTab();
+			break;
+		case 'rule_sets':
+			renderRuleSetsTab();
 			break;
 		case 'override':
 			renderOverrideTab();

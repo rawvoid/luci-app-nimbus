@@ -148,8 +148,14 @@ msgstr "入站"
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Route & Rule Sets"
-msgstr "路由与规则集"
+msgid "Route"
+msgstr "路由"
+
+msgid "Rule Sets"
+msgstr "规则集"
+
+msgid "Shared rule sets (route.rule_set) referenced by both DNS rules and Route rules."
+msgstr "共享规则集（route.rule_set），可供 DNS 规则与路由规则共同引用。"
 
 msgid "Automatically follows OpenWrt upstream DNS: %s (auto-reloads on ISP DNS changes via hotplug)."
 msgstr "自动跟随 OpenWrt 上游 DNS：%s（运营商更换 DNS 时通过 hotplug 自动重载）。"
@@ -436,8 +442,29 @@ msgstr "确认从编排草稿中移除 \"%s\" 吗？"
 msgid "Optional remark"
 msgstr "可选备注"
 
-msgid "Comma or newline separated tags, e.g. Auto, direct"
-msgstr "使用逗号或换行分隔 tag，例如 Auto, direct"
+msgid "Enter unique group tag"
+msgstr "输入唯一出站组 Tag"
+
+msgid "Enter unique outbound tag"
+msgstr "输入唯一出站 Tag"
+
+msgid "Enter unique inbound tag"
+msgstr "输入唯一入站 Tag"
+
+msgid "Enter unique DNS server tag"
+msgstr "输入唯一 DNS 服务器 Tag"
+
+msgid "Enter unique rule set tag"
+msgstr "输入唯一规则集 Tag"
+
+msgid "Select or enter outbound tag"
+msgstr "选择或输入出站 Tag"
+
+msgid "Select or enter DNS server tag"
+msgstr "选择或输入 DNS 服务器 Tag"
+
+msgid "Comma or newline separated outbound tags"
+msgstr "多个出站 Tag 用逗号或换行分隔"
 
 msgid "+ Pick Existing Tag"
 msgstr "+ 选择已有 Tag"
@@ -496,12 +523,6 @@ msgstr "静态出站"
 msgid "Included before matched subscription nodes."
 msgstr "排在匹配到的订阅节点之前。"
 
-msgid "Fallback Outbound"
-msgstr "兜底出站"
-
-msgid "Used automatically if this group resolves to zero members."
-msgstr "当此出站组解析结果为空时自动使用的兜底出站。"
-
 msgid "Provider Bindings"
 msgstr "配置源绑定"
 
@@ -549,9 +570,6 @@ msgstr "* 全部"
 
 msgid "Sources: %s"
 msgstr "配置源: %s"
-
-msgid "Fallback: %s"
-msgstr "兜底: %s"
 
 msgid "Edit"
 msgstr "编辑"
@@ -793,17 +811,20 @@ msgstr "urltest（自动测速优选）"
 msgid "Auto Best"
 msgstr "自动测速优选"
 
+msgid "local (Auto Upstream DNS)"
+msgstr "local（自动上游 DNS）"
+
 msgid "Upstream Direct DNS"
 msgstr "上游直连 DNS"
 
 msgid "udp (223.5.5.5)"
 msgstr "udp (223.5.5.5)"
 
-msgid "China Direct DNS"
-msgstr "国内直连 DNS"
+msgid "Direct DNS"
+msgstr "直连 DNS"
 
-msgid "https (1.1.1.1 DoH)"
-msgstr "https (1.1.1.1 DoH)"
+msgid "https (8.8.8.8 DoH)"
+msgstr "https (8.8.8.8 DoH)"
 
 msgid "Proxy DoH"
 msgstr "代理 DoH"
@@ -829,8 +850,8 @@ msgstr "自动上游 · %s"
 msgid "Auto upstream (waiting for interface DNS)"
 msgstr "自动上游（等待接口下发 DNS）"
 
-msgid "China Rule Set -> dns-cn"
-msgstr "国内规则集 -> dns-cn"
+msgid "China Rule Set -> dns-direct"
+msgstr "国内规则集 -> dns-direct"
 
 msgid "China domains direct"
 msgstr "国内域名直连"
@@ -865,14 +886,14 @@ msgstr "hijack-dns（DNS 劫持）"
 msgid "Hijack DNS"
 msgstr "DNS 劫持"
 
-msgid "Private IP -> direct"
-msgstr "私有 IP -> direct"
+msgid "Private IP -> Direct"
+msgstr "私有 IP -> 直连"
 
 msgid "Private IP Direct"
 msgstr "私有 IP 直连"
 
-msgid "Rule Set -> direct"
-msgstr "规则集 -> direct"
+msgid "Rule Set -> Direct"
+msgstr "规则集 -> 直连"
 
 msgid "China Traffic Direct"
 msgstr "国内流量直连"

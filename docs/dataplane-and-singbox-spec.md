@@ -354,7 +354,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
      - `strip_fields`（array，默认 `["domain_resolver", "routing_mark"]`）
      - `node_override`（object，通过 RFC 7396 Merge Patch 合并至该源每个提取节点）
    - **`inbounds`**：数组，每项为最小信封 `{ id, enabled, type, tag, remark, config }`；编译为 `{ ...config, type, tag }`。
-   - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], providers: [{ profile_id, include_regex, exclude_regex }], fallback_outbound, config }`（`type` 为 `"selector"` 或 `"urltest"`；`providers[].profile_id` 设为 `"*"` 时匹配全部已启用节点源）。
+   - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], providers: [{ profile_id, include_regex, exclude_regex }], config }`（`type` 为 `"selector"` 或 `"urltest"`；`providers[].profile_id` 设为 `"*"` 时匹配全部已启用节点源）。
    - **`outbounds`**：数组，每项为手动出站 `{ id, enabled, type, tag, remark, config }`（如 `direct`、自建节点等）。
    - **`dns`**：对象 `{ final, strategy, extra, servers: [{ id, enabled, type, tag, remark, config }], rules: [{ id, enabled, remark, action, server, config }] }`。遵循 `sing-box` 1.14 规范：不使用已移除的 `independent_cache`；DNS 规则 `action` 对齐 1.14 标准枚举（`route`、`evaluate`、`respond`、`route-options`、`reject`、`predefined`）。
    - **`rule_sets`**：数组，每项为 `{ id, enabled, type, tag, format, remark, config }`（写入最终配置的 `route.rule_set`）。遵循 `sing-box` 1.14 规范：`type == "inline"` 时省略 `format`；`type == "remote"` 时使用 `http_client` 而非已移除的 `download_detour`。
@@ -366,7 +366,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - **正则与错误边界**：所有正则过滤统一由后端 `ucode` `regexp(pat, 'i')`（POSIX ERE 不区分大小写）执行；源级 `include_regex` / `exclude_regex` 匹配 `original_tag`，组绑定筛选匹配最终 `tag`；非法正则直接中止并返回 `E_VALIDATE_FAILED`。
    - **前缀、链式 `detour` 与跨源去重**：应用 `tag_prefix` 时若同源节点存在指向同源另一已提取节点的 `detour`，同步重映射其 `detour` 引用；不同源之间若最终 `tag` 碰撞，自动追加 `" #2"`、`" #3"` 后缀并写入 `warnings`。
    - **脏字段清洗与出站排序**：对提取节点删除 `strip_fields`（默认剥离 `domain_resolver` 与 `routing_mark`）并应用 `node_override`；最终 `cfg.outbounds` 按 `[启用 outbound_groups, 启用手动 outbounds, 按 UCI profile 顺序提取的订阅节点]` 排列。
-   - **空组与失效 `default` 兜底**：若某出站组展开后成员为空，自动回填 `fallback_outbound`（默认 `'direct'`）并写入 `warning`（仅当 `fallback_outbound` 亦显式为空时才返回校验错）；若 `selector` 的 `config.default` 不在最终成员列表中，自动移除 `default` 并写入 `warning`，避免订阅波动触发 Fail-Closed Lockdown。
+   - **空组校验与失效 `default` 保护**：若某启用中的出站组展开后成员为空，直接返回 `E_VALIDATE_FAILED` 明确错误（不做隐式直连兜底，避免订阅异常或节点清空时静默直连泄漏）；若 `selector` 的 `config.default` 不在最终成员列表中，自动移除 `default` 并写入 `warning`。
 
 ### 4.1 输入与输出
 

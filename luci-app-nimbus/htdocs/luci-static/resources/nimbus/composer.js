@@ -2218,27 +2218,25 @@ function renderWorkspace(opts) {
 		var blocks = [];
 
 		// Section A: Subscription Node Sets
-		var nsHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('Subscription Node Sets')),
-			E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;' }, [
-				E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button cbi-button-add',
-					'click': function() { openNodeSetModal(null); }
-				}, _('Add Node Set')),
-				E('a', {
-					'class': 'btn cbi-button',
-					'href': subUrl
-				}, _('Manage Subscriptions')),
-				E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button',
-					'disabled': (busy || refreshingProfiles) ? 'disabled' : null,
-					'click': refreshProfilesOnly
-				}, refreshingProfiles ? _('Refreshing...') : _('Refresh'))
-			])
+		var nsToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-add',
+				'click': function() { openNodeSetModal(null); }
+			}, _('Add Node Set')),
+			E('a', {
+				'class': 'btn cbi-button',
+				'href': subUrl
+			}, _('Manage Subscriptions')),
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button',
+				'disabled': (busy || refreshingProfiles) ? 'disabled' : null,
+				'click': refreshProfilesOnly
+			}, refreshingProfiles ? _('Refreshing...') : _('Refresh'))
 		]);
-		blocks.push(nsHeader);
+		blocks.push(E('h3', {}, _('Subscription Node Sets')));
+		blocks.push(nsToolbar);
 
 		if (nodeCounts.error) {
 			blocks.push(E('div', {
@@ -2416,8 +2414,7 @@ function renderWorkspace(opts) {
 		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, nsRows) ]));
 
 		// Section B: Outbound Groups
-		var grpHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('Outbound Groups (selector / urltest)')),
+		var grpToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
@@ -2547,7 +2544,8 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		blocks.push(grpHeader);
+		blocks.push(E('h3', { 'style': 'margin-top:18px;' }, _('Outbound Groups (selector / urltest)')));
+		blocks.push(grpToolbar);
 		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, grpRows) ]));
 
 		// Section C: Manual Outbounds
@@ -2566,8 +2564,7 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		var outHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('Manual Outbounds')),
+		var outToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
@@ -2639,7 +2636,8 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		blocks.push(outHeader);
+		blocks.push(E('h3', { 'style': 'margin-top:18px;' }, _('Manual Outbounds')));
+		blocks.push(outToolbar);
 		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, outRows) ]));
 
 		dom.content(tabPanel, blocks);
@@ -2657,8 +2655,7 @@ function renderWorkspace(opts) {
 					.format(autoInbounds.redirect_port || 7891, autoInbounds.tproxy_port || 7892, dnsPortNote))
 		]);
 
-		var header = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('Custom Inbounds')),
+		var toolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
@@ -2746,7 +2743,8 @@ function renderWorkspace(opts) {
 
 		dom.content(tabPanel, [
 			banner,
-			header,
+			E('h3', {}, _('Custom Inbounds')),
+			toolbar,
 			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rows) ])
 		]);
 	}
@@ -2816,8 +2814,7 @@ function renderWorkspace(opts) {
 		}
 
 		// Section A: DNS Servers
-		var srvHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('DNS Servers')),
+		var srvToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
@@ -2906,8 +2903,7 @@ function renderWorkspace(opts) {
 		}
 
 		// Section B: DNS Rules
-		var drHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('DNS Rules')),
+		var drToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
@@ -3015,9 +3011,11 @@ function renderWorkspace(opts) {
 
 		dom.content(tabPanel, [
 			globalBar,
-			srvHeader,
+			E('h3', {}, _('DNS Servers')),
+			srvToolbar,
 			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, srvRows) ]),
-			drHeader,
+			E('h3', { 'style': 'margin-top:18px;' }, _('DNS Rules')),
+			drToolbar,
 			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, drRows) ])
 		]);
 	}
@@ -3067,8 +3065,7 @@ function renderWorkspace(opts) {
 		]);
 
 		// Section A: Route Rules
-		var rrHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('Route Rules')),
+		var rrToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
@@ -3176,14 +3173,14 @@ function renderWorkspace(opts) {
 
 		dom.content(tabPanel, [
 			globalBar,
-			rrHeader,
+			E('h3', {}, _('Route Rules')),
+			rrToolbar,
 			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rrRows) ])
 		]);
 	}
 
 	function renderRuleSetsTab() {
-		var rsHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
-			E('h3', { 'style': 'margin:0;' }, _('Rule Sets (rule_set)')),
+		var rsToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
@@ -3276,9 +3273,10 @@ function renderWorkspace(opts) {
 		}
 
 		dom.content(tabPanel, [
-			E('div', { 'class': 'cbi-section-descr', 'style': 'margin:0 0 10px;' },
+			E('h3', {}, _('Rule Sets (rule_set)')),
+			E('div', { 'class': 'cbi-section-descr' },
 				_('Shared rule sets (route.rule_set) referenced by both DNS rules and Route rules.')),
-			rsHeader,
+			rsToolbar,
 			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rsRows) ])
 		]);
 	}

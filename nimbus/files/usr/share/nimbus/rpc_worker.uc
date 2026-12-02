@@ -182,20 +182,11 @@ try {
 				} else {
 					let pids = (type(a.profile_ids) == 'array') ? a.profile_ids : [];
 					let ov_docs = {};
-					let src_err = null;
 					for (let pid in pids) {
-						if (a.composer?.sources?.[pid]?.enabled === true) {
-							let s_ext = cc.extract_source_nodes(parsed, a.composer.sources[pid], {});
-							if (!s_ext.ok) {
-								src_err = s_ext;
-								break;
-							}
+						if (length(cc.get_enabled_node_sets_for_profile(a.composer, pid)) > 0)
 							ov_docs[pid] = parsed;
-						}
 					}
-					if (src_err)
-						res = src_err;
-					else if (length(keys(ov_docs)) > 0)
+					if (length(keys(ov_docs)) > 0)
 						res = cb.build_config({
 							...(a.opts || {}),
 							compose_from_composer: true,

@@ -522,8 +522,8 @@ return view.extend({
 
 					var sum = c.summary || {};
 					var summaryEl = c.exists
-						? E('small', { 'style': 'opacity:0.85;' }, _('%d sources · %d nodes · %d groups · %d rules').format(
-							sum.enabled_sources || 0,
+						? E('small', { 'style': 'opacity:0.85;' }, _('%d node sets · %d nodes · %d groups · %d rules').format(
+							sum.node_sets || 0,
 							sum.extracted_nodes || 0,
 							sum.groups || 0,
 							sum.route_rules || 0

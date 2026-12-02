@@ -348,13 +348,13 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - 指向 `config profile` Section 且 `as_config == '1'` -> `kind = 'profile'`，加载 `/etc/nimbus/profiles/<filename>` 直接走 Stage B；
    - 未设置、不存在或 `profile.as_config != '1'` 时返回明确错误码。
 2. **`/etc/nimbus/composers/<filename>`（权限 `0600`）Schema（`schema_version: 1`）**：
-   - **`sources`**：以 UCI `profile` Section ID 为键的节点提取配置对象，每项包含：
-     - `enabled`（bool）、`tag_prefix`（string）、`include_regex`（string）、`exclude_regex`（string）
+   - **`node_sets`**：有序数组，用户手工添加的订阅节点集提取规则（允许基于同一 UCI `profile` 拆分出多条独立节点集），每项为：
+     - `{ id, enabled, name, profile_id, tag_prefix, include_regex, exclude_regex, exclude_types, strip_fields, node_override }`
      - `exclude_types`（array，默认 `["selector", "urltest", "direct", "block", "dns"]`）
      - `strip_fields`（array，默认 `["domain_resolver", "routing_mark"]`）
-     - `node_override`（object，通过 RFC 7396 Merge Patch 合并至该源每个提取节点）
+     - `node_override`（object，通过 RFC 7396 Merge Patch 合并至该节点集每个提取节点）
    - **`inbounds`**：数组，每项为最小信封 `{ id, enabled, type, tag, remark, config }`；编译为 `{ ...config, type, tag }`。
-   - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], providers: [{ profile_id, include_regex, exclude_regex }], config }`（`type` 为 `"selector"` 或 `"urltest"`；`providers[].profile_id` 设为 `"*"` 时匹配全部已启用节点源）。
+   - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], node_sets: [...], config }`（`type` 为 `"selector"` 或 `"urltest"`；`node_sets` 为引用的 `node_sets[].id` 字符串数组，含 `"*"` 时自动包含全部已启用节点集）。
    - **`outbounds`**：数组，每项为手动出站 `{ id, enabled, type, tag, remark, config }`（如 `direct`、自建节点等）。
    - **`dns`**：对象 `{ final, strategy, extra, servers: [{ id, enabled, type, tag, remark, config }], rules: [{ id, enabled, remark, action, server, config }] }`。遵循 `sing-box` 1.14 规范：不使用已移除的 `independent_cache`；DNS 规则 `action` 对齐 1.14 标准枚举（`route`、`evaluate`、`respond`、`route-options`、`reject`、`predefined`）。
    - **`rule_sets`**：数组，每项为 `{ id, enabled, type, tag, format, remark, config }`（写入最终配置的 `route.rule_set`）。遵循 `sing-box` 1.14 规范：`type == "inline"` 时省略 `format`；`type == "remote"` 时使用 `http_client` 而非已移除的 `download_detour`。
@@ -363,9 +363,9 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 3. **多订阅出站提取与路由器防崩护栏**：
    - **输入兼容**：从共享 `/etc/nimbus/profiles/<filename>` 读取源 JSON，支持完整配置 `{ "outbounds": [...] }` 或纯出站数组 `[...]`（`endpoints` 不纳入订阅提取，由 `override` 管理）。
    - **黑名单过滤**：排除 `type` 命中 `exclude_types` 的条目，保证未来新协议自动提取。
-   - **正则与错误边界**：所有正则过滤统一由后端 `ucode` `regexp(pat, 'i')`（POSIX ERE 不区分大小写）执行；源级 `include_regex` / `exclude_regex` 匹配 `original_tag`，组绑定筛选匹配最终 `tag`；非法正则直接中止并返回 `E_VALIDATE_FAILED`。
-   - **前缀、链式 `detour` 与跨源去重**：应用 `tag_prefix` 时若同源节点存在指向同源另一已提取节点的 `detour`，同步重映射其 `detour` 引用；不同源之间若最终 `tag` 碰撞，自动追加 `" #2"`、`" #3"` 后缀并写入 `warnings`。
-   - **脏字段清洗与出站排序**：对提取节点删除 `strip_fields`（默认剥离 `domain_resolver` 与 `routing_mark`）并应用 `node_override`；最终 `cfg.outbounds` 按 `[启用 outbound_groups, 启用手动 outbounds, 按 UCI profile 顺序提取的订阅节点]` 排列。
+   - **正则与错误边界**：所有正则过滤统一由后端 `ucode` `regexp(pat, 'i')`（POSIX ERE 不区分大小写）执行，匹配源节点的 `original_tag`；非法正则直接中止并返回 `E_VALIDATE_FAILED`。
+   - **前缀、链式 `detour` 与同订阅重叠拆分去重**：应用 `tag_prefix` 时若同源节点存在指向同源另一已提取节点的 `detour`，同步重映射其 `detour` 引用；当同一订阅被拆分出多个重叠节点集时，若最终 `tag` 相同且出站配置结构完全一致，直接复用已生成的同一出站对象（不重复克隆、不追加 `#2`）；仅当与保留 `tag`（出站组/手动出站）冲突或与已有提取节点配置不同时，自动追加 `" #2"`、`" #3"` 后缀并写入 `warnings`。
+   - **脏字段清洗与出站排序**：对提取节点删除 `strip_fields`（默认剥离 `domain_resolver` 与 `routing_mark`）并应用 `node_override`；最终 `cfg.outbounds` 按 `[启用 outbound_groups, 启用手动 outbounds, 按 node_sets 顺序提取并去重后的订阅节点]` 排列。
    - **空组校验与失效 `default` 保护**：若某启用中的出站组展开后成员为空，直接返回 `E_VALIDATE_FAILED` 明确错误（不做隐式直连兜底，避免订阅异常或节点清空时静默直连泄漏）；若 `selector` 的 `config.default` 不在最终成员列表中，自动移除 `default` 并写入 `warning`。
 
 ### 4.1 输入与输出
@@ -392,7 +392,8 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
         "clash_api": { ... }
       },
       "composer": {
-        "enabled_sources": 1,
+        "initialized": true,
+        "node_sets": 1,
         "extracted_nodes": 12,
         "groups": 3,
         "manual_outbounds": 1,
@@ -582,7 +583,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 1. **拉取与预校验（按 `as_config` 与当前活动配置自适应）**：
    - 使用 `curl -fsSL --connect-timeout 15 --max-time 60 -A <profile.user_agent>` 下载至 `/tmp/nimbus-sub-<id>.tmp`；当 `profile.via_proxy == '1'` 且本地代理入站可用时附加 `--proxy`。
    - **当 `profile.as_config == '1'`**：要求下载内容为合法顶层 JSON 对象，并调用 `config_builder.uc` 在隔离临时目录 `/tmp/nimbus-check-dir` 执行完整合成与 `sing-box check` 校验；若该订阅同时被当前生效的编排配置启用为节点源，亦需校验编排合成通过。
-   - **当 `profile.as_config == '0'`**：支持完整配置对象（`{ "outbounds": [...] }`）或纯出站 JSON 数组（`[...]`），至少校验含非空有效出站条目；若当前生效配置为编排配置且启用了该节点源（`sources[id].enabled === true`），则以内存候选文档替换该源并执行完整 Stage A + Stage B 合成及 `sing-box check` 校验。
+   - **当 `profile.as_config == '0'`**：支持完整配置对象（`{ "outbounds": [...] }`）或纯出站 JSON 数组（`[...]`），至少校验含非空有效出站条目；若当前生效配置为编排配置且存在启用的 `node_sets` 引用该订阅（`ns.enabled === true && ns.profile_id == id`），则以内存候选文档替换该源并执行完整 Stage A + Stage B 合成及 `sing-box check` 校验。
    - 任何校验失败均直接丢弃临时文件，**严禁覆写** `/etc/nimbus/profiles/<filename>`。
 2. **哈希比对与原子替换**：
    - 计算临时文件与现有 `/etc/nimbus/profiles/<filename>` 的 `SHA256`：哈希一致则记为 `"unchanged"` 不触发写盘；仅当变化时写入同目录临时文件并 `rename()` 原子替换，确保闪存零无效磨损。

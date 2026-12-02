@@ -1427,7 +1427,7 @@ const methods = {
 					active_comp = cc.read_composer(active_target.path);
 					if (active_comp) {
 						for (let pid in matching_ids) {
-							if (active_comp?.sources?.[pid]?.enabled === true)
+							if (length(cc.get_enabled_node_sets_for_profile(active_comp, pid)) > 0)
 								push(enabled_in_active_comp, pid);
 						}
 					}
@@ -3063,7 +3063,7 @@ const methods = {
 	},
 
 	composer_nodes: {
-		args: { section_id: '', profile_id: '', composer: {}, composer_json: '', include_regex: '', exclude_regex: '' },
+		args: { section_id: '', node_set_ids: '', composer: {}, composer_json: '' },
 		call: function(req) {
 			let cfg = get_cfg();
 			let a = req.args || {};
@@ -3071,25 +3071,15 @@ const methods = {
 			if (!cp.ok)
 				return cp;
 
-			let profile_id = (exists(a, 'profile_id') && a.profile_id != null) ? a.profile_id : '';
-			if (type(profile_id) != 'string')
-				return fail(common.ERR_INVALID_ARG, 'profile_id must be a string');
-
-			let include_regex = (exists(a, 'include_regex') && a.include_regex != null) ? a.include_regex : '';
-			if (type(include_regex) != 'string')
-				return fail(common.ERR_INVALID_ARG, 'include_regex must be a string');
-
-			let exclude_regex = (exists(a, 'exclude_regex') && a.exclude_regex != null) ? a.exclude_regex : '';
-			if (type(exclude_regex) != 'string')
-				return fail(common.ERR_INVALID_ARG, 'exclude_regex must be a string');
+			let node_set_ids = (exists(a, 'node_set_ids') && a.node_set_ids != null) ? a.node_set_ids : '';
+			if (type(node_set_ids) != 'string')
+				return fail(common.ERR_INVALID_ARG, 'node_set_ids must be a string');
 
 			let uci_cfg = read_uci(cfg);
 			let qopts = {
 				composers_dir: cfg.composers_dir,
 				profiles_dir: cfg.profiles_dir,
-				profile_id: trim(profile_id),
-				include_regex: include_regex,
-				exclude_regex: exclude_regex
+				node_set_ids: node_set_ids
 			};
 			if (cp.provided) {
 				qopts.composer = cp.composer;

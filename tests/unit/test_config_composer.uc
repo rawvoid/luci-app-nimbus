@@ -167,9 +167,9 @@ check(preset_no_nodes.ok === false &&
 	'create_standard_114_preset fails clearly when ⚡ Auto resolves to 0 members (no silent fallback)');
 
 let preset_with_sub = cc.deep_clone(preset_comp);
-preset_with_sub.sources = {
-	sub_a: { enabled: true, tag_prefix: '', include_regex: '', exclude_regex: '' }
-};
+preset_with_sub.node_sets = [
+	{ id: 'ns_a', enabled: true, name: 'Sub A All', profile_id: 'sub_a', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
 let preset_build = cb.build_config({
 	uci: make_composer_uci('main_comp'),
 	compose_from_composer: true,
@@ -203,7 +203,7 @@ check(cc.compile_regex(null, 'test') == null && cc.compile_regex('   ', 'test') 
 let re_ok = cc.compile_regex('HK|香港', 'test');
 check(type(re_ok) == 'regexp' && match('Relay-香港-01', re_ok) != null && match('relay-hk', re_ok) != null,
 	'compile_regex compiles case-insensitive POSIX ERE');
-let re_bad = cc.compile_regex('[unclosed', 'sources.sub_a.include_regex');
+let re_bad = cc.compile_regex('[unclosed', 'node_sets[0].include_regex');
 check(type(re_bad) == 'object' && re_bad.ok === false && re_bad.code == common.ERR_VALIDATE_FAILED,
 	'compile_regex returns E_VALIDATE_FAILED on invalid POSIX ERE');
 
@@ -213,15 +213,62 @@ check(bad_schema.ok === false && bad_schema.code == common.ERR_VALIDATE_FAILED, 
 let bad_ov_type = cc.normalize_composer({ override: [] });
 check(bad_ov_type.ok === false && bad_ov_type.code == common.ERR_VALIDATE_FAILED, 'rejects non-object override');
 
-let bad_nov = cc.normalize_composer({ sources: { a: { node_override: 'str' } } });
+let bad_nov = cc.normalize_composer({
+	node_sets: [ { id: 'ns_1', enabled: true, name: 'A', profile_id: 'sub_a', node_override: 'str' } ]
+});
 check(bad_nov.ok === false && bad_nov.code == common.ERR_VALIDATE_FAILED, 'rejects non-object node_override');
 
-let bad_prov_re = cc.normalize_composer({
-	outbound_groups: [
-		{ enabled: true, type: 'selector', tag: 'Proxy', providers: [ { profile_id: '*', exclude_regex: '(broken' } ] }
+let bad_ns_re = cc.normalize_composer({
+	node_sets: [ { id: 'ns_1', enabled: true, name: 'A', profile_id: 'sub_a', exclude_regex: '(broken' } ]
+});
+check(bad_ns_re.ok === false && bad_ns_re.code == common.ERR_VALIDATE_FAILED, 'rejects invalid regex in node_set');
+
+let bad_ns_dup = cc.normalize_composer({
+	node_sets: [
+		{ id: 'ns_dup', enabled: true, name: 'A', profile_id: 'sub_a' },
+		{ id: 'ns_dup', enabled: true, name: 'B', profile_id: 'sub_a' }
 	]
 });
-check(bad_prov_re.ok === false && bad_prov_re.code == common.ERR_VALIDATE_FAILED, 'rejects invalid regex in provider');
+check(bad_ns_dup.ok === false && bad_ns_dup.code == common.ERR_VALIDATE_FAILED, 'rejects duplicate node_sets id');
+
+let bad_ns_star = cc.normalize_composer({
+	node_sets: [ { id: '*', enabled: true, name: 'Star', profile_id: 'sub_a' } ]
+});
+check(bad_ns_star.ok === false && bad_ns_star.code == common.ERR_VALIDATE_FAILED, 'rejects reserved "*" as node_sets id');
+
+let bad_ns_missing_name = cc.normalize_composer({
+	node_sets: [ { id: 'ns_1', enabled: true, name: '', profile_id: 'sub_a' } ]
+});
+check(bad_ns_missing_name.ok === false && bad_ns_missing_name.code == common.ERR_VALIDATE_FAILED, 'rejects enabled node_set missing name');
+
+let bad_ns_comma = cc.normalize_composer({
+	node_sets: [ { id: 'ns,bad', enabled: true, name: 'Bad', profile_id: 'sub_a' } ]
+});
+check(bad_ns_comma.ok === false && bad_ns_comma.code == common.ERR_VALIDATE_FAILED,
+	'rejects comma/whitespace in node_sets id');
+
+let bad_grp_dup = cc.normalize_composer({
+	outbound_groups: [
+		{ id: 'grp_same', enabled: true, type: 'selector', tag: 'G1' },
+		{ id: 'grp_same', enabled: true, type: 'urltest', tag: 'G2' }
+	]
+});
+check(bad_grp_dup.ok === false && bad_grp_dup.code == common.ERR_VALIDATE_FAILED,
+	'rejects duplicate outbound_groups id');
+
+let disabled_ns = cc.normalize_composer({
+	node_sets: [ { id: 'ns_off', enabled: false, name: '', profile_id: '' } ]
+});
+check(disabled_ns.ok === true, 'allows disabled node_set without name/profile_id');
+
+let star_norm = cc.normalize_composer({
+	outbound_groups: [
+		{ enabled: true, type: 'selector', tag: 'Proxy', node_sets: [ 'ns_1', '*', 'ns_2' ] }
+	]
+});
+check(star_norm.ok === true && length(star_norm.composer.outbound_groups[0].node_sets) == 1 &&
+	star_norm.composer.outbound_groups[0].node_sets[0] == '*',
+	'normalize_composer collapses outbound_group node_sets containing "*" to ["*"]');
 
 let bad_inb_missing = cc.normalize_composer({
 	inbounds: [ { enabled: true, type: 'mixed', tag: '' } ]
@@ -360,11 +407,12 @@ check(custom_comp.outbound_groups[0].tag == '🚀 Proxy' &&
 	custom_comp.route.rules[1].outbound == '🎯 Direct' &&
 	!exists(custom_comp.override?.experimental?.cache_file || {}, 'store_fakeip'),
 	'create_standard_114_preset uses emoji Proxy/Auto/Direct tags, minimal dns-direct + dns-proxy, no redundant selector default, and clean 2-rule route');
-custom_comp.sources = {
-	sub_a: { enabled: true, tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
-	sub_b: { enabled: true, tag_prefix: '[B] ', include_regex: '', exclude_regex: '' },
-	missing_sub: { enabled: true, tag_prefix: '', include_regex: '', exclude_regex: '' }
-};
+custom_comp.node_sets = [
+	{ id: 'ns_a_all', enabled: true, name: 'Sub A All', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
+	{ id: 'ns_a_hk', enabled: true, name: 'Sub A HK', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: 'HK', exclude_regex: 'Expired' },
+	{ id: 'ns_b_all', enabled: true, name: 'Sub B All', profile_id: 'sub_b', tag_prefix: '[B] ', include_regex: '', exclude_regex: '' },
+	{ id: 'ns_missing', enabled: true, name: 'Missing Sub', profile_id: 'missing_sub', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
 custom_comp.outbound_groups = [
 	{
 		id: 'grp_proxy',
@@ -373,7 +421,7 @@ custom_comp.outbound_groups = [
 		tag: '🚀 Proxy',
 		remark: '',
 		outbounds: [ '⚡ Auto', 'HK-Only', '🎯 Direct' ],
-		providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
+		node_sets: [ '*' ],
 		config: { default: 'NonExistentDefault' }
 	},
 	{
@@ -383,7 +431,7 @@ custom_comp.outbound_groups = [
 		tag: 'HK-Only',
 		remark: '',
 		outbounds: [],
-		providers: [ { profile_id: 'sub_a', include_regex: '\\[A\\] HK', exclude_regex: '' } ],
+		node_sets: [ 'ns_a_hk' ],
 		config: {}
 	},
 	{
@@ -393,7 +441,7 @@ custom_comp.outbound_groups = [
 		tag: '⚡ Auto',
 		remark: '',
 		outbounds: [],
-		providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
+		node_sets: [ '*' ],
 		config: { url: 'https://www.gstatic.com/generate_204', interval: '5m', tolerance: 50 }
 	}
 ];
@@ -448,8 +496,9 @@ let outb_list = full_build.composed_config.outbounds;
 check(outb_list[0].tag == '🚀 Proxy' && !exists(outb_list[0], 'default') &&
 	outb_list[1].tag == 'HK-Only' && length(outb_list[1].outbounds) == 1 && outb_list[1].outbounds[0] == '[A] HK-01' &&
 	outb_list[2].tag == '⚡ Auto' && length(outb_list[2].outbounds) == 4 &&
-	outb_list[3].tag == '🎯 Direct' && outb_list[4].tag == '[A] HK-01' && outb_list[6].tag == '[B] HK-01',
-	'outbounds ordered [groups, manual, ordered sources], provider filters final tags, and invalid selector.default pruned');
+	outb_list[3].tag == '🎯 Direct' && outb_list[4].tag == '[A] HK-01' && outb_list[6].tag == '[B] HK-01' &&
+	length(outb_list) == 8,
+	'outbounds ordered [groups, manual, deduplicated node sets], overlapping same-sub split reuses [A] HK-01 without #2 cloning, and invalid selector.default pruned');
 check(!exists(full_build.composed_config.route.rule_set[0], 'format'),
 	'inline rule_set omits format field');
 check(length(filter(full_build.context.warnings, (w) => index(w, 'NonExistentDefault') >= 0)) == 1 &&
@@ -471,7 +520,10 @@ check(length(refs_a) == 1 && refs_a[0].id == 'main_comp' && refs_a[0].name == 'M
 
 // Empty enabled group fails immediately with clear error
 let empty_grp_comp = cc.deep_clone(custom_comp);
-empty_grp_comp.outbound_groups[1].providers = [ { profile_id: 'sub_a', include_regex: '^NO_SUCH_NODE$', exclude_regex: '' } ];
+push(empty_grp_comp.node_sets, {
+	id: 'ns_nomatch', enabled: true, name: 'No Match', profile_id: 'sub_a', tag_prefix: '', include_regex: '^NO_SUCH_NODE$', exclude_regex: ''
+});
+empty_grp_comp.outbound_groups[1].node_sets = [ 'ns_nomatch' ];
 let empty_grp_res = cc.compose(uci_comp, { composer: empty_grp_comp, profiles_dir: profiles_dir });
 check(empty_grp_res.ok === false && empty_grp_res.code == common.ERR_VALIDATE_FAILED &&
 	index(empty_grp_res.error || '', 'HK-Only') >= 0 && index(empty_grp_res.error || '', '0 members') >= 0,
@@ -484,24 +536,36 @@ check(missing_comp_res.ok === false && missing_comp_res.code == common.ERR_NOT_F
 
 // 7. query_nodes & summarize_composer & import_from_singbox
 let q_all = cc.query_nodes(uci_comp, { composer_file: composer_file, profiles_dir: profiles_dir });
-check(q_all.ok === true && length(q_all.nodes) == 4 && q_all.per_source_counts.sub_a == 2 && q_all.per_source_counts.sub_b == 2,
-	'query_nodes returns extracted nodes across all enabled sources');
-let q_filt = cc.query_nodes(uci_comp, {
+check(q_all.ok === true && length(q_all.nodes) == 4 &&
+	q_all.per_set_counts.ns_a_all == 2 && q_all.per_set_counts.ns_a_hk == 1 && q_all.per_set_counts.ns_b_all == 2 &&
+	q_all.per_group_counts?.grp_proxy?.static == 3 && q_all.per_group_counts?.grp_proxy?.nodes == 4 &&
+	q_all.per_group_counts?.grp_proxy?.total == 7 &&
+	q_all.per_group_counts?.grp_hk?.static == 0 && q_all.per_group_counts?.grp_hk?.nodes == 1 &&
+	q_all.per_group_counts?.grp_auto?.static == 0 && q_all.per_group_counts?.grp_auto?.nodes == 4,
+	'query_nodes returns deduplicated extracted nodes, per_set_counts, and per_group_counts across overlapping node sets');
+let q_one = cc.query_nodes(uci_comp, {
 	composer_file: composer_file,
 	profiles_dir: profiles_dir,
-	profile_id: 'sub_b',
-	include_regex: 'JP'
+	node_set_ids: 'ns_a_hk'
 });
-check(q_filt.ok === true && length(q_filt.nodes) == 1 && q_filt.nodes[0].tag == '[B] JP-01',
-	'query_nodes filters by profile_id and include_regex');
-let q_missing = cc.query_nodes(uci_comp, { composer_file: composer_file, profile_id: 'nope' });
-check(q_missing.ok === false && q_missing.code == common.ERR_NOT_FOUND, 'query_nodes rejects unknown profile_id');
+check(q_one.ok === true && length(q_one.nodes) == 1 && q_one.nodes[0].tag == '[A] HK-01' && q_one.nodes[0].node_set_id == 'ns_a_hk',
+	'query_nodes filters by single node_set_ids');
+let q_multi = cc.query_nodes(uci_comp, {
+	composer_file: composer_file,
+	profiles_dir: profiles_dir,
+	node_set_ids: [ 'ns_a_hk', 'ns_b_all' ]
+});
+check(q_multi.ok === true && length(q_multi.nodes) == 3 &&
+	q_multi.nodes[0].tag == '[A] HK-01' && q_multi.nodes[1].tag == '[B] HK-01' && q_multi.nodes[2].tag == '[B] JP-01',
+	'query_nodes combines and deduplicates multiple node_set_ids');
+let q_missing = cc.query_nodes(uci_comp, { composer_file: composer_file, node_set_ids: 'nope' });
+check(q_missing.ok === false && q_missing.code == common.ERR_NOT_FOUND, 'query_nodes rejects unknown node_set_id');
 
 let sum_uninit = cc.summarize_composer(uci_comp, { composer_file: work_dir + '/nonexistent.json' });
 check(sum_uninit.initialized === false && sum_uninit.groups == 0 && sum_uninit.extracted_nodes == 0,
 	'summarize_composer returns initialized=false with zero counts when uninitialized');
 let sum_init = cc.summarize_composer(uci_comp, { composer_file: composer_file, profiles_dir: profiles_dir });
-check(sum_init.initialized === true && sum_init.enabled_sources == 2 && sum_init.extracted_nodes == 4 &&
+check(sum_init.initialized === true && sum_init.node_sets == 4 && sum_init.extracted_nodes == 4 &&
 	sum_init.groups == 3 && sum_init.manual_outbounds == 1 && sum_init.rule_sets == 1,
 	'summarize_composer returns accurate summary counts');
 
@@ -553,10 +617,10 @@ common.atomic_write(pu_conf_dir + '/nimbus',
 common.write_state({ state: 'running', warnings: [], last_error: null }, pu_state);
 
 let pu_comp = cc.create_standard_114_preset();
-pu_comp.sources = {
-	sub_used: { enabled: true, tag_prefix: '[U] ', include_regex: '', exclude_regex: '' },
-	sub_unused: { enabled: false, tag_prefix: '', include_regex: '', exclude_regex: '' }
-};
+pu_comp.node_sets = [
+	{ id: 'ns_used', enabled: true, name: 'Used Nodes', profile_id: 'sub_used', tag_prefix: '[U] ', include_regex: '', exclude_regex: '' },
+	{ id: 'ns_unused', enabled: false, name: 'Unused Nodes', profile_id: 'sub_unused', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
 pu_comp.rule_sets = [];
 pu_comp.dns.rules = [ { id: 'dr_f', enabled: true, remark: '', action: 'route', server: 'dns-direct', config: { domain_suffix: [ '.cn' ] } } ];
 pu_comp.route.rules = [ { id: 'rr_p', enabled: true, remark: '', action: 'route', outbound: '🎯 Direct', config: { ip_is_private: true } } ];
@@ -676,7 +740,7 @@ check(run_sup('--prepare-start') == 0, 'supervisor --prepare-start succeeds for 
 let st_sup = common.read_state(sup_state);
 check(st_sup.state == 'running' && st_sup.active_kind == 'composer' &&
 	st_sup.active_name == 'PU Composer' &&
-	st_sup.composer?.initialized === true && st_sup.composer?.enabled_sources == 1 &&
+	st_sup.composer?.initialized === true && st_sup.composer?.node_sets == 1 &&
 	st_sup.composer?.extracted_nodes == 2,
 	'supervisor writes active_kind=composer, active_name, and composer summary into state.json');
 check(run_sup('--prepare-reload') == 10,
@@ -736,10 +800,10 @@ fix_uci.sub_nodes_b = {
 };
 
 let fix_comp = cc.create_standard_114_preset();
-fix_comp.sources = {
-	sub_nodes_a: { enabled: true, tag_prefix: '[A] ', include_regex: '', exclude_regex: '剩余流量' },
-	sub_nodes_b: { enabled: true, tag_prefix: '[A] ', include_regex: '', exclude_regex: '' }
-};
+fix_comp.node_sets = [
+	{ id: 'ns_fix_a', enabled: true, name: 'Fixture A', profile_id: 'sub_nodes_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: '剩余流量' },
+	{ id: 'ns_fix_b', enabled: true, name: 'Fixture B', profile_id: 'sub_nodes_b', tag_prefix: '[A] ', include_regex: '', exclude_regex: '' }
+];
 fix_comp.rule_sets = [];
 fix_comp.dns.rules = [
 	{ id: 'dr_fix_cn', enabled: true, remark: '', action: 'route', server: 'dns-direct', config: { domain_suffix: [ '.cn' ] } }
@@ -790,7 +854,7 @@ let fix_build = cb.build_config({
 let st_fix_out = fs.stat(fix_out_path);
 check(fix_build.ok === true && st_fix_out != null && (st_fix_out.mode & 0777) == 0600,
 	'direct fixture composer build passes real sing-box 1.14.4 check and writes 0600 config.json');
-check(fix_build.context.composer?.enabled_sources == 2 &&
+check(fix_build.context.composer?.node_sets == 2 &&
 	fix_build.context.composer?.extracted_nodes == 5,
 	'direct fixture build loads 5 nodes across sub_nodes_a.json and sub_nodes_b.json');
 
@@ -820,11 +884,14 @@ check(length(fix_build.composed_config.services || []) == 2 &&
 
 let fix_q = cc.query_nodes(fix_uci, { composer: fix_comp, profiles_dir: fixtures_dir });
 check(fix_q.ok === true && length(fix_q.nodes) == 5 &&
-	fix_q.per_source_counts.sub_nodes_a == 3 && fix_q.per_source_counts.sub_nodes_b == 2,
+	fix_q.per_set_counts.ns_fix_a == 3 && fix_q.per_set_counts.ns_fix_b == 2,
 	'query_nodes reads sub_nodes_a.json and sub_nodes_b.json directly from fixtures_dir');
 
 // 11. Empty enabled group fails strictly (no fallback), while disabled empty group is ignored
 let zero_grp_comp = cc.deep_clone(fix_comp);
+push(zero_grp_comp.node_sets, {
+	id: 'ns_zero', enabled: true, name: 'Zero Match Set', profile_id: 'sub_nodes_a', tag_prefix: '', include_regex: '^NO_MATCHING_NODE_XYZ$', exclude_regex: ''
+});
 push(zero_grp_comp.outbound_groups, {
 	id: 'grp_zero',
 	enabled: true,
@@ -832,7 +899,7 @@ push(zero_grp_comp.outbound_groups, {
 	tag: 'Zero-Match',
 	remark: 'Empty group test',
 	outbounds: [],
-	providers: [ { profile_id: '*', include_regex: '^NO_MATCHING_NODE_XYZ$', exclude_regex: '' } ],
+	node_sets: [ 'ns_zero' ],
 	config: {}
 });
 let zero_grp_build = cb.build_config({
@@ -928,38 +995,47 @@ check(build_dual.ok === true &&
 	index(build_dual.context.fakeip?.ipv4 || [], '198.18.0.0/15') >= 0,
 	'dual_api_v115 imported draft preserves dual APIs, passes Stage A compose + Stage B build_config, and passes real sing-box 1.14.4 check');
 
-// 13. Regression: query_nodes tag consistency for single profile_id (enabled & disabled)
+// 13. Regression: overlapping same-sub deduplication, distinct node_override rename, and query_nodes collision consistency
 let coll_comp = cc.deep_clone(custom_comp);
-coll_comp.sources = {
-	sub_a: { enabled: true, tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
-	sub_b: { enabled: true, tag_prefix: '[A] ', include_regex: '', exclude_regex: '' }
-};
+coll_comp.node_sets = [
+	{ id: 'ns_a', enabled: true, name: 'A All', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
+	{ id: 'ns_b_all', enabled: true, name: 'B All', profile_id: 'sub_b', tag_prefix: '[A] ', include_regex: '', exclude_regex: '' },
+	{ id: 'ns_b_hk', enabled: true, name: 'B HK', profile_id: 'sub_b', tag_prefix: '[A] ', include_regex: 'HK', exclude_regex: '' },
+	{ id: 'ns_a_ov', enabled: true, name: 'A HK Override', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: 'HK', exclude_regex: '', node_override: { udp_fragment: true } }
+];
+coll_comp.outbound_groups = [
+	{ id: 'grp_proxy', enabled: true, type: 'selector', tag: '🚀 Proxy', outbounds: [ '🎯 Direct' ], node_sets: [ '*' ], config: {} },
+	{ id: 'grp_bhk', enabled: true, type: 'urltest', tag: 'B-HK', outbounds: [], node_sets: [ 'ns_b_hk' ], config: {} },
+	{ id: 'grp_aov', enabled: true, type: 'urltest', tag: 'A-OV', outbounds: [], node_sets: [ 'ns_a_ov' ], config: {} }
+];
 let coll_compose = cc.compose(uci_comp, { composer: coll_comp, profiles_dir: profiles_dir });
-let coll_q_enabled = cc.query_nodes(uci_comp, {
+let coll_q_b = cc.query_nodes(uci_comp, {
 	composer: coll_comp,
 	profiles_dir: profiles_dir,
-	profile_id: 'sub_b'
+	node_set_ids: 'ns_b_hk'
 });
-check(coll_compose.ok === true && coll_q_enabled.ok === true &&
-	length(coll_q_enabled.nodes) == 2 &&
-	!exists(coll_q_enabled.per_source_counts, 'sub_a') &&
-	coll_q_enabled.per_source_counts.sub_b == 2 &&
-	coll_q_enabled.nodes[0].profile_id == 'sub_b' &&
-	coll_q_enabled.nodes[0].tag == '[A] HK-01 #2' &&
-	coll_q_enabled.nodes[1].tag == '[A] JP-01',
-	'query_nodes({ profile_id: "sub_b" }) preserves #2 deduplication against preceding enabled sub_a');
+check(coll_compose.ok === true &&
+	coll_compose.summary.extracted_nodes == 5 &&
+	coll_compose.config.outbounds[1].outbounds[0] == '[A] HK-01 #2' &&
+	coll_compose.config.outbounds[2].outbounds[0] == '[A] HK-01 #3' &&
+	coll_q_b.ok === true && length(coll_q_b.nodes) == 1 &&
+	!exists(coll_q_b.per_set_counts, 'ns_a') &&
+	coll_q_b.per_set_counts.ns_b_hk == 1 &&
+	coll_q_b.nodes[0].tag == '[A] HK-01 #2',
+	'overlapping sub_b split reuses [A] HK-01 #2 without #3 clone, while distinct node_override gets [A] HK-01 #3');
 
 let coll_comp_dis = cc.deep_clone(coll_comp);
-coll_comp_dis.sources.sub_b.enabled = false;
+coll_comp_dis.node_sets[1].enabled = false;
 let coll_q_disabled = cc.query_nodes(uci_comp, {
 	composer: coll_comp_dis,
 	profiles_dir: profiles_dir,
-	profile_id: 'sub_b'
+	node_set_ids: 'ns_b_all'
 });
 check(coll_q_disabled.ok === true &&
-	length(coll_q_disabled.nodes) == 2 &&
-	coll_q_disabled.nodes[0].tag == '[A] HK-01 #2',
-	'query_nodes({ profile_id: "sub_b" }) reserves tags from enabled sources when sub_b is disabled');
+	length(coll_q_disabled.nodes) == 0 &&
+	coll_q_disabled.per_set_counts.ns_b_all == 0 &&
+	length(filter(coll_q_disabled.warnings, (w) => index(w, 'disabled') >= 0)) == 1,
+	'query_nodes reports disabled warning and 0 nodes when queried node set is disabled');
 
 // 14. Regression: import_from_singbox strips auto_tags inbound rules (including logical) & re-composes with dns.mode='none'
 let uci_dns_sb = make_composer_uci('main_comp');
@@ -1055,6 +1131,90 @@ let recompose_none = cb.build_config({
 });
 check(recompose_none.ok === true,
 	're-composing stripped imported draft with dns.mode=none passes real sing-box 1.14.4 check');
+
+// 15. Regression: multi-prefix detour isolation (no NUL key truncation), reverse-order disjoint detour split,
+//     forward detour + cross-sub collision, duplicate identical nodes inside one subscription, and query_nodes missing-file error
+let multi_pfx_comp = cc.create_empty_composer();
+multi_pfx_comp.node_sets = [
+	{ id: 'ns_p1', enabled: true, name: 'Prefix A', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
+	{ id: 'ns_p2', enabled: true, name: 'Prefix B', profile_id: 'sub_a', tag_prefix: '[B] ', include_regex: '', exclude_regex: 'Expired' }
+];
+let multi_pfx_res = cc.compose(uci_comp, { composer: multi_pfx_comp, profiles_dir: profiles_dir });
+let mp_map = {};
+for (let o in (multi_pfx_res.config?.outbounds || []))
+	mp_map[o.tag] = o;
+check(multi_pfx_res.ok === true &&
+	mp_map['[A] Relay-US']?.detour == '[A] HK-01' &&
+	mp_map['[B] Relay-US']?.detour == '[B] HK-01',
+	'same subscription split with distinct tag_prefix isolates chained detour cleanly without key truncation');
+
+let rev_detour_comp = cc.create_empty_composer();
+rev_detour_comp.node_sets = [
+	{ id: 'ns_us_first', enabled: true, name: 'US First', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: 'Relay', exclude_regex: '' },
+	{ id: 'ns_hk_second', enabled: true, name: 'HK Second', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: 'HK', exclude_regex: '' },
+	{ id: 'ns_all_third', enabled: true, name: 'All Third', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' }
+];
+let rev_detour_res = cc.compose(uci_comp, { composer: rev_detour_comp, profiles_dir: profiles_dir });
+let rd_map = {};
+for (let o in (rev_detour_res.config?.outbounds || []))
+	rd_map[o.tag] = o;
+check(rev_detour_res.ok === true &&
+	rev_detour_res.summary.extracted_nodes == 2 &&
+	rd_map['[A] Relay-US']?.detour == '[A] HK-01' &&
+	!exists(rd_map, '[A] Relay-US #2'),
+	'reverse-order disjoint detour split resolves [A] Relay-US -> [A] HK-01 and deduplicates later full set without #2');
+
+let fwd_sub1 = [
+	{ type: 'shadowsocks', tag: 'HK-01', server: '198.51.100.1', server_port: 8388, method: 'aes-128-gcm', password: 'p1' },
+	{ type: 'vless', tag: 'Relay-US', server: '198.51.100.2', server_port: 443, uuid: '11111111-1111-1111-1111-111111111111', detour: 'HK-01' }
+];
+let fwd_sub2 = [
+	{ type: 'vless', tag: 'Relay-US', server: '198.51.100.2', server_port: 443, uuid: '11111111-1111-1111-1111-111111111111', detour: 'HK-01' },
+	{ type: 'shadowsocks', tag: 'HK-01', server: '198.51.100.99', server_port: 8388, method: 'aes-128-gcm', password: 'p9' }
+];
+let fwd_comp = cc.create_empty_composer();
+fwd_comp.node_sets = [
+	{ id: 'ns_f1', enabled: true, name: 'Fwd 1', profile_id: 'sub_a', tag_prefix: '', include_regex: '', exclude_regex: '' },
+	{ id: 'ns_f2', enabled: true, name: 'Fwd 2', profile_id: 'sub_b', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
+let fwd_res = cc.compose(uci_comp, {
+	composer: fwd_comp,
+	override_profile_docs: { sub_a: fwd_sub1, sub_b: fwd_sub2 }
+});
+let fwd_map = {};
+for (let o in (fwd_res.config?.outbounds || []))
+	fwd_map[o.tag] = o;
+check(fwd_res.ok === true &&
+	fwd_map['Relay-US']?.detour == 'HK-01' &&
+	fwd_map['HK-01 #2']?.server == '198.51.100.99' &&
+	fwd_map['Relay-US #2']?.detour == 'HK-01 #2',
+	'forward detour reference in colliding sub_b resolves to HK-01 #2 instead of falsely reusing sub_a Relay-US');
+
+let dup_inside_doc = [
+	{ type: 'shadowsocks', tag: 'Same-Node', server: '198.51.100.5', server_port: 8388, method: 'aes-128-gcm', password: 'p5' },
+	{ type: 'shadowsocks', tag: 'Same-Node', server: '198.51.100.5', server_port: 8388, method: 'aes-128-gcm', password: 'p5' }
+];
+let dup_inside_comp = cc.create_empty_composer();
+dup_inside_comp.node_sets = [
+	{ id: 'ns_dup_in', enabled: true, name: 'Dup Inside', profile_id: 'sub_a', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
+let dup_inside_q = cc.query_nodes(uci_comp, {
+	composer: dup_inside_comp,
+	override_profile_docs: { sub_a: dup_inside_doc }
+});
+check(dup_inside_q.ok === true &&
+	dup_inside_q.per_set_counts.ns_dup_in == 1 &&
+	length(dup_inside_q.nodes) == 1 &&
+	dup_inside_q.per_group_counts.grp_proxy.nodes == 1,
+	'duplicate identical nodes inside one subscription report consistent count 1 across per_set_counts, nodes, and per_group_counts');
+
+let q_missing_file = cc.query_nodes(uci_comp, { composer_file: work_dir + '/no_such_composer.json' });
+check(q_missing_file.ok === false && q_missing_file.code == common.ERR_NOT_FOUND,
+	'query_nodes returns ERR_NOT_FOUND when composer file is missing instead of fabricating empty composer');
+
+let sum_empty_grp = cc.summarize_composer(uci_comp, { composer: empty_grp_comp, profiles_dir: profiles_dir });
+check(sum_empty_grp.initialized === true && sum_empty_grp.node_sets == 5 && sum_empty_grp.extracted_nodes == 4,
+	'summarize_composer preserves accurate extracted_nodes count when compose fails on empty group');
 
 // Verify all fixture files remained strictly read-only
 for (let name in fixture_names) {

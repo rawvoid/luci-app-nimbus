@@ -252,7 +252,7 @@ var callComposerCreate = rpc.declare({
 var callComposerNodes = rpc.declare({
 	object: 'luci.nimbus',
 	method: 'composer_nodes',
-	params: [ 'section_id', 'profile_id', 'composer_json', 'include_regex', 'exclude_regex' ]
+	params: [ 'section_id', 'node_set_ids', 'composer_json' ]
 });
 
 var callComposerPreview = rpc.declare({
@@ -546,12 +546,13 @@ return baseclass.extend({
 	composerNodes: function(opts) {
 		var o = opts || {};
 		var compJson = resolveComposerJson(o);
+		var ids = Array.isArray(o.node_set_ids)
+			? o.node_set_ids.filter(Boolean).join(',')
+			: (o.node_set_ids != null ? String(o.node_set_ids) : '');
 		return callComposerNodes(
 			o.section_id ? String(o.section_id) : undefined,
-			o.profile_id || '',
-			compJson || undefined,
-			o.include_regex || '',
-			o.exclude_regex || ''
+			ids,
+			compJson || undefined
 		);
 	},
 

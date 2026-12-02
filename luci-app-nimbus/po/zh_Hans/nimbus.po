@@ -103,8 +103,8 @@ msgstr "sing-box check: 校验失败"
 msgid "Preview Only (sing-box binary not installed)"
 msgstr "仅预览（未安装 sing-box 内核）"
 
-msgid "%d sources · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets"
-msgstr "%d 个配置源 · %d 个节点 · %d 个出站组 · %d 个入站 · %d 个 DNS · %d 条路由规则 · %d 个规则集"
+msgid "%d node sets · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets"
+msgstr "%d 个节点集 · %d 个节点 · %d 个出站组 · %d 个入站 · %d 个 DNS · %d 条路由规则 · %d 个规则集"
 
 msgid "Effective Runtime JSON (Stage B)"
 msgstr "生效运行期 JSON（阶段 B）"
@@ -135,9 +135,6 @@ msgstr "配置名称"
 
 msgid "File: "
 msgstr "文件："
-
-msgid "Sources"
-msgstr "配置源"
 
 msgid "Outbounds"
 msgstr "出站"
@@ -271,8 +268,8 @@ msgstr "尚未保存"
 msgid "Synced"
 msgstr "已同步"
 
-msgid "%d sources · %d groups · %d manual outbounds · %d rules"
-msgstr "%d 个配置源 · %d 个出站组 · %d 个手动出站 · %d 条规则"
+msgid "%d node sets · %d groups · %d manual outbounds · %d rules"
+msgstr "%d 个节点集 · %d 个出站组 · %d 个手动出站 · %d 条规则"
 
 msgid "Back to Config List"
 msgstr "返回配置列表"
@@ -316,8 +313,8 @@ msgstr "已提取节点: %s"
 msgid "Composer draft exceeds the 256 KiB inline transfer limit."
 msgstr "编排草稿超过 256 KiB 直接传输上限。"
 
-msgid "No nodes extracted from this source with current rules."
-msgstr "当前提取规则未从该配置源中提取到任何节点。"
+msgid "No nodes matched this node set."
+msgstr "该节点集未匹配到任何节点。"
 
 msgid "Testing extraction..."
 msgstr "正在测试提取..."
@@ -337,11 +334,50 @@ msgstr "尚未定义出站组。"
 msgid "All"
 msgstr "全部"
 
-msgid "Extract Config: %s"
-msgstr "提取规则配置: %s"
+msgid "Add Node Set"
+msgstr "添加节点集"
 
-msgid "Extract Nodes"
-msgstr "启用节点提取"
+msgid "Edit Node Set: %s"
+msgstr "编辑节点集: %s"
+
+msgid "Delete Node Set"
+msgstr "删除节点集"
+
+msgid "Subscription Node Sets"
+msgstr "订阅节点集"
+
+msgid "Node Sets"
+msgstr "节点集"
+
+msgid "Enter node set name"
+msgstr "输入节点集名称"
+
+msgid "Source Subscription"
+msgstr "来源订阅"
+
+msgid "-- Select Subscription --"
+msgstr "-- 请选择订阅 --"
+
+msgid "Please select a subscription first."
+msgstr "请先选择一个订阅。"
+
+msgid "Node set name is required when enabled."
+msgstr "启用节点集时必须填写名称。"
+
+msgid "Subscription is required when enabled."
+msgstr "启用节点集时必须选择来源订阅。"
+
+msgid "Optional include regex (e.g. HK|SG|JP)"
+msgstr "可选包含正则（例如 HK|SG|JP）"
+
+msgid "Optional exclude regex (e.g. Traffic|Expire)"
+msgstr "可选排除正则（例如 Traffic|Expire）"
+
+msgid "Optional prefix added to extracted tags"
+msgstr "可选前缀，拼接在提取的节点 Tag 前"
+
+msgid "Advanced Extraction Options"
+msgstr "高级提取选项"
 
 msgid "Tag Prefix"
 msgstr "节点 Tag 前缀"
@@ -361,9 +397,6 @@ msgstr "排除类型 (CSV)"
 msgid "Strip Fields (CSV)"
 msgstr "剥离字段 (CSV)"
 
-msgid "Attach to Outbound Groups"
-msgstr "关联到出站组"
-
 msgid "Node Override (JSON)"
 msgstr "节点属性复写 (JSON)"
 
@@ -376,32 +409,35 @@ msgstr "管理订阅"
 msgid "Refresh"
 msgstr "刷新"
 
-msgid "Toggle Extract to include nodes from shared subscriptions in Composer."
-msgstr "勾选“提取”即可将对应共享订阅中的节点纳入编排配置。"
+msgid "Refreshing..."
+msgstr "正在刷新..."
 
-msgid "Composer references %d missing profile source(s): %s"
-msgstr "编排配置引用了 %d 个缺失的配置源: %s"
+msgid "Failed to evaluate node counts: %s"
+msgstr "计算节点数量失败: %s"
 
-msgid "Remove Missing Sources"
-msgstr "清理缺失配置源"
+msgid "Please complete required fields before enabling."
+msgstr "启用前请先补全必填项。"
 
-msgid "Extract"
-msgstr "提取"
+msgid "Missing node set reference(s) will be removed on save: %s"
+msgstr "保存时将自动清理以下已失效的节点集引用: %s"
 
-msgid "Name & File"
-msgstr "名称与文件"
+msgid "Some node sets reference missing subscription(s): %s"
+msgstr "部分节点集引用了缺失的订阅: %s"
+
+msgid "Name & Subscription"
+msgstr "名称与订阅"
 
 msgid "Extraction Rules"
 msgstr "提取规则"
 
-msgid "Attached Groups"
-msgstr "已关联出站组"
+msgid "Used By Groups"
+msgstr "引用出站组"
 
 msgid "Actions"
 msgstr "操作"
 
-msgid "No subscriptions or profiles found. "
-msgstr "未找到任何订阅或配置文件。"
+msgid "No node sets configured. Click \"Add Node Set\" to extract nodes from your subscriptions."
+msgstr "尚未配置节点集。点击“添加节点集”从订阅中提取节点。"
 
 msgid "Go to Subscriptions"
 msgstr "前往订阅管理"
@@ -415,6 +451,9 @@ msgstr "本地"
 msgid "Missing"
 msgstr "文件缺失"
 
+msgid "Missing subscription: %s"
+msgstr "订阅缺失: %s"
+
 msgid "Prefix: %s"
 msgstr "前缀: %s"
 
@@ -427,14 +466,14 @@ msgstr "排除: /%s/"
 msgid "Override: %d keys"
 msgstr "复写: %d 项"
 
-msgid "Default"
-msgstr "默认"
-
-msgid "Extract Config"
-msgstr "提取设置"
+msgid "All Nodes"
+msgstr "全部节点"
 
 msgid "Nodes"
 msgstr "节点"
+
+msgid "Remove \"%s\"? It will also be unlinked from outbound group(s): %s."
+msgstr "确认移除 \"%s\" 吗？它也会从以下出站组中取消关联：%s。"
 
 msgid "Remove \"%s\" from the Composer draft?"
 msgstr "确认从编排草稿中移除 \"%s\" 吗？"
@@ -469,32 +508,29 @@ msgstr "多个出站 Tag 用逗号或换行分隔"
 msgid "+ Pick Existing Tag"
 msgstr "+ 选择已有 Tag"
 
-msgid "No subscription bindings configured (group uses static outbounds only)."
-msgstr "未配置订阅源绑定（该出站组仅使用静态出站）。"
+msgid "No node sets defined yet. Add one in the Subscription Node Sets section."
+msgstr "尚未定义节点集，请先在“订阅节点集”分区添加。"
 
-msgid "Source"
-msgstr "节点来源"
+msgid "Include all enabled node sets (*)"
+msgstr "包含全部已启用节点集 (*)"
 
-msgid "* (All enabled sources)"
-msgstr "*（全部已启用配置源）"
+msgid "%d nodes"
+msgstr "%d 个节点"
 
-msgid "e.g. HK|SG"
-msgstr "例如：HK|SG"
+msgid "%d static"
+msgstr "%d 个静态"
 
-msgid "Optional"
-msgstr "可选"
+msgid "%d static · %d nodes"
+msgstr "%d 静态 · %d 节点"
 
-msgid "Matching nodes..."
-msgstr "正在匹配节点..."
+msgid "Click to inspect matched nodes"
+msgstr "点击查看匹配节点"
 
-msgid "No nodes matched this provider binding."
-msgstr "此配置源绑定未匹配到任何节点。"
+msgid "No nodes matched; click to inspect"
+msgstr "未匹配到节点，点击查看详情"
 
-msgid "Preview"
-msgstr "预览"
-
-msgid "Remove"
-msgstr "移除"
+msgid "Empty outbound group will fail validation"
+msgstr "空出站组会导致配置校验失败"
 
 msgid "Group type is required when enabled."
 msgstr "启用出站组时必须指定类型。"
@@ -522,12 +558,6 @@ msgstr "静态出站"
 
 msgid "Included before matched subscription nodes."
 msgstr "排在匹配到的订阅节点之前。"
-
-msgid "Provider Bindings"
-msgstr "配置源绑定"
-
-msgid "Add Binding"
-msgstr "添加绑定"
 
 msgid "Config JSON"
 msgstr "配置 JSON"
@@ -559,17 +589,20 @@ msgstr "新建出站组"
 msgid "Order"
 msgstr "顺序"
 
-msgid "Members & Subscriptions"
-msgstr "成员与订阅源"
+msgid "Members"
+msgstr "成员数"
+
+msgid "Static & Node Sets"
+msgstr "静态出站与节点集"
 
 msgid "Static: %s"
 msgstr "静态: %s"
 
-msgid "* All"
-msgstr "* 全部"
+msgid "* All enabled"
+msgstr "* 全部已启用"
 
-msgid "Sources: %s"
-msgstr "配置源: %s"
+msgid "Node Sets: %s"
+msgstr "节点集: %s"
 
 msgid "Edit"
 msgstr "编辑"
@@ -1558,8 +1591,8 @@ msgstr "最后更新"
 msgid "No Composer configurations yet. Click \"Add Composer\" to create one."
 msgstr "尚未创建编排配置，点击“新建编排配置”开始。"
 
-msgid "%d sources · %d nodes · %d groups · %d rules"
-msgstr "%d 个来源 · %d 个节点 · %d 个分组 · %d 条规则"
+msgid "%d node sets · %d nodes · %d groups · %d rules"
+msgstr "%d 个节点集 · %d 个节点 · %d 个出站组 · %d 条规则"
 
 msgid "%s (Copy)"
 msgstr "%s（副本）"
@@ -1867,8 +1900,8 @@ msgstr "运行中 (PID %d)"
 msgid "Not running"
 msgstr "未运行"
 
-msgid "%d sources · %d nodes · %d groups"
-msgstr "%d 个配置源 · %d 个节点 · %d 个出站组"
+msgid "%d node sets · %d nodes · %d groups"
+msgstr "%d 个节点集 · %d 个节点 · %d 个出站组"
 
 msgid "Not initialized"
 msgstr "尚未初始化"

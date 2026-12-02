@@ -27,16 +27,36 @@ function parseUniqueList(str) {
 	return out;
 }
 
+function ensureUniqueItemIds(list, prefix, sanitizeForCsv) {
+	var seen = {};
+	(Array.isArray(list) ? list : []).forEach(function(item) {
+		if (!item || typeof item !== 'object')
+			return;
+		var id = typeof item.id === 'string' ? item.id.trim() : '';
+		if (sanitizeForCsv && (id === '*' || /[\s,]/.test(id)))
+			id = '';
+		if (!id || seen[id]) {
+			do {
+				id = snippets.makeId(prefix);
+			} while (seen[id]);
+		}
+		seen[id] = true;
+		item.id = id;
+	});
+}
+
 function normalizeDraft(raw) {
 	var d = (raw && typeof raw === 'object' && !Array.isArray(raw))
 		? snippets.deepClone(raw)
 		: snippets.createBlankPreset();
 
 	d.schema_version = 1;
-	d.sources = (d.sources && typeof d.sources === 'object' && !Array.isArray(d.sources)) ? d.sources : {};
+	d.node_sets = Array.isArray(d.node_sets) ? d.node_sets : [];
 	d.inbounds = Array.isArray(d.inbounds) ? d.inbounds : [];
 	d.outbound_groups = Array.isArray(d.outbound_groups) ? d.outbound_groups : [];
 	d.outbounds = Array.isArray(d.outbounds) ? d.outbounds : [];
+	ensureUniqueItemIds(d.node_sets, 'ns', true);
+	ensureUniqueItemIds(d.outbound_groups, 'grp', false);
 
 	d.dns = (d.dns && typeof d.dns === 'object' && !Array.isArray(d.dns)) ? d.dns : {};
 	d.dns.final = typeof d.dns.final === 'string' ? d.dns.final : '';
@@ -69,10 +89,23 @@ function parseComposerFromPayload(payload) {
 	return normalizeDraft(payload ? payload.composer : null);
 }
 
-function defaultSourceConfig(existing) {
+function sameStringList(a, b) {
+	if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+		return false;
+	for (var i = 0; i < a.length; i++) {
+		if (a[i] !== b[i])
+			return false;
+	}
+	return true;
+}
+
+function defaultNodeSetConfig(existing) {
 	var s = (existing && typeof existing === 'object') ? existing : {};
 	return {
-		enabled: s.enabled === true,
+		id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : snippets.makeId('ns'),
+		enabled: s.enabled !== false,
+		name: typeof s.name === 'string' ? s.name : '',
+		profile_id: typeof s.profile_id === 'string' ? s.profile_id : '',
 		tag_prefix: typeof s.tag_prefix === 'string' ? s.tag_prefix : '',
 		include_regex: typeof s.include_regex === 'string' ? s.include_regex : '',
 		exclude_regex: typeof s.exclude_regex === 'string' ? s.exclude_regex : '',
@@ -124,6 +157,35 @@ function mergeOverridePatch(target, patch) {
 		}
 	});
 	return out;
+}
+
+function renderCountPill(text, opts) {
+	var o = opts || {};
+	var label = o.warn ? ('⚠ ' + text) : text;
+	var style = 'display:inline-flex;align-items:center;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;line-height:1.45;white-space:nowrap;color:inherit;';
+	if (o.warn)
+		style += 'background:rgba(245,158,11,0.16);border:1px solid rgba(217,119,6,0.7);';
+	else
+		style += 'background:rgba(127,127,127,0.16);border:1px solid rgba(127,127,127,0.3);';
+
+	if (typeof o.onClick === 'function') {
+		var linkAttrs = {
+			'href': '#',
+			'style': style + 'cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px;',
+			'click': function(ev) {
+				ev.preventDefault();
+				o.onClick(ev);
+			}
+		};
+		if (o.title)
+			linkAttrs.title = o.title;
+		return E('a', linkAttrs, label);
+	}
+
+	var spanAttrs = { 'style': style };
+	if (o.title)
+		spanAttrs.title = o.title;
+	return E('span', spanAttrs, label);
 }
 
 function showModalError(errBox, msg) {
@@ -238,8 +300,8 @@ function showComposerPreviewModal(title, previewArgs) {
 
 		var sum = res.summary || {};
 		var summaryLine = E('small', { 'style': 'opacity:0.75;' },
-			_('%d sources · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets').format(
-				sum.enabled_sources || 0,
+			_('%d node sets · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets').format(
+				sum.node_sets || 0,
 				sum.extracted_nodes || 0,
 				sum.groups || 0,
 				sum.inbounds || 0,
@@ -355,7 +417,7 @@ function renderWorkspace(opts) {
 	var busy = false;
 	var destroyed = false;
 	var unloadAttached = false;
-	var activeTab = 'sources';
+	var activeTab = 'outbounds';
 
 	var overrideText = snippets.prettyJson(draft.override);
 	var overrideError = null;
@@ -404,7 +466,6 @@ function renderWorkspace(opts) {
 	});
 
 	var TABS = [
-		{ id: 'sources', label: _('Sources') },
 		{ id: 'outbounds', label: _('Outbounds') },
 		{ id: 'inbounds', label: _('Inbounds') },
 		{ id: 'dns', label: _('DNS') },
@@ -557,36 +618,25 @@ function renderWorkspace(opts) {
 		return val;
 	}
 
-	function getEnabledSourceIds() {
-		var ids = [];
-		var pmap = getProfileMap();
-		profiles.forEach(function(p) {
-			if (draft.sources[p.id] && draft.sources[p.id].enabled === true)
-				ids.push(p.id);
+	function getNodeSetMap() {
+		var map = {};
+		draft.node_sets.forEach(function(ns) {
+			if (ns && ns.id)
+				map[ns.id] = ns;
 		});
-		Object.keys(draft.sources).forEach(function(sid) {
-			if (!pmap[sid] && draft.sources[sid] && draft.sources[sid].enabled === true)
-				ids.push(sid);
-		});
-		return ids;
+		return map;
 	}
 
-	function getGroupAttachedSummary(profileId) {
+	function getGroupsUsingNodeSet(nodeSetId, isSetEnabled) {
 		var attached = [];
 		draft.outbound_groups.forEach(function(g) {
-			var provs = Array.isArray(g.providers) ? g.providers : [];
-			var hasWildcard = false;
-			var hasDirect = false;
-			provs.forEach(function(pv) {
-				if (pv && pv.profile_id === '*')
-					hasWildcard = true;
-				else if (pv && pv.profile_id === profileId)
-					hasDirect = true;
-			});
+			var refs = Array.isArray(g.node_sets) ? g.node_sets : [];
+			var hasWildcard = isSetEnabled && refs.indexOf('*') >= 0;
+			var hasDirect = refs.indexOf(nodeSetId) >= 0;
 			if (hasDirect || hasWildcard) {
 				attached.push({
 					tag: g.tag || g.id,
-					enabled: g.enabled !== false,
+					enabled: isSetEnabled && g.enabled !== false,
 					viaWildcard: hasWildcard && !hasDirect
 				});
 			}
@@ -595,16 +645,12 @@ function renderWorkspace(opts) {
 	}
 
 	function computeStats() {
-		var enabledSources = 0;
-		profiles.forEach(function(p) {
-			if (draft.sources[p.id] && draft.sources[p.id].enabled === true)
-				enabledSources++;
-		});
+		var nodeSets = draft.node_sets.filter(function(ns) { return ns && ns.enabled !== false; }).length;
 		var groups = draft.outbound_groups.filter(function(g) { return g.enabled !== false; }).length;
 		var manualOutbounds = draft.outbounds.filter(function(o) { return o.enabled !== false; }).length;
 		var rules = draft.route.rules.filter(function(r) { return r.enabled !== false; }).length;
 		return {
-			enabledSources: enabledSources,
+			nodeSets: nodeSets,
 			groups: groups,
 			manualOutbounds: manualOutbounds,
 			rules: rules
@@ -625,20 +671,149 @@ function renderWorkspace(opts) {
 		return JSON.stringify(draft);
 	}
 
+	var nodeCounts = {
+		key: '',
+		loading: false,
+		error: null,
+		perSet: {},
+		perGroup: {}
+	};
+	var countsReqSeq = 0;
+	var refreshingProfiles = false;
+
+	function buildNodesProbePayload(srcDraft) {
+		var d = srcDraft || draft;
+		return {
+			schema_version: 1,
+			node_sets: d.node_sets,
+			outbound_groups: d.outbound_groups,
+			outbounds: d.outbounds
+		};
+	}
+
+	function getNodeCountKey() {
+		return JSON.stringify({
+			ns: draft.node_sets,
+			grp: draft.outbound_groups.map(function(g) {
+				return [ g.id, g.enabled !== false, g.type, g.tag, g.outbounds, g.node_sets ];
+			}),
+			out: draft.outbounds.map(function(o) {
+				return [ o.enabled !== false, o.type, o.tag ];
+			}),
+			prof: profiles.map(function(p) {
+				return [ p.id, Boolean(p.exists), p.filename || '', p.mtime || 0, p.size_bytes || 0 ];
+			})
+		});
+	}
+
+	function computeStaticGroupCounts() {
+		var perGroup = {};
+		draft.outbound_groups.forEach(function(g) {
+			var seen = {};
+			var cnt = 0;
+			(Array.isArray(g.outbounds) ? g.outbounds : []).forEach(function(tag) {
+				var t = String(tag || '').trim();
+				if (t && !seen[t]) {
+					seen[t] = true;
+					cnt++;
+				}
+			});
+			perGroup[g.id] = { static: cnt, nodes: 0, total: cnt };
+		});
+		return perGroup;
+	}
+
+	function refreshNodeCountsIfNeeded(force) {
+		var key = getNodeCountKey();
+		if (!force && nodeCounts.key === key)
+			return;
+		nodeCounts.key = key;
+
+		var hasEnabledSet = draft.node_sets.some(function(ns) {
+			return ns && ns.enabled !== false;
+		});
+		if (!hasEnabledSet) {
+			countsReqSeq++;
+			nodeCounts.loading = false;
+			nodeCounts.error = null;
+			nodeCounts.perSet = {};
+			nodeCounts.perGroup = computeStaticGroupCounts();
+			return;
+		}
+
+		var jsonStr = JSON.stringify(buildNodesProbePayload(draft));
+		if (nimbusApi.utf8ByteLength(jsonStr) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
+			countsReqSeq++;
+			nodeCounts.loading = false;
+			nodeCounts.error = _('Composer draft exceeds the 256 KiB inline transfer limit.');
+			nodeCounts.perSet = {};
+			nodeCounts.perGroup = {};
+			return;
+		}
+
+		var seq = ++countsReqSeq;
+		nodeCounts.loading = true;
+		nodeCounts.error = null;
+		nodeCounts.perSet = {};
+		nodeCounts.perGroup = {};
+		nimbusApi.composerNodes({
+			section_id: composerId,
+			composer_json: jsonStr
+		}).then(function(res) {
+			if (destroyed || seq !== countsReqSeq)
+				return;
+			nodeCounts.loading = false;
+			if (res && res.ok !== false) {
+				nodeCounts.error = null;
+				nodeCounts.perSet = (res.per_set_counts && typeof res.per_set_counts === 'object') ? res.per_set_counts : {};
+				nodeCounts.perGroup = (res.per_group_counts && typeof res.per_group_counts === 'object') ? res.per_group_counts : {};
+			} else {
+				nodeCounts.error = nimbusApi.formatError(res);
+				nodeCounts.perSet = {};
+				nodeCounts.perGroup = {};
+			}
+			if (activeTab === 'outbounds')
+				renderOutboundsTab();
+		}).catch(function(err) {
+			if (destroyed || seq !== countsReqSeq)
+				return;
+			nodeCounts.loading = false;
+			nodeCounts.key = '';
+			nodeCounts.error = nimbusApi.formatError(err);
+			nodeCounts.perSet = {};
+			nodeCounts.perGroup = {};
+			if (activeTab === 'outbounds')
+				renderOutboundsTab();
+		});
+	}
+
 	function refreshProfilesOnly() {
+		if (refreshingProfiles)
+			return Promise.resolve();
+		refreshingProfiles = true;
+		if (activeTab === 'outbounds')
+			renderOutboundsTab();
 		return nimbusApi.profileList().then(function(res) {
+			refreshingProfiles = false;
 			if (destroyed)
 				return;
 			if (!res || res.ok === false) {
 				nimbusApi.notifyError(res);
+				if (activeTab === 'outbounds')
+					renderOutboundsTab();
 				return;
 			}
 			profiles = Array.isArray(res.profiles) ? res.profiles.slice() : [];
+			nodeCounts.key = '';
 			renderHeader();
 			renderActiveTab();
 		}).catch(function(err) {
-			if (!destroyed)
+			refreshingProfiles = false;
+			if (!destroyed) {
 				nimbusApi.notifyError(err);
+				if (activeTab === 'outbounds')
+					renderOutboundsTab();
+			}
 		});
 	}
 
@@ -681,6 +856,7 @@ function renderWorkspace(opts) {
 			composerName = res.name || trimmedName;
 			nameInput.value = composerName;
 			draft = parseComposerFromPayload(res);
+			nodeCounts.key = '';
 			syncOverrideTextFromDraft();
 			dirty = false;
 			savedExists = true;
@@ -755,6 +931,7 @@ function renderWorkspace(opts) {
 				upstreamDns = res.upstream_dns || null;
 			savedExists = Boolean(res.exists);
 			savedMtime = res.mtime || null;
+			nodeCounts.key = '';
 			syncOverrideTextFromDraft();
 			dirty = false;
 			setBeforeUnload(false);
@@ -982,8 +1159,8 @@ function renderWorkspace(opts) {
 		else
 			statusBadge = E('span', { 'class': 'label' }, _('Synced'));
 
-		var statsText = _('%d sources · %d groups · %d manual outbounds · %d rules').format(
-			stats.enabledSources,
+		var statsText = _('%d node sets · %d groups · %d manual outbounds · %d rules').format(
+			stats.nodeSets,
 			stats.groups,
 			stats.manualOutbounds,
 			stats.rules
@@ -1101,19 +1278,29 @@ function renderWorkspace(opts) {
 		return E('div', {}, blocks);
 	}
 
-	function openNodesModal(profile) {
+	function makeUniqueNodeSetId() {
+		var nsMap = getNodeSetMap();
+		var id = snippets.makeId('ns');
+		while (nsMap[id])
+			id = snippets.makeId('ns');
+		return id;
+	}
+
+	function openNodeSetNodesModal(ns) {
+		if (!ns || !ns.id)
+			return;
 		var contentBox = E('div', {}, [
 			E('p', {}, E('span', { 'class': 'spinning' }, _('Extracting nodes...')))
 		]);
 
-		ui.showModal(_('Extracted Nodes: %s').format(profile.name || profile.id), [
+		ui.showModal(_('Extracted Nodes: %s').format(ns.name || ns.id), [
 			contentBox,
 			E('div', { 'class': 'right', 'style': 'margin-top:12px;' }, [
 				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
 			])
 		]);
 
-		var jsonStr = JSON.stringify(draft);
+		var jsonStr = JSON.stringify(buildNodesProbePayload(draft));
 		if (nimbusApi.utf8ByteLength(jsonStr) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
 			dom.content(contentBox, E('div', { 'class': 'alert-message error' },
 				_('Composer draft exceeds the 256 KiB inline transfer limit.')));
@@ -1122,81 +1309,133 @@ function renderWorkspace(opts) {
 
 		nimbusApi.composerNodes({
 			section_id: composerId,
-			profile_id: profile.id,
+			node_set_ids: ns.id,
 			composer_json: jsonStr
 		}).then(function(res) {
-			dom.content(contentBox, renderNodesListBox(res, _('No nodes extracted from this source with current rules.')));
+			dom.content(contentBox, renderNodesListBox(res, _('No nodes matched this node set.')));
 		}).catch(function(err) {
 			dom.content(contentBox, E('div', { 'class': 'alert-message error' }, nimbusApi.formatError(err)));
 		});
 	}
 
-	function openExtractModal(profile) {
-		var src = defaultSourceConfig(draft.sources[profile.id]);
+	function openNodeSetModal(editIndex, seedItem) {
+		var isEdit = (editIndex != null && editIndex >= 0);
+		var base = isEdit
+			? defaultNodeSetConfig(draft.node_sets[editIndex])
+			: defaultNodeSetConfig(seedItem ? Object.assign({}, seedItem, {
+				id: makeUniqueNodeSetId(),
+				name: seedItem.name ? _('%s (Copy)').format(seedItem.name) : ''
+			}) : {
+				id: makeUniqueNodeSetId(),
+				enabled: true
+			});
+
 		var errBox = E('div', { 'style': 'display:none;' });
 		var testResultBox = E('div', { 'style': 'margin-top:10px;' });
+		var pmap = getProfileMap();
+		var lastAutoName = '';
 
-		var enabledCb = E('input', { 'type': 'checkbox', 'checked': src.enabled ? 'checked' : null });
-		var prefixInput = E('input', {
+		var enabledCb = E('input', { 'type': 'checkbox', 'checked': base.enabled ? 'checked' : null });
+		var nsNameInput = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text',
-			'value': src.tag_prefix,
-			'placeholder': '[A] '
+			'value': base.name,
+			'placeholder': _('Enter node set name')
 		});
+
+		var profOptions = [
+			E('option', { 'value': '' }, _('-- Select Subscription --'))
+		].concat(profiles.map(function(p) {
+			var label = p.name ? '%s (%s)'.format(p.name, p.filename) : p.id;
+			return E('option', {
+				'value': p.id,
+				'selected': base.profile_id === p.id ? 'selected' : null
+			}, label);
+		}));
+		if (base.profile_id && !pmap[base.profile_id]) {
+			profOptions.push(E('option', {
+				'value': base.profile_id,
+				'selected': 'selected'
+			}, '%s (%s)'.format(base.profile_id, _('Missing'))));
+		}
+
+		var profileSelect = E('select', {
+			'class': 'cbi-input-select',
+			'change': function() {
+				var pid = profileSelect.value;
+				if (!isEdit && pid && pmap[pid]) {
+					var curName = nsNameInput.value.trim();
+					if (!curName || curName === lastAutoName) {
+						nsNameInput.value = pmap[pid].name || pid;
+						lastAutoName = nsNameInput.value;
+					}
+				}
+			}
+		}, profOptions);
+
 		var incInput = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text',
-			'value': src.include_regex,
-			'placeholder': 'HK|SG|JP'
+			'value': base.include_regex,
+			'placeholder': _('Optional include regex (e.g. HK|SG|JP)')
 		});
 		var excInput = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text',
-			'value': src.exclude_regex,
-			'placeholder': 'Traffic|Expire'
+			'value': base.exclude_regex,
+			'placeholder': _('Optional exclude regex (e.g. Traffic|Expire)')
+		});
+		var prefixInput = E('input', {
+			'type': 'text',
+			'class': 'cbi-input-text',
+			'value': base.tag_prefix,
+			'placeholder': _('Optional prefix added to extracted tags')
 		});
 		var excTypesInput = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text',
-			'value': src.exclude_types.join(', '),
+			'value': base.exclude_types.join(', '),
 			'placeholder': DEFAULT_EXCLUDE_TYPES.join(', ')
 		});
 		var stripInput = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text',
-			'value': src.strip_fields.join(', '),
+			'value': base.strip_fields.join(', '),
 			'placeholder': DEFAULT_STRIP_FIELDS.join(', ')
 		});
 		var nodeOvTextarea = E('textarea', {
 			'class': 'cbi-input-textarea',
-			'rows': '6',
+			'rows': '5',
 			'spellcheck': 'false',
 			'style': 'width:100%;font-family:monospace;font-size:12px;resize:vertical;'
-		}, snippets.prettyJson(src.node_override));
+		}, snippets.prettyJson(base.node_override));
 
-		var groupCheckboxes = draft.outbound_groups.map(function(g) {
-			var provs = Array.isArray(g.providers) ? g.providers : [];
-			var hasDirect = provs.some(function(pv) { return pv && pv.profile_id === profile.id; });
-			var hasWild = provs.some(function(pv) { return pv && pv.profile_id === '*'; });
-			var cb = E('input', {
-				'type': 'checkbox',
-				'checked': (hasDirect || hasWild) ? 'checked' : null
-			});
-			return {
-				group: g,
-				cb: cb,
-				hasWildcard: hasWild
-			};
-		});
+		var hasCustomAdvanced = !sameStringList(base.exclude_types, DEFAULT_EXCLUDE_TYPES) ||
+			!sameStringList(base.strip_fields, DEFAULT_STRIP_FIELDS) ||
+			Object.keys(base.node_override || {}).length > 0;
 
-		function readSourceForm() {
+		function readNodeSetForm(forTest) {
 			var ov = snippets.parseJsonObject(nodeOvTextarea.value);
 			if (!ov.ok)
 				return { ok: false, error: ov.error };
+			var nameVal = nsNameInput.value.trim();
+			var pidVal = profileSelect.value.trim();
+			if (forTest) {
+				if (!pidVal)
+					return { ok: false, error: _('Please select a subscription first.') };
+			} else if (enabledCb.checked) {
+				if (!nameVal)
+					return { ok: false, error: _('Node set name is required when enabled.') };
+				if (!pidVal)
+					return { ok: false, error: _('Subscription is required when enabled.') };
+			}
 			return {
 				ok: true,
-				source: {
-					enabled: enabledCb.checked,
+				nodeSet: {
+					id: base.id,
+					enabled: forTest ? true : enabledCb.checked,
+					name: nameVal || (forTest ? base.id : ''),
+					profile_id: pidVal,
 					tag_prefix: prefixInput.value,
 					include_regex: incInput.value,
 					exclude_regex: excInput.value,
@@ -1212,13 +1451,17 @@ function renderWorkspace(opts) {
 			'class': 'btn cbi-button cbi-button-action',
 			'click': function() {
 				hideModalError(errBox);
-				var formRes = readSourceForm();
+				var formRes = readNodeSetForm(true);
 				if (!formRes.ok) {
 					showModalError(errBox, formRes.error);
 					return;
 				}
-				var tempDraft = snippets.deepClone(draft);
-				tempDraft.sources[profile.id] = formRes.source;
+				var tempDraft = snippets.deepClone(buildNodesProbePayload(draft));
+				if (isEdit)
+					tempDraft.node_sets[editIndex] = formRes.nodeSet;
+				else
+					tempDraft.node_sets.push(formRes.nodeSet);
+
 				var jsonStr = JSON.stringify(tempDraft);
 				if (nimbusApi.utf8ByteLength(jsonStr) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
 					showModalError(errBox, _('Composer draft exceeds the 256 KiB inline transfer limit.'));
@@ -1229,7 +1472,7 @@ function renderWorkspace(opts) {
 				dom.content(testResultBox, E('span', { 'class': 'spinning' }, _('Testing extraction...')));
 				nimbusApi.composerNodes({
 					section_id: composerId,
-					profile_id: profile.id,
+					node_set_ids: formRes.nodeSet.id,
 					composer_json: jsonStr
 				}).then(function(res) {
 					testBtn.disabled = false;
@@ -1247,89 +1490,25 @@ function renderWorkspace(opts) {
 			'class': 'btn cbi-button cbi-button-save',
 			'click': function() {
 				hideModalError(errBox);
-				var formRes = readSourceForm();
+				var formRes = readNodeSetForm(false);
 				if (!formRes.ok) {
 					showModalError(errBox, formRes.error);
 					return;
 				}
-				draft.sources[profile.id] = formRes.source;
-
-				var otherEnabled = getEnabledSourceIds().filter(function(sid) { return sid !== profile.id; });
-				groupCheckboxes.forEach(function(item) {
-					var g = item.group;
-					var provs = Array.isArray(g.providers) ? g.providers.slice() : [];
-					var hasDirect = provs.some(function(pv) { return pv && pv.profile_id === profile.id; });
-					var hasWild = provs.some(function(pv) { return pv && pv.profile_id === '*'; });
-
-					if (item.cb.checked) {
-						if (!hasDirect && !hasWild) {
-							provs.push({
-								profile_id: profile.id,
-								include_regex: '',
-								exclude_regex: ''
-							});
-						}
-					} else {
-						provs = provs.filter(function(pv) { return pv && pv.profile_id !== profile.id; });
-						if (hasWild) {
-							var expanded = [];
-							provs.forEach(function(pv) {
-								if (pv.profile_id === '*') {
-									otherEnabled.forEach(function(oid) {
-										if (!expanded.some(function(ep) { return ep.profile_id === oid; })) {
-											expanded.push({
-												profile_id: oid,
-												include_regex: pv.include_regex || '',
-												exclude_regex: pv.exclude_regex || ''
-											});
-										}
-									});
-								} else {
-									expanded.push(pv);
-								}
-							});
-							provs = expanded;
-						}
-					}
-					g.providers = provs;
-				});
-
+				if (isEdit)
+					draft.node_sets[editIndex] = formRes.nodeSet;
+				else
+					draft.node_sets.push(formRes.nodeSet);
 				markDirty();
 				ui.hideModal();
 			}
 		}, _('Save'));
 
-		var groupAttachEl = groupCheckboxes.length === 0
-			? E('em', {}, _('No outbound groups defined.'))
-			: E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:10px;' }, groupCheckboxes.map(function(item) {
-				return E('label', { 'style': 'display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:normal;' }, [
-					item.cb,
-					E('span', {}, item.group.tag || item.group.id),
-					item.hasWildcard ? E('span', { 'class': 'label notice' }, '* ' + _('All')) : ''
-				]);
-			}));
-
-		ui.showModal(_('Extract Config: %s').format(profile.name || profile.id), [
-			errBox,
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Extract Nodes')),
-				E('div', { 'class': 'cbi-value-field' }, enabledCb)
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Tag Prefix')),
-				E('div', { 'class': 'cbi-value-field' }, prefixInput)
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Include Regex')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					incInput,
-					E('div', { 'class': 'cbi-value-description' }, _('POSIX ERE (case-insensitive) matched against original node tag.'))
-				])
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Exclude Regex')),
-				E('div', { 'class': 'cbi-value-field' }, excInput)
-			]),
+		var advancedDetails = E('details', {
+			'open': hasCustomAdvanced ? 'open' : null,
+			'style': 'margin-top:10px;'
+		}, [
+			E('summary', { 'style': 'cursor:pointer;font-weight:600;margin-bottom:8px;' }, _('Advanced Extraction Options')),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Exclude Types (CSV)')),
 				E('div', { 'class': 'cbi-value-field' }, excTypesInput)
@@ -1337,10 +1516,6 @@ function renderWorkspace(opts) {
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Strip Fields (CSV)')),
 				E('div', { 'class': 'cbi-value-field' }, stripInput)
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Attach to Outbound Groups')),
-				E('div', { 'class': 'cbi-value-field' }, groupAttachEl)
 			]),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Node Override (JSON)')),
@@ -1363,160 +1538,51 @@ function renderWorkspace(opts) {
 					nodeOvTextarea,
 					E('div', { 'class': 'cbi-value-description' }, _('RFC 7396 Merge Patch applied to every extracted node (null deletes a field).'))
 				])
-			]),
-			testResultBox,
-			E('div', { 'style': 'display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px;' }, [
-				testBtn,
-				E('div', { 'style': 'display:flex;gap:8px;' }, [
-					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
-					saveBtn
-				])
 			])
 		]);
-	}
 
-	function renderSourcesTab() {
-		var pmap = getProfileMap();
-		var orphanIds = Object.keys(draft.sources).filter(function(sid) { return !pmap[sid]; });
-		var subUrl = L.url('admin', 'services', 'nimbus', 'subscriptions');
-
-		var toolbar = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;' }, [
-			E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
-				E('a', {
-					'class': 'btn cbi-button',
-					'href': subUrl
-				}, _('Manage Subscriptions')),
-				E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button',
-					'disabled': busy ? 'disabled' : null,
-					'click': refreshProfilesOnly
-				}, _('Refresh'))
-			]),
-			E('small', { 'style': 'opacity:0.75;' },
-				_('Toggle Extract to include nodes from shared subscriptions in Composer.'))
-		]);
-
-		var blocks = [ toolbar ];
-
-		if (orphanIds.length > 0) {
-			blocks.push(E('div', {
-				'class': 'alert-message warning',
-				'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;'
-			}, [
-				E('span', {}, _('Composer references %d missing profile source(s): %s').format(orphanIds.length, orphanIds.join(', '))),
-				E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button cbi-button-negative',
-					'click': function() {
-						orphanIds.forEach(function(oid) { delete draft.sources[oid]; });
-						markDirty();
-					}
-				}, _('Remove Missing Sources'))
-			]));
-		}
-
-		var rows = [
-			E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-				E('th', { 'class': 'th' }, _('Extract')),
-				E('th', { 'class': 'th' }, _('Name & File')),
-				E('th', { 'class': 'th' }, _('Extraction Rules')),
-				E('th', { 'class': 'th' }, _('Attached Groups')),
-				E('th', { 'class': 'th right' }, _('Actions'))
-			])
-		];
-
-		if (profiles.length === 0) {
-			rows.push(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td center', 'colspan': '5' }, [
-					E('span', {}, _('No subscriptions or profiles found. ')),
-					E('a', { 'href': subUrl }, _('Go to Subscriptions'))
-				])
-			]));
-		} else {
-			profiles.forEach(function(p) {
-				var src = draft.sources[p.id] ? defaultSourceConfig(draft.sources[p.id]) : null;
-				var extractCb = E('input', {
-					'type': 'checkbox',
-					'checked': (src && src.enabled) ? 'checked' : null,
-					'change': function() {
-						var next = defaultSourceConfig(draft.sources[p.id]);
-						next.enabled = extractCb.checked;
-						draft.sources[p.id] = next;
-						markDirty();
-					}
-				});
-
-				var fileMeta = p.exists
-					? '%s · %s'.format(nimbusApi.formatBytes(p.size_bytes || 0), nimbusApi.formatTimestamp(p.mtime))
-					: null;
-
-				var nameCell = E('div', {}, [
-					E('div', { 'style': 'font-weight:600;' }, [
-						E('span', {}, p.name || p.id),
-						' ',
-						E('small', { 'style': 'font-weight:normal;opacity:0.75;' },
-							p.type === 'subscription' ? '(' + _('Subscription') + ')' : '(' + _('Local') + ')')
-					]),
-					E('small', { 'style': 'opacity:0.75;' }, [
-						E('code', {}, p.filename || '-'),
-						' · ',
-						fileMeta ? fileMeta : E('em', {}, _('Missing'))
+		ui.showModal(
+			isEdit ? _('Edit Node Set: %s').format(base.name || base.id) : _('Add Node Set'),
+			[
+				errBox,
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('Enabled')),
+					E('div', { 'class': 'cbi-value-field' }, enabledCb)
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('Name')),
+					E('div', { 'class': 'cbi-value-field' }, nsNameInput)
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('Source Subscription')),
+					E('div', { 'class': 'cbi-value-field' }, profileSelect)
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('Include Regex')),
+					E('div', { 'class': 'cbi-value-field' }, [
+						incInput,
+						E('div', { 'class': 'cbi-value-description' }, _('POSIX ERE (case-insensitive) matched against original node tag.'))
 					])
-				]);
-
-				var ruleParts = [];
-				if (src) {
-					if (src.tag_prefix)
-						ruleParts.push(_('Prefix: %s').format(src.tag_prefix));
-					if (src.include_regex)
-						ruleParts.push(_('Include: /%s/').format(src.include_regex));
-					if (src.exclude_regex)
-						ruleParts.push(_('Exclude: /%s/').format(src.exclude_regex));
-					if (src.node_override && Object.keys(src.node_override).length > 0)
-						ruleParts.push(_('Override: %d keys').format(Object.keys(src.node_override).length));
-				}
-				var rulesCell = ruleParts.length > 0
-					? E('small', { 'style': 'opacity:0.85;' }, ruleParts.join(' · '))
-					: E('em', { 'style': 'opacity:0.75;' }, _('Default'));
-
-				var attached = getGroupAttachedSummary(p.id);
-				var attachedCell = attached.length > 0
-					? E('div', { 'style': 'display:flex;gap:4px;flex-wrap:wrap;' }, attached.map(function(a) {
-						var lbl = a.viaWildcard ? '%s (*)'.format(a.tag) : a.tag;
-						return a.enabled
-							? E('span', { 'class': 'label' }, lbl)
-							: E('em', { 'style': 'opacity:0.75;' }, lbl);
-					}))
-					: E('span', { 'style': 'opacity:0.6;' }, '-');
-
-				var actBtns = [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-edit',
-						'click': function() { openExtractModal(p); }
-					}, _('Extract Config')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-action',
-						'click': function() { openNodesModal(p); }
-					}, _('Nodes'))
-				];
-
-				rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td' }, extractCb),
-					E('td', { 'class': 'td' }, nameCell),
-					E('td', { 'class': 'td' }, rulesCell),
-					E('td', { 'class': 'td' }, attachedCell),
-					E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, E('div', { 'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;' }, actBtns))
-				]));
-			});
-		}
-
-		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [
-			E('table', { 'class': 'table cbi-section-table' }, rows)
-		]));
-		dom.content(tabPanel, blocks);
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('Exclude Regex')),
+					E('div', { 'class': 'cbi-value-field' }, excInput)
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('Tag Prefix')),
+					E('div', { 'class': 'cbi-value-field' }, prefixInput)
+				]),
+				advancedDetails,
+				testResultBox,
+				E('div', { 'style': 'display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px;' }, [
+					testBtn,
+					E('div', { 'style': 'display:flex;gap:8px;' }, [
+						E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+						saveBtn
+					])
+				])
+			]
+		);
 	}
 
 	function moveArrayItem(arr, idx, delta) {
@@ -1551,14 +1617,16 @@ function renderWorkspace(opts) {
 				tag: '',
 				remark: '',
 				outbounds: [ defaultDirect ],
-				providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
+				node_sets: [ '*' ],
 				config: {}
 			};
 
 		var errBox = E('div', { 'style': 'display:none;' });
-		var previewBox = E('div', { 'style': 'margin-top:8px;' });
 		var enabledCb = E('input', { 'type': 'checkbox', 'checked': g.enabled !== false ? 'checked' : null });
-		var typeCombo = snippets.createComboInput(g.type || 'selector', snippets.GROUP_TYPES, 'selector');
+		var curType = (g.type === 'urltest') ? 'urltest' : 'selector';
+		var typeSelect = E('select', { 'class': 'cbi-input-select' }, snippets.GROUP_TYPES.map(function(t) {
+			return E('option', { 'value': t, 'selected': curType === t ? 'selected' : null }, t);
+		}));
 		var tagInput = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text',
@@ -1600,8 +1668,83 @@ function renderWorkspace(opts) {
 			return E('option', { 'value': t }, t);
 		})));
 
-		var providers = Array.isArray(g.providers) ? snippets.deepClone(g.providers) : [];
-		var providersBox = E('div', {});
+		var pmap = getProfileMap();
+		var initialNodeSets = Array.isArray(g.node_sets) ? g.node_sets : [];
+		var isAllMode = initialNodeSets.indexOf('*') >= 0;
+
+		var allSetsCb = E('input', {
+			'type': 'checkbox',
+			'checked': isAllMode ? 'checked' : null
+		});
+
+		var nodeSetItems = draft.node_sets.map(function(ns) {
+			var cb = E('input', {
+				'type': 'checkbox',
+				'checked': (!isAllMode && initialNodeSets.indexOf(ns.id) >= 0) ? 'checked' : null
+			});
+			return { ns: ns, cb: cb };
+		});
+
+		var nodeSetMap = getNodeSetMap();
+		var missingNodeSetIds = isAllMode ? [] : initialNodeSets.filter(function(ref) {
+			return ref && ref !== '*' && !nodeSetMap[ref];
+		});
+
+		var nodeSetListEl = nodeSetItems.length === 0
+			? E('div', { 'style': 'margin-top:6px;' },
+				E('em', { 'style': 'opacity:0.75;' }, _('No node sets defined yet. Add one in the Subscription Node Sets section.')))
+			: E('div', {
+				'style': 'display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:8px;'
+			}, nodeSetItems.map(function(item) {
+				var p = pmap[item.ns.profile_id];
+				var subLabel = p
+					? (p.name || p.id)
+					: (item.ns.profile_id ? '%s (%s)'.format(item.ns.profile_id, _('Missing')) : '');
+				var hasCnt = item.ns.enabled !== false && Object.prototype.hasOwnProperty.call(nodeCounts.perSet, item.ns.id);
+				var metaParts = [];
+				if (subLabel)
+					metaParts.push(subLabel);
+				if (hasCnt)
+					metaParts.push(_('%d nodes').format(nodeCounts.perSet[item.ns.id]));
+				var labelParts = [
+					item.cb,
+					E('span', {}, item.ns.name || item.ns.id)
+				];
+				if (metaParts.length > 0)
+					labelParts.push(E('small', { 'style': 'opacity:0.7;' }, '(%s)'.format(metaParts.join(' · '))));
+				if (item.ns.enabled === false)
+					labelParts.push(E('em', { 'style': 'opacity:0.65;' }, '[' + _('Disabled') + ']'));
+				return E('label', {
+					'style': 'display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:normal;'
+				}, labelParts);
+			}));
+
+		var missingRefsHint = missingNodeSetIds.length > 0
+			? E('div', { 'class': 'cbi-value-description', 'style': 'margin-top:6px;' },
+				_('Missing node set reference(s) will be removed on save: %s').format(missingNodeSetIds.join(', ')))
+			: null;
+
+		function syncNodeSetPickerState() {
+			var all = allSetsCb.checked;
+			nodeSetItems.forEach(function(item) {
+				item.cb.disabled = all;
+			});
+			if (nodeSetItems.length > 0)
+				nodeSetListEl.style.opacity = all ? '0.55' : '1';
+		}
+		allSetsCb.addEventListener('change', syncNodeSetPickerState);
+		syncNodeSetPickerState();
+
+		function getSelectedNodeSets() {
+			if (allSetsCb.checked)
+				return [ '*' ];
+			var selected = [];
+			nodeSetItems.forEach(function(item) {
+				if (item.cb.checked)
+					selected.push(item.ns.id);
+			});
+			return selected;
+		}
 
 		var lastSnipTag = null;
 		var lastSnipRemark = null;
@@ -1609,7 +1752,7 @@ function renderWorkspace(opts) {
 			g.config || {},
 			snippets.GROUP_SNIPPETS,
 			function(snip, ta) {
-				typeCombo.input.value = snip.type;
+				typeSelect.value = snip.type;
 				if (!isEdit && (!tagInput.value.trim() || tagInput.value === lastSnipTag)) {
 					tagInput.value = snip.tag || '';
 					lastSnipTag = tagInput.value;
@@ -1626,137 +1769,6 @@ function renderWorkspace(opts) {
 			8
 		);
 
-		function buildDraftWithCurrentGroup(parsedCfg) {
-			var tempDraft = snippets.deepClone(draft);
-			var cand = {
-				id: g.id || snippets.makeId('grp'),
-				enabled: enabledCb.checked,
-				type: typeCombo.input.value.trim(),
-				tag: tagInput.value.trim(),
-				remark: remarkInput.value.trim(),
-				outbounds: parseUniqueList(staticTextarea.value),
-				providers: providers.map(function(pv) {
-					return {
-						profile_id: pv.profile_id || '*',
-						include_regex: pv.include_regex || '',
-						exclude_regex: pv.exclude_regex || ''
-					};
-				}),
-				config: parsedCfg
-			};
-			if (isEdit)
-				tempDraft.outbound_groups[editIndex] = cand;
-			else
-				tempDraft.outbound_groups.push(cand);
-			return { draft: tempDraft, group: cand };
-		}
-
-		function renderProviders() {
-			if (providers.length === 0) {
-				dom.content(providersBox, E('div', { 'style': 'margin-bottom:6px;' },
-					E('em', {}, _('No subscription bindings configured (group uses static outbounds only).'))));
-				return;
-			}
-
-			var tableRows = [
-				E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-					E('th', { 'class': 'th' }, _('Source')),
-					E('th', { 'class': 'th' }, _('Include Regex')),
-					E('th', { 'class': 'th' }, _('Exclude Regex')),
-					E('th', { 'class': 'th right' }, _('Actions'))
-				])
-			];
-
-			providers.forEach(function(pv, idx) {
-				var srcSelect = E('select', {
-					'class': 'cbi-input-select',
-					'style': 'width:100%;min-width:130px;',
-					'change': function() { pv.profile_id = srcSelect.value; }
-				}, [
-					E('option', { 'value': '*', 'selected': (pv.profile_id || '*') === '*' ? 'selected' : null }, _('* (All enabled sources)'))
-				].concat(profiles.map(function(p) {
-					return E('option', {
-						'value': p.id,
-						'selected': pv.profile_id === p.id ? 'selected' : null
-					}, p.name || p.id);
-				})));
-
-				var pInc = E('input', {
-					'type': 'text',
-					'class': 'cbi-input-text',
-					'value': pv.include_regex || '',
-					'placeholder': _('e.g. HK|SG'),
-					'style': 'width:100%;min-width:110px;',
-					'input': function() { pv.include_regex = pInc.value; }
-				});
-				var pExc = E('input', {
-					'type': 'text',
-					'class': 'cbi-input-text',
-					'value': pv.exclude_regex || '',
-					'placeholder': _('Optional'),
-					'style': 'width:100%;min-width:100px;',
-					'input': function() { pv.exclude_regex = pExc.value; }
-				});
-
-				var prevBtn = E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button cbi-button-action',
-					'click': function() {
-						hideModalError(errBox);
-						var parsedCfg = jsonEditor.parse();
-						if (!parsedCfg.ok) {
-							showModalError(errBox, parsedCfg.error);
-							return;
-						}
-						var built = buildDraftWithCurrentGroup(parsedCfg.value);
-						var jsonStr = JSON.stringify(built.draft);
-						if (nimbusApi.utf8ByteLength(jsonStr) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-							showModalError(errBox, _('Composer draft exceeds the 256 KiB inline transfer limit.'));
-							return;
-						}
-						prevBtn.disabled = true;
-						dom.content(previewBox, E('span', { 'class': 'spinning' }, _('Matching nodes...')));
-						nimbusApi.composerNodes({
-							section_id: composerId,
-							profile_id: (pv.profile_id && pv.profile_id !== '*') ? pv.profile_id : '',
-							composer_json: jsonStr,
-							include_regex: pv.include_regex || '',
-							exclude_regex: pv.exclude_regex || ''
-						}).then(function(res) {
-							prevBtn.disabled = false;
-							dom.content(previewBox, renderNodesListBox(res, _('No nodes matched this provider binding.')));
-						}).catch(function(err) {
-							prevBtn.disabled = false;
-							dom.content(previewBox, '');
-							showModalError(errBox, nimbusApi.formatError(err));
-						});
-					}
-				}, _('Preview'));
-
-				var rmBtn = E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button cbi-button-negative',
-					'click': function() {
-						providers.splice(idx, 1);
-						renderProviders();
-					}
-				}, _('Remove'));
-
-				tableRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td' }, srcSelect),
-					E('td', { 'class': 'td' }, pInc),
-					E('td', { 'class': 'td' }, pExc),
-					E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, [ prevBtn, ' ', rmBtn ])
-				]));
-			});
-
-			dom.content(providersBox, E('div', { 'style': 'overflow-x:auto;margin-bottom:6px;' }, [
-				E('table', { 'class': 'table cbi-section-table', 'style': 'margin:0;' }, tableRows)
-			]));
-		}
-
-		renderProviders();
-
 		var saveBtn = E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
@@ -1767,7 +1779,7 @@ function renderWorkspace(opts) {
 					showModalError(errBox, parsedCfg.error);
 					return;
 				}
-				var gtype = typeCombo.input.value.trim();
+				var gtype = typeSelect.value;
 				var gtag = tagInput.value.trim();
 				if (enabledCb.checked) {
 					if (!gtype) {
@@ -1779,15 +1791,34 @@ function renderWorkspace(opts) {
 						return;
 					}
 				}
-				var built = buildDraftWithCurrentGroup(parsedCfg.value);
+				var savedGroup = {
+					id: g.id || snippets.makeId('grp'),
+					enabled: enabledCb.checked,
+					type: gtype,
+					tag: gtag,
+					remark: remarkInput.value.trim(),
+					outbounds: parseUniqueList(staticTextarea.value),
+					node_sets: getSelectedNodeSets(),
+					config: parsedCfg.value
+				};
 				if (isEdit)
-					draft.outbound_groups[editIndex] = built.group;
+					draft.outbound_groups[editIndex] = savedGroup;
 				else
-					draft.outbound_groups.push(built.group);
+					draft.outbound_groups.push(savedGroup);
 				markDirty();
 				ui.hideModal();
 			}
 		}, _('Save'));
+
+		var nodeSetFieldChildren = [
+			E('label', { 'style': 'display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:normal;' }, [
+				allSetsCb,
+				E('span', {}, _('Include all enabled node sets (*)'))
+			]),
+			nodeSetListEl
+		];
+		if (missingRefsHint)
+			nodeSetFieldChildren.push(missingRefsHint);
 
 		ui.showModal(isEdit ? _('Edit Outbound Group: %s').format(g.tag || g.id) : _('Add Outbound Group'), [
 			errBox,
@@ -1797,7 +1828,7 @@ function renderWorkspace(opts) {
 			]),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Type')),
-				E('div', { 'class': 'cbi-value-field' }, typeCombo.container)
+				E('div', { 'class': 'cbi-value-field' }, typeSelect)
 			]),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Tag')),
@@ -1818,19 +1849,8 @@ function renderWorkspace(opts) {
 				])
 			]),
 			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Provider Bindings')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					providersBox,
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-add',
-						'click': function() {
-							providers.push({ profile_id: '*', include_regex: '', exclude_regex: '' });
-							renderProviders();
-						}
-					}, _('Add Binding')),
-					previewBox
-				])
+				E('label', { 'class': 'cbi-value-title' }, _('Node Sets')),
+				E('div', { 'class': 'cbi-value-field' }, nodeSetFieldChildren)
 			]),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Config JSON')),
@@ -1846,9 +1866,15 @@ function renderWorkspace(opts) {
 
 	function openTypedItemModal(cfg) {
 		var isEdit = (cfg.editIndex != null && cfg.editIndex >= 0);
-		var item = isEdit
-			? snippets.deepClone(cfg.list[cfg.editIndex])
-			: {
+		var item;
+		if (isEdit) {
+			item = snippets.deepClone(cfg.list[cfg.editIndex]);
+		} else if (cfg.seedItem) {
+			item = snippets.deepClone(cfg.seedItem);
+			item.id = snippets.makeId(cfg.idPrefix);
+			item.tag = item.tag ? _('%s (Copy)').format(item.tag) : '';
+		} else {
+			item = {
 				id: snippets.makeId(cfg.idPrefix),
 				enabled: true,
 				type: cfg.defaultType || '',
@@ -1857,6 +1883,7 @@ function renderWorkspace(opts) {
 				remark: '',
 				config: {}
 			};
+		}
 
 		var errBox = E('div', { 'style': 'display:none;' });
 		var enabledCb = E('input', { 'type': 'checkbox', 'checked': item.enabled !== false ? 'checked' : null });
@@ -2183,8 +2210,213 @@ function renderWorkspace(opts) {
 	}
 
 	function renderOutboundsTab() {
-		// Section A: Outbound Groups
-		var grpHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
+		refreshNodeCountsIfNeeded(false);
+
+		var pmap = getProfileMap();
+		var nsMap = getNodeSetMap();
+		var subUrl = L.url('admin', 'services', 'nimbus', 'subscriptions');
+		var blocks = [];
+
+		// Section A: Subscription Node Sets
+		var nsHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
+			E('h3', { 'style': 'margin:0;' }, _('Subscription Node Sets')),
+			E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-add',
+					'click': function() { openNodeSetModal(null); }
+				}, _('Add Node Set')),
+				E('a', {
+					'class': 'btn cbi-button',
+					'href': subUrl
+				}, _('Manage Subscriptions')),
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button',
+					'disabled': (busy || refreshingProfiles) ? 'disabled' : null,
+					'click': refreshProfilesOnly
+				}, refreshingProfiles ? _('Refreshing...') : _('Refresh'))
+			])
+		]);
+		blocks.push(nsHeader);
+
+		if (nodeCounts.error) {
+			blocks.push(E('div', {
+				'class': 'alert-message warning',
+				'style': 'margin-bottom:8px;'
+			}, _('Failed to evaluate node counts: %s').format(nodeCounts.error)));
+		}
+
+		var orphanSets = draft.node_sets.filter(function(ns) {
+			return ns && ns.profile_id && !pmap[ns.profile_id];
+		});
+		if (orphanSets.length > 0) {
+			blocks.push(E('div', {
+				'class': 'alert-message warning',
+				'style': 'margin-bottom:8px;'
+			}, _('Some node sets reference missing subscription(s): %s').format(
+				orphanSets.map(function(ns) { return '%s (%s)'.format(ns.name || ns.id, ns.profile_id); }).join(', ')
+			)));
+		}
+
+		var nsRows = [
+			E('tr', { 'class': 'tr cbi-section-table-titles' }, [
+				E('th', { 'class': 'th' }, _('Order')),
+				E('th', { 'class': 'th' }, _('Enabled')),
+				E('th', { 'class': 'th' }, _('Name & Subscription')),
+				E('th', { 'class': 'th' }, _('Nodes')),
+				E('th', { 'class': 'th' }, _('Extraction Rules')),
+				E('th', { 'class': 'th' }, _('Used By Groups')),
+				E('th', { 'class': 'th right' }, _('Actions'))
+			])
+		];
+
+		if (draft.node_sets.length === 0) {
+			var emptyNodes = [ E('span', {}, _('No node sets configured. Click "Add Node Set" to extract nodes from your subscriptions.')) ];
+			if (profiles.length === 0) {
+				emptyNodes.push(' ');
+				emptyNodes.push(E('a', { 'href': subUrl }, _('Go to Subscriptions')));
+			}
+			nsRows.push(E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td center', 'colspan': '7' }, emptyNodes)
+			]));
+		} else {
+			draft.node_sets.forEach(function(ns, idx) {
+				var enCb = E('input', {
+					'type': 'checkbox',
+					'checked': ns.enabled !== false ? 'checked' : null,
+					'change': function() {
+						if (enCb.checked && (!String(ns.name || '').trim() || !String(ns.profile_id || '').trim())) {
+							enCb.checked = false;
+							nimbusApi.notifyError(_('Please complete required fields before enabling.'));
+							openNodeSetModal(idx);
+							return;
+						}
+						ns.enabled = enCb.checked;
+						markDirty();
+					}
+				});
+
+				var prof = pmap[ns.profile_id];
+				var subLine = prof
+					? [
+						E('span', {}, prof.name || prof.id),
+						' · ',
+						E('code', {}, prof.filename || '-'),
+						prof.exists ? '' : E('em', {}, ' (' + _('Missing') + ')')
+					]
+					: [ E('em', {}, _('Missing subscription: %s').format(ns.profile_id || '-')) ];
+
+				var nameCell = E('div', {}, [
+					E('div', { 'style': 'font-weight:600;' }, ns.name || ns.id),
+					E('small', { 'style': 'opacity:0.75;' }, subLine)
+				]);
+
+				var countCell;
+				if (ns.enabled === false) {
+					countCell = E('span', { 'style': 'opacity:0.5;' }, '-');
+				} else if (nodeCounts.loading) {
+					countCell = E('span', { 'style': 'opacity:0.5;' }, '...');
+				} else if (Object.prototype.hasOwnProperty.call(nodeCounts.perSet, ns.id)) {
+					var cnt = nodeCounts.perSet[ns.id];
+					countCell = renderCountPill(_('%d nodes').format(cnt), {
+						warn: cnt === 0,
+						title: cnt === 0 ? _('No nodes matched; click to inspect') : _('Click to inspect matched nodes'),
+						onClick: function() { openNodeSetNodesModal(ns); }
+					});
+				} else {
+					countCell = E('span', { 'style': 'opacity:0.5;' }, '-');
+				}
+
+				var ruleParts = [];
+				if (ns.include_regex)
+					ruleParts.push(_('Include: /%s/').format(ns.include_regex));
+				if (ns.exclude_regex)
+					ruleParts.push(_('Exclude: /%s/').format(ns.exclude_regex));
+				if (ns.tag_prefix)
+					ruleParts.push(_('Prefix: %s').format(ns.tag_prefix));
+				if (ns.node_override && Object.keys(ns.node_override).length > 0)
+					ruleParts.push(_('Override: %d keys').format(Object.keys(ns.node_override).length));
+				var rulesCell = ruleParts.length > 0
+					? E('small', { 'style': 'opacity:0.85;' }, ruleParts.join(' · '))
+					: E('em', { 'style': 'opacity:0.75;' }, _('All Nodes'));
+
+				var usedBy = getGroupsUsingNodeSet(ns.id, ns.enabled !== false);
+				var usedByCell = usedBy.length > 0
+					? E('div', { 'style': 'display:flex;gap:4px;flex-wrap:wrap;' }, usedBy.map(function(u) {
+						var lbl = u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
+						return u.enabled
+							? E('span', { 'class': 'label' }, lbl)
+							: E('em', { 'style': 'opacity:0.75;' }, lbl);
+					}))
+					: E('span', { 'style': 'opacity:0.6;' }, '-');
+
+				nsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
+					E('td', { 'class': 'td', 'style': 'white-space:nowrap;' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button',
+							'disabled': idx === 0 ? 'disabled' : null,
+							'click': function() { moveArrayItem(draft.node_sets, idx, -1); }
+						}, '↑'),
+						' ',
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button',
+							'disabled': idx === draft.node_sets.length - 1 ? 'disabled' : null,
+							'click': function() { moveArrayItem(draft.node_sets, idx, 1); }
+						}, '↓')
+					]),
+					E('td', { 'class': 'td' }, enCb),
+					E('td', { 'class': 'td' }, nameCell),
+					E('td', { 'class': 'td', 'style': 'white-space:nowrap;' }, countCell),
+					E('td', { 'class': 'td' }, rulesCell),
+					E('td', { 'class': 'td' }, usedByCell),
+					E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, E('div', { 'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;' }, [
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button cbi-button-edit',
+							'click': function() { openNodeSetModal(idx); }
+						}, _('Edit')),
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button',
+							'click': function() { openNodeSetModal(null, ns); }
+						}, _('Clone')),
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button cbi-button-negative',
+							'click': function() {
+								var directGroups = draft.outbound_groups.filter(function(g) {
+									return Array.isArray(g.node_sets) && g.node_sets.indexOf(ns.id) >= 0;
+								});
+								var msg = directGroups.length > 0
+									? _('Remove "%s"? It will also be unlinked from outbound group(s): %s.').format(
+										ns.name || ns.id,
+										directGroups.map(function(g) { return g.tag || g.id; }).join(', ')
+									)
+									: _('Remove "%s" from the Composer draft?').format(ns.name || ns.id);
+								nimbusApi.confirmAction(_('Delete Node Set'), msg).then(function(yes) {
+									if (!yes)
+										return;
+									draft.node_sets.splice(idx, 1);
+									draft.outbound_groups.forEach(function(g) {
+										if (Array.isArray(g.node_sets))
+											g.node_sets = g.node_sets.filter(function(ref) { return ref !== ns.id; });
+									});
+									markDirty();
+								});
+							}
+						}, _('Delete'))
+					]))
+				]));
+			});
+		}
+
+		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, nsRows) ]));
+
+		// Section B: Outbound Groups
+		var grpHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 8px;' }, [
 			E('h3', { 'style': 'margin:0;' }, _('Outbound Groups (selector / urltest)')),
 			E('button', {
 				'type': 'button',
@@ -2199,14 +2431,15 @@ function renderWorkspace(opts) {
 				E('th', { 'class': 'th' }, _('Enabled')),
 				E('th', { 'class': 'th' }, _('Tag')),
 				E('th', { 'class': 'th' }, _('Type')),
-				E('th', { 'class': 'th' }, _('Members & Subscriptions')),
+				E('th', { 'class': 'th' }, _('Members')),
+				E('th', { 'class': 'th' }, _('Static & Node Sets')),
 				E('th', { 'class': 'th right' }, _('Actions'))
 			])
 		];
 
 		if (draft.outbound_groups.length === 0) {
 			grpRows.push(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td center', 'colspan': '6' }, _('No outbound groups defined.'))
+				E('td', { 'class': 'td center', 'colspan': '7' }, _('No outbound groups defined.'))
 			]));
 		} else {
 			draft.outbound_groups.forEach(function(g, idx) {
@@ -2214,26 +2447,56 @@ function renderWorkspace(opts) {
 					'type': 'checkbox',
 					'checked': g.enabled !== false ? 'checked' : null,
 					'change': function() {
+						if (enCb.checked && ((g.type !== 'selector' && g.type !== 'urltest') || !String(g.tag || '').trim())) {
+							enCb.checked = false;
+							nimbusApi.notifyError(_('Please complete required fields before enabling.'));
+							openGroupModal(idx);
+							return;
+						}
 						g.enabled = enCb.checked;
 						markDirty();
 					}
 				});
 
+				var memberCell;
+				if (g.enabled === false) {
+					memberCell = E('span', { 'style': 'opacity:0.5;' }, '-');
+				} else if (nodeCounts.loading) {
+					memberCell = E('span', { 'style': 'opacity:0.5;' }, '...');
+				} else if (Object.prototype.hasOwnProperty.call(nodeCounts.perGroup, g.id)) {
+					var gc = nodeCounts.perGroup[g.id];
+					if (gc.total === 0) {
+						memberCell = renderCountPill('0', {
+							warn: true,
+							title: _('Empty outbound group will fail validation')
+						});
+					} else if (gc.static === 0) {
+						memberCell = renderCountPill(_('%d nodes').format(gc.nodes));
+					} else if (gc.nodes === 0) {
+						memberCell = renderCountPill(_('%d static').format(gc.static));
+					} else {
+						memberCell = E('div', { 'style': 'display:flex;flex-direction:column;align-items:flex-start;gap:2px;' }, [
+							renderCountPill(String(gc.total)),
+							E('small', { 'style': 'opacity:0.7;white-space:nowrap;' }, _('%d static · %d nodes').format(gc.static, gc.nodes))
+						]);
+					}
+				} else {
+					memberCell = E('span', { 'style': 'opacity:0.5;' }, '-');
+				}
+
 				var staticList = Array.isArray(g.outbounds) ? g.outbounds : [];
-				var provList = Array.isArray(g.providers) ? g.providers : [];
+				var nsRefs = Array.isArray(g.node_sets) ? g.node_sets : [];
 				var summaryParts = [];
 				if (staticList.length > 0)
 					summaryParts.push(_('Static: %s').format(staticList.join(', ')));
-				if (provList.length > 0) {
-					var provDesc = provList.map(function(pv) {
-						var base = (pv.profile_id === '*') ? _('* All') : pv.profile_id;
-						if (pv.include_regex)
-							base += ' /%s/'.format(pv.include_regex);
-						if (pv.exclude_regex)
-							base += ' !/%s/'.format(pv.exclude_regex);
-						return base;
-					}).join('; ');
-					summaryParts.push(_('Sources: %s').format(provDesc));
+				if (nsRefs.length > 0) {
+					var nsDesc = nsRefs.indexOf('*') >= 0
+						? _('* All enabled')
+						: nsRefs.map(function(ref) {
+							var ns = nsMap[ref];
+							return ns ? (ns.name || ns.id) : '%s (%s)'.format(ref, _('Missing'));
+						}).join(', ');
+					summaryParts.push(_('Node Sets: %s').format(nsDesc));
 				}
 
 				var summaryCell = E('div', {}, [
@@ -2260,6 +2523,7 @@ function renderWorkspace(opts) {
 					E('td', { 'class': 'td' }, enCb),
 					E('td', { 'class': 'td' }, E('code', {}, g.tag || '-')),
 					E('td', { 'class': 'td' }, g.type || '-'),
+					E('td', { 'class': 'td', 'style': 'white-space:nowrap;' }, memberCell),
 					E('td', { 'class': 'td' }, summaryCell),
 					E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, [
 						E('button', {
@@ -2283,25 +2547,31 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		// Section B: Manual Outbounds
+		blocks.push(grpHeader);
+		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, grpRows) ]));
+
+		// Section C: Manual Outbounds
+		function openManualOutboundModal(editIndex, seedItem) {
+			openTypedItemModal({
+				addTitle: _('Add Manual Outbound'),
+				editTitle: _('Edit Outbound: %s'),
+				idPrefix: 'out',
+				list: draft.outbounds,
+				editIndex: editIndex,
+				seedItem: seedItem,
+				defaultType: 'direct',
+				typeSuggestions: snippets.OUTBOUND_TYPES,
+				snippets: snippets.OUTBOUND_SNIPPETS,
+				tagPlaceholder: _('Enter unique outbound tag')
+			});
+		}
+
 		var outHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 8px;' }, [
 			E('h3', { 'style': 'margin:0;' }, _('Manual Outbounds')),
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-add',
-				'click': function() {
-					openTypedItemModal({
-						addTitle: _('Add Manual Outbound'),
-						editTitle: _('Edit Outbound: %s'),
-						idPrefix: 'out',
-						list: draft.outbounds,
-						editIndex: null,
-						defaultType: 'direct',
-						typeSuggestions: snippets.OUTBOUND_TYPES,
-						snippets: snippets.OUTBOUND_SNIPPETS,
-						tagPlaceholder: _('Enter unique outbound tag')
-					});
-				}
+				'click': function() { openManualOutboundModal(null); }
 			}, _('Add Outbound'))
 		]);
 
@@ -2326,6 +2596,12 @@ function renderWorkspace(opts) {
 					'type': 'checkbox',
 					'checked': o.enabled !== false ? 'checked' : null,
 					'change': function() {
+						if (enCb.checked && (!String(o.type || '').trim() || !String(o.tag || '').trim())) {
+							enCb.checked = false;
+							nimbusApi.notifyError(_('Please complete required fields before enabling.'));
+							openManualOutboundModal(idx);
+							return;
+						}
 						o.enabled = enCb.checked;
 						markDirty();
 					}
@@ -2337,25 +2613,17 @@ function renderWorkspace(opts) {
 					E('td', { 'class': 'td' }, o.type || '-'),
 					E('td', { 'class': 'td' }, snippets.summarizeOutbound(o)),
 					E('td', { 'class': 'td' }, o.remark || '-'),
-					E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, [
+					E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, E('div', { 'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;' }, [
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-edit',
-							'click': function() {
-								openTypedItemModal({
-									addTitle: _('Add Manual Outbound'),
-									editTitle: _('Edit Outbound: %s'),
-									idPrefix: 'out',
-									list: draft.outbounds,
-									editIndex: idx,
-									defaultType: 'direct',
-									typeSuggestions: snippets.OUTBOUND_TYPES,
-									snippets: snippets.OUTBOUND_SNIPPETS,
-									tagPlaceholder: _('Enter unique outbound tag')
-								});
-							}
+							'click': function() { openManualOutboundModal(idx); }
 						}, _('Edit')),
-						' ',
+						E('button', {
+							'type': 'button',
+							'class': 'btn cbi-button',
+							'click': function() { openManualOutboundModal(null, o); }
+						}, _('Clone')),
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -2366,17 +2634,15 @@ function renderWorkspace(opts) {
 								});
 							}
 						}, _('Delete'))
-					])
+					]))
 				]));
 			});
 		}
 
-		dom.content(tabPanel, [
-			grpHeader,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, grpRows) ]),
-			outHeader,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, outRows) ])
-		]);
+		blocks.push(outHeader);
+		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, outRows) ]));
+
+		dom.content(tabPanel, blocks);
 	}
 
 	function renderInboundsTab() {
@@ -3115,9 +3381,6 @@ function renderWorkspace(opts) {
 
 	function renderActiveTab() {
 		switch (activeTab) {
-		case 'sources':
-			renderSourcesTab();
-			break;
 		case 'outbounds':
 			renderOutboundsTab();
 			break;
@@ -3137,7 +3400,7 @@ function renderWorkspace(opts) {
 			renderOverrideTab();
 			break;
 		default:
-			renderSourcesTab();
+			renderOutboundsTab();
 			break;
 		}
 	}
@@ -3185,6 +3448,7 @@ function renderWorkspace(opts) {
 						syncOverrideTextFromDraft();
 					}
 				}
+				nodeCounts.key = '';
 				renderHeader();
 				renderActiveTab();
 			},

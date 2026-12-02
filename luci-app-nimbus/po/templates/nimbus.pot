@@ -98,7 +98,7 @@ msgstr ""
 msgid "Preview Only (sing-box binary not installed)"
 msgstr ""
 
-msgid "%d sources · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets"
+msgid "%d node sets · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets"
 msgstr ""
 
 msgid "Effective Runtime JSON (Stage B)"
@@ -129,9 +129,6 @@ msgid "Configuration Name"
 msgstr ""
 
 msgid "File: "
-msgstr ""
-
-msgid "Sources"
 msgstr ""
 
 msgid "Outbounds"
@@ -266,7 +263,7 @@ msgstr ""
 msgid "Synced"
 msgstr ""
 
-msgid "%d sources · %d groups · %d manual outbounds · %d rules"
+msgid "%d node sets · %d groups · %d manual outbounds · %d rules"
 msgstr ""
 
 msgid "Back to Config List"
@@ -311,7 +308,7 @@ msgstr ""
 msgid "Composer draft exceeds the 256 KiB inline transfer limit."
 msgstr ""
 
-msgid "No nodes extracted from this source with current rules."
+msgid "No nodes matched this node set."
 msgstr ""
 
 msgid "Testing extraction..."
@@ -332,10 +329,49 @@ msgstr ""
 msgid "All"
 msgstr ""
 
-msgid "Extract Config: %s"
+msgid "Add Node Set"
 msgstr ""
 
-msgid "Extract Nodes"
+msgid "Edit Node Set: %s"
+msgstr ""
+
+msgid "Delete Node Set"
+msgstr ""
+
+msgid "Subscription Node Sets"
+msgstr ""
+
+msgid "Node Sets"
+msgstr ""
+
+msgid "Enter node set name"
+msgstr ""
+
+msgid "Source Subscription"
+msgstr ""
+
+msgid "-- Select Subscription --"
+msgstr ""
+
+msgid "Please select a subscription first."
+msgstr ""
+
+msgid "Node set name is required when enabled."
+msgstr ""
+
+msgid "Subscription is required when enabled."
+msgstr ""
+
+msgid "Optional include regex (e.g. HK|SG|JP)"
+msgstr ""
+
+msgid "Optional exclude regex (e.g. Traffic|Expire)"
+msgstr ""
+
+msgid "Optional prefix added to extracted tags"
+msgstr ""
+
+msgid "Advanced Extraction Options"
 msgstr ""
 
 msgid "Tag Prefix"
@@ -356,9 +392,6 @@ msgstr ""
 msgid "Strip Fields (CSV)"
 msgstr ""
 
-msgid "Attach to Outbound Groups"
-msgstr ""
-
 msgid "Node Override (JSON)"
 msgstr ""
 
@@ -371,31 +404,34 @@ msgstr ""
 msgid "Refresh"
 msgstr ""
 
-msgid "Toggle Extract to include nodes from shared subscriptions in Composer."
+msgid "Refreshing..."
 msgstr ""
 
-msgid "Composer references %d missing profile source(s): %s"
+msgid "Failed to evaluate node counts: %s"
 msgstr ""
 
-msgid "Remove Missing Sources"
+msgid "Please complete required fields before enabling."
 msgstr ""
 
-msgid "Extract"
+msgid "Missing node set reference(s) will be removed on save: %s"
 msgstr ""
 
-msgid "Name & File"
+msgid "Some node sets reference missing subscription(s): %s"
+msgstr ""
+
+msgid "Name & Subscription"
 msgstr ""
 
 msgid "Extraction Rules"
 msgstr ""
 
-msgid "Attached Groups"
+msgid "Used By Groups"
 msgstr ""
 
 msgid "Actions"
 msgstr ""
 
-msgid "No subscriptions or profiles found. "
+msgid "No node sets configured. Click \"Add Node Set\" to extract nodes from your subscriptions."
 msgstr ""
 
 msgid "Go to Subscriptions"
@@ -410,6 +446,9 @@ msgstr ""
 msgid "Missing"
 msgstr ""
 
+msgid "Missing subscription: %s"
+msgstr ""
+
 msgid "Prefix: %s"
 msgstr ""
 
@@ -422,13 +461,13 @@ msgstr ""
 msgid "Override: %d keys"
 msgstr ""
 
-msgid "Default"
-msgstr ""
-
-msgid "Extract Config"
+msgid "All Nodes"
 msgstr ""
 
 msgid "Nodes"
+msgstr ""
+
+msgid "Remove \"%s\"? It will also be unlinked from outbound group(s): %s."
 msgstr ""
 
 msgid "Remove \"%s\" from the Composer draft?"
@@ -464,31 +503,28 @@ msgstr ""
 msgid "+ Pick Existing Tag"
 msgstr ""
 
-msgid "No subscription bindings configured (group uses static outbounds only)."
+msgid "No node sets defined yet. Add one in the Subscription Node Sets section."
 msgstr ""
 
-msgid "Source"
+msgid "Include all enabled node sets (*)"
 msgstr ""
 
-msgid "* (All enabled sources)"
+msgid "%d nodes"
 msgstr ""
 
-msgid "e.g. HK|SG"
+msgid "%d static"
 msgstr ""
 
-msgid "Optional"
+msgid "%d static · %d nodes"
 msgstr ""
 
-msgid "Matching nodes..."
+msgid "Click to inspect matched nodes"
 msgstr ""
 
-msgid "No nodes matched this provider binding."
+msgid "No nodes matched; click to inspect"
 msgstr ""
 
-msgid "Preview"
-msgstr ""
-
-msgid "Remove"
+msgid "Empty outbound group will fail validation"
 msgstr ""
 
 msgid "Group type is required when enabled."
@@ -516,12 +552,6 @@ msgid "Static Outbounds"
 msgstr ""
 
 msgid "Included before matched subscription nodes."
-msgstr ""
-
-msgid "Provider Bindings"
-msgstr ""
-
-msgid "Add Binding"
 msgstr ""
 
 msgid "Config JSON"
@@ -554,16 +584,19 @@ msgstr ""
 msgid "Order"
 msgstr ""
 
-msgid "Members & Subscriptions"
+msgid "Members"
+msgstr ""
+
+msgid "Static & Node Sets"
 msgstr ""
 
 msgid "Static: %s"
 msgstr ""
 
-msgid "* All"
+msgid "* All enabled"
 msgstr ""
 
-msgid "Sources: %s"
+msgid "Node Sets: %s"
 msgstr ""
 
 msgid "Edit"
@@ -1553,7 +1586,7 @@ msgstr ""
 msgid "No Composer configurations yet. Click \"Add Composer\" to create one."
 msgstr ""
 
-msgid "%d sources · %d nodes · %d groups · %d rules"
+msgid "%d node sets · %d nodes · %d groups · %d rules"
 msgstr ""
 
 msgid "%s (Copy)"
@@ -1862,7 +1895,7 @@ msgstr ""
 msgid "Not running"
 msgstr ""
 
-msgid "%d sources · %d nodes · %d groups"
+msgid "%d node sets · %d nodes · %d groups"
 msgstr ""
 
 msgid "Not initialized"

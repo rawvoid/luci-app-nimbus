@@ -320,8 +320,8 @@ return view.extend({
 			var isComposerActive = (st.active_kind === 'composer');
 			var comp = st.composer || {};
 			var compLabel = (comp && comp.initialized)
-				? _('%d sources · %d nodes · %d groups').format(
-					comp.enabled_sources || 0,
+				? _('%d node sets · %d nodes · %d groups').format(
+					comp.node_sets || 0,
 					comp.extracted_nodes || 0,
 					comp.groups || 0
 				)

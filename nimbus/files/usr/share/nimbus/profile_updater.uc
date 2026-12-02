@@ -280,10 +280,10 @@ function update_profiles(section_id, opts) {
 		}
 
 		let used_as_active_profile = (active_target.ok && active_target.kind == 'profile' && active_target.id == id);
-		let active_comp_src = (active_target.ok && active_target.kind == 'composer' && active_composer?.sources?.[id]?.enabled === true)
-			? active_composer.sources[id]
-			: null;
-		let used_by_active_composer = (active_comp_src != null);
+		let active_comp_sets = (active_target.ok && active_target.kind == 'composer')
+			? cc.get_enabled_node_sets_for_profile(active_composer, id)
+			: [];
+		let used_by_active_composer = (length(active_comp_sets) > 0);
 		let is_used = (used_as_active_profile || used_by_active_composer);
 		let val_err = null;
 
@@ -317,27 +317,22 @@ function update_profiles(section_id, opts) {
 		}
 
 		if (!val_err && used_by_active_composer) {
-			let ext_src = cc.extract_source_nodes(parsed_json, active_comp_src, {});
-			if (!ext_src.ok) {
-				val_err = ext_src.error;
-			} else {
-				let bres = cb.build_config({
-					uci: uci_data,
-					uci_confdir: options.uci_confdir,
-					uci_savedir: options.uci_savedir,
-					compose_from_composer: true,
-					composer: active_composer,
-					composers_dir: composers_dir,
-					profiles_dir: profiles_dir,
-					override_profile_docs: { [id]: parsed_json },
-					bin_path: bin_path,
-					check_dir: check_dir,
-					validate_only: true,
-					skip_check: (options.skip_check === true)
-				});
-				if (!bres.ok)
-					val_err = bres.error || 'sing-box check validation failed';
-			}
+			let bres = cb.build_config({
+				uci: uci_data,
+				uci_confdir: options.uci_confdir,
+				uci_savedir: options.uci_savedir,
+				compose_from_composer: true,
+				composer: active_composer,
+				composers_dir: composers_dir,
+				profiles_dir: profiles_dir,
+				override_profile_docs: { [id]: parsed_json },
+				bin_path: bin_path,
+				check_dir: check_dir,
+				validate_only: true,
+				skip_check: (options.skip_check === true)
+			});
+			if (!bres.ok)
+				val_err = bres.error || 'sing-box check validation failed';
 		}
 
 		if (val_err) {

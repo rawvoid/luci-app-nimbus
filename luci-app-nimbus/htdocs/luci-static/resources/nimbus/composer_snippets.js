@@ -587,7 +587,7 @@ function createComboInput(value, suggestions, placeholder) {
 function createBlankPreset() {
 	return {
 		schema_version: 1,
-		sources: {},
+		node_sets: [],
 		inbounds: [],
 		outbound_groups: [
 			{
@@ -597,13 +597,7 @@ function createBlankPreset() {
 				tag: DEFAULT_PROXY_TAG,
 				remark: 'Main Proxy',
 				outbounds: [ DEFAULT_DIRECT_TAG ],
-				providers: [
-					{
-						profile_id: '*',
-						include_regex: '',
-						exclude_regex: ''
-					}
-				],
+				node_sets: [ '*' ],
 				config: {}
 			}
 		],
@@ -647,7 +641,7 @@ function createBlankPreset() {
 function createStandard114Preset() {
 	return {
 		schema_version: 1,
-		sources: {},
+		node_sets: [],
 		inbounds: [
 			{
 				id: 'in_mixed',
@@ -669,13 +663,7 @@ function createStandard114Preset() {
 				tag: DEFAULT_PROXY_TAG,
 				remark: 'Manual Select',
 				outbounds: [ DEFAULT_AUTO_TAG, DEFAULT_DIRECT_TAG ],
-				providers: [
-					{
-						profile_id: '*',
-						include_regex: '',
-						exclude_regex: ''
-					}
-				],
+				node_sets: [ '*' ],
 				config: {}
 			},
 			{
@@ -685,13 +673,7 @@ function createStandard114Preset() {
 				tag: DEFAULT_AUTO_TAG,
 				remark: 'Auto Best',
 				outbounds: [],
-				providers: [
-					{
-						profile_id: '*',
-						include_regex: '',
-						exclude_regex: ''
-					}
-				],
+				node_sets: [ '*' ],
 				config: {
 					url: 'https://www.gstatic.com/generate_204',
 					interval: '5m',

@@ -1040,9 +1040,12 @@ check(common.atomic_write(init_script, sprintf(
 
 let comp_draft = {
 	schema_version: 1,
-	sources: {
-		[pm_src_a.section_id]: {
+	node_sets: [
+		{
+			id: 'ns_a_all',
 			enabled: true,
+			name: 'Source A All',
+			profile_id: pm_src_a.section_id,
 			tag_prefix: '[A] ',
 			include_regex: '',
 			exclude_regex: '剩余流量',
@@ -1050,8 +1053,23 @@ let comp_draft = {
 			strip_fields: [ 'domain_resolver', 'routing_mark' ],
 			node_override: { tcp_fast_open: false }
 		},
-		[pm_src_b.section_id]: {
+		{
+			id: 'ns_a_hk',
+			enabled: true,
+			name: 'Source A HK',
+			profile_id: pm_src_a.section_id,
+			tag_prefix: '[A] ',
+			include_regex: 'HK',
+			exclude_regex: '剩余流量',
+			exclude_types: [ 'selector', 'urltest', 'direct', 'block', 'dns' ],
+			strip_fields: [ 'domain_resolver', 'routing_mark' ],
+			node_override: { tcp_fast_open: false }
+		},
+		{
+			id: 'ns_b_off',
 			enabled: false,
+			name: 'Source B Off',
+			profile_id: pm_src_b.section_id,
 			tag_prefix: '[B] ',
 			include_regex: '',
 			exclude_regex: '',
@@ -1059,13 +1077,13 @@ let comp_draft = {
 			strip_fields: [ 'domain_resolver', 'routing_mark' ],
 			node_override: {}
 		}
-	},
+	],
 	inbounds: [],
 	outbound_groups: [
 		{
 			id: 'grp_proxy', enabled: true, type: 'selector', tag: 'Proxy',
 			outbounds: [ 'direct' ],
-			providers: [ { profile_id: '*', include_regex: '', exclude_regex: '' } ],
+			node_sets: [ '*' ],
 			config: {}
 		}
 	],
@@ -1181,22 +1199,39 @@ check(cg1.ok === true && cg1.id == cc_main.section_id && cg1.name == 'Main Route
 let st_comp = call_rpc('status', {});
 check(st_comp.ok === true && st_comp.active_kind == 'composer' && st_comp.active_name == 'Main Router Renamed' &&
 	st_comp.composer != null && st_comp.composer.initialized === true &&
-	st_comp.composer.enabled_sources == 1 && st_comp.composer.extracted_nodes == 3,
+	st_comp.composer.node_sets == 2 && st_comp.composer.extracted_nodes == 3,
 	'status resolves active composer and includes live composer summary');
 
 // 12.6 composer_nodes
 let cn_all = call_rpc('composer_nodes', { section_id: cc_main.section_id });
-check(cn_all.ok === true && length(cn_all.nodes) == 3 && cn_all.per_source_counts[pm_src_a.section_id] == 3,
-	'composer_nodes extracts nodes from enabled sources of specified composer');
-let cn_filt = call_rpc('composer_nodes', { section_id: cc_main.section_id, include_regex: 'HK|JP', exclude_regex: 'JP' });
-check(cn_filt.ok === true && length(cn_filt.nodes) == 1 && cn_filt.nodes[0].tag == '[A] HK-01',
-	'composer_nodes filters nodes by include_regex and exclude_regex');
+check(cn_all.ok === true && length(cn_all.nodes) == 3 &&
+	cn_all.per_set_counts.ns_a_all == 3 && cn_all.per_set_counts.ns_a_hk == 1 &&
+	cn_all.per_group_counts?.grp_proxy?.static == 1 && cn_all.per_group_counts?.grp_proxy?.nodes == 3 &&
+	cn_all.per_group_counts?.grp_proxy?.total == 4,
+	'composer_nodes extracts deduplicated nodes, per_set_counts, and per_group_counts from enabled node sets of specified composer');
+let cn_one = call_rpc('composer_nodes', { section_id: cc_main.section_id, node_set_ids: 'ns_a_hk' });
+check(cn_one.ok === true && length(cn_one.nodes) == 1 && cn_one.nodes[0].tag == '[A] HK-01',
+	'composer_nodes filters nodes by node_set_ids');
+let cn_multi_csv = call_rpc('composer_nodes', { section_id: cc_main.section_id, node_set_ids: 'ns_a_hk,ns_a_all' });
+check(cn_multi_csv.ok === true && length(cn_multi_csv.nodes) == 3,
+	'composer_nodes supports comma-separated multi node_set_ids with deduplication');
+let cn_bad_type = call_rpc('composer_nodes', { section_id: cc_main.section_id, node_set_ids: [ 'ns_a_hk' ] });
+check(cn_bad_type.ok === false && cn_bad_type.code == common.ERR_INVALID_ARG,
+	'composer_nodes enforces ubus string wire type for node_set_ids');
+let cn_draft_comp = {
+	...comp_draft,
+	node_sets: [
+		comp_draft.node_sets[0],
+		comp_draft.node_sets[1],
+		{ ...comp_draft.node_sets[2], enabled: true }
+	]
+};
 let cn_draft = call_rpc('composer_nodes', {
-	profile_id: pm_src_b.section_id,
-	composer: comp_draft
+	node_set_ids: 'ns_b_off',
+	composer: cn_draft_comp
 });
 check(cn_draft.ok === true && length(cn_draft.nodes) == 2 && cn_draft.nodes[0].tag == '[B] HK-01',
-	'composer_nodes supports req.args.composer draft object for specific profile_id');
+	'composer_nodes supports req.args.composer draft object for specific node_set_ids');
 
 // 12.7 composer_preview (saved, draft with RFC 7396 null, and failing sing-box check still returning preview)
 let cp_ok = call_rpc('composer_preview', { section_id: cc_main.section_id, validate: true });
@@ -1267,10 +1302,10 @@ for (let m in [ 'composer_nodes', 'composer_preview', 'composer_save' ]) {
 
 let warn_draft = {
 	...comp_draft,
-	sources: {
-		[pm_src_a.section_id]: comp_draft.sources[pm_src_a.section_id],
-		missing_src: { enabled: true, tag_prefix: '', include_regex: '', exclude_regex: '' }
-	}
+	node_sets: [
+		comp_draft.node_sets[0],
+		{ id: 'ns_missing', enabled: true, name: 'Missing Source', profile_id: 'missing_src', tag_prefix: '', include_regex: '', exclude_regex: '' }
+	]
 };
 let cs_warn_nocheck = call_rpc('composer_save', {
 	section_id: cc_main.section_id,
@@ -1721,7 +1756,7 @@ check(common.write_state({
 	core: { bin_path: singbox_bin, version: '1.14.4' },
 	composer: {
 		initialized: true,
-		enabled_sources: 1,
+		node_sets: 1,
 		extracted_nodes: 99,
 		groups: 1,
 		manual_outbounds: 1,

@@ -56,7 +56,7 @@
   "active_name": "Main Composer",
   "composer": {
     "initialized": true,
-    "enabled_sources": 1,
+    "node_sets": 1,
     "extracted_nodes": 12,
     "groups": 3,
     "manual_outbounds": 1,
@@ -324,7 +324,7 @@
 原子删除未处于使用状态的订阅/本地文件对应的 **UCI `config profile` Section 与 `/etc/nimbus/profiles/<filename>` 文件**，并同步 `# nimbus-profile` 定时项。
 
 - **请求**：`{ "section_id": "old_cfg" }`
-- **响应**：`{ "ok": true, "section_id": "old_cfg" }`（若为当前 `global.active_profile`，或被任意一套 `config composer` 的 `sources` 启用时，返回 `E_CONFLICT` 并指明引用方）。
+- **响应**：`{ "ok": true, "section_id": "old_cfg" }`（若为当前 `global.active_profile`，或被任意一套 `config composer` 中启用的 `node_sets` 引用时，返回 `E_CONFLICT` 并指明引用方）。
 
 ### 3.7 `profile_update`（写，异步非阻塞派发）
 通过 `uloop.process` 调用 `profile_updater.uc` 立即拉取指定或全部 `type='subscription'` 订阅配置，按 `as_config` 与当前生效配置引用情况完成预校验且仅在 `SHA256` 变化时原子替换；若更新了当前生效配置（直接激活或被当前激活的编排配置启用）且服务在运行，自动平滑重载。
@@ -380,7 +380,7 @@
       "active": true,
       "summary": {
         "initialized": true,
-        "enabled_sources": 1,
+        "node_sets": 1,
         "extracted_nodes": 12,
         "groups": 3,
         "manual_outbounds": 1,
@@ -410,7 +410,7 @@
   "mtime": 1795191000,
   "composer": {
     "schema_version": 1,
-    "sources": {},
+    "node_sets": [],
     "inbounds": [],
     "outbound_groups": [],
     "outbounds": [],
@@ -454,25 +454,24 @@
 - **响应**：`{ "ok": true, "section_id": "main_composer", "name": "Main Composer", "filename": "main_composer.json", "warnings": [] }`
 
 ### 3.11 `composer_nodes`（只读）
-使用后端 `ucode` 正则引擎（POSIX ERE 不区分大小写）解析共享订阅源并返回提取节点与预览列表，不写盘。
+使用后端 `ucode` 正则引擎（POSIX ERE 不区分大小写）解析编排中的 `node_sets` 并返回去重后的提取节点预览列表，不写盘。
 
 - **请求**：
 ```json
 {
   "section_id": "main_composer",
-  "profile_id": "main_sub",
-  "composer_json": "",
-  "include_regex": "HK|香港",
-  "exclude_regex": "倍率|过期"
+  "node_set_ids": "ns_hk,ns_jp",
+  "composer_json": ""
 }
 ```
-> `profile_id` 省略或为空时汇总全部启用源；传入临时 `composer` 对象或 `composer_json` 字符串（上限 `256KB`，优先使用 `composer_json` 以确保 RFC 7396 `null` 删除标记完整穿透 OpenWrt `rpcd` `blobmsg`）可实时预览未保存的提取策略效果；未传入临时草稿时按 `section_id` 从磁盘加载；传入 `include_regex`/`exclude_regex` 时按组筛选语义再过滤一遍。
+> `node_set_ids` 为逗号分隔的节点集 ID 字符串（前端 `api.js` 自动支持数组序列化），省略、为空或含 `"*"` 时汇总全部已启用节点集；传入临时 `composer` 对象或 `composer_json` 字符串（上限 `256KB`，优先使用 `composer_json` 以确保 RFC 7396 `null` 删除标记完整穿透 OpenWrt `rpcd` `blobmsg`）可实时预览未保存的提取规则效果；未传入临时草稿时按 `section_id` 从磁盘加载。
 - **响应**：
 ```json
 {
   "ok": true,
   "nodes": [
     {
+      "node_set_id": "ns_hk",
       "profile_id": "main_sub",
       "original_tag": "HK-01",
       "tag": "[A] HK-01",
@@ -481,8 +480,15 @@
       "server_port": 443
     }
   ],
-  "per_source_counts": {
-    "main_sub": 12
+  "per_set_counts": {
+    "ns_hk": 12
+  },
+  "per_group_counts": {
+    "grp_proxy": {
+      "static": 2,
+      "nodes": 12,
+      "total": 14
+    }
   },
   "warnings": []
 }
@@ -506,7 +512,8 @@
   "check_ok": true,
   "check_error": null,
   "summary": {
-    "enabled_sources": 1,
+    "initialized": true,
+    "node_sets": 1,
     "extracted_nodes": 12,
     "groups": 3,
     "manual_outbounds": 1,

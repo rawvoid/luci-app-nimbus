@@ -207,7 +207,7 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 	}, snippets.prettyJson(initialObj));
 
 	var snipSelect = E('select', { 'class': 'cbi-input-select', 'style': 'max-width:260px;' }, [
-		E('option', { 'value': '' }, _('-- Select 1.14 Snippet --'))
+		E('option', { 'value': '' }, _('-- Select Snippet --'))
 	].concat((snippetList || []).map(function(s) {
 		return E('option', { 'value': s.id }, s.label);
 	})));
@@ -1107,17 +1107,17 @@ function renderWorkspace(opts) {
 			E('div', { 'style': 'margin-bottom:14px;' }, [
 				E('h4', { 'style': 'margin:0 0 6px;' }, _('Starter Presets')),
 				E('div', { 'class': 'cbi-section-descr', 'style': 'margin:0 0 8px;' },
-					_('Load a clean sing-box 1.14 composer blueprint (no deprecated fields).')),
+					_('Load a clean sing-box composer blueprint.')),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					E('button', {
 						'type': 'button',
 						'class': 'btn cbi-button cbi-button-apply',
 						'click': function() {
-							requestReplace(_('1.14 Standard Router Split'), function() {
-								applyNewDraft(snippets.createStandard114Preset(), []);
+							requestReplace(_('Standard Router Split'), function() {
+								applyNewDraft(snippets.createStandardPreset(), []);
 							});
 						}
-					}, _('1.14 Standard Router Split')),
+					}, _('Standard Router Split')),
 					E('button', {
 						'type': 'button',
 						'class': 'btn cbi-button',
@@ -2776,7 +2776,7 @@ function renderWorkspace(opts) {
 			'click': function() {
 				openExtraJsonModal(
 					_('Advanced DNS JSON (dns.extra)'),
-					_('Additional top-level sing-box 1.14 dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet). Do not use removed independent_cache.'),
+					_('Additional top-level sing-box dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet).'),
 					draft.dns.extra,
 					function(obj) { draft.dns.extra = obj; }
 				);
@@ -3042,7 +3042,7 @@ function renderWorkspace(opts) {
 			'click': function() {
 				openExtraJsonModal(
 					_('Advanced Route JSON (route.extra)'),
-					_('Additional top-level sing-box 1.14 route fields (e.g. auto_detect_interface, default_interface, default_mark).'),
+					_('Additional top-level sing-box route fields (e.g. auto_detect_interface, default_interface, default_mark).'),
 					draft.route.extra,
 					function(obj) { draft.route.extra = obj; }
 				);

@@ -10,7 +10,7 @@
 - **独立防火墙表（零污染 `fw4`）**：全部透明代理规则、访问控制 Set 与阻断规则均位于独立 `table inet nimbus`，不修改 `/etc/config/firewall` 与 `table inet fw4`，直连绕行流量完整保留 `fw4` 软/硬件 Flow Offloading 加速。
 - **双栈透明代理与主/旁路由原生适配**：采用 `tproxy_redirect`（TCP REDIRECT + UDP TPROXY）与 IPv4/IPv6 策略路由；自动提取 LAN/WAN 动态前缀，旁路由自动关闭 `send_redirects`，`hotplug.d` 自动响应接口变更与表/路由自愈。
 - **默认 Fail-Closed 安全基线（Lockdown）**：`fail_open` 默认为 `0`。启动校验失败、配置重载失败或内核崩溃耗尽重试窗口时自动切入 `lockdown` 阻断态（仅拦截 `forward` 链非直连放行转发，始终放行 LAN 访问路由器的 SSH / LuCI / DHCP / NDP 管理流量）。
-- **多套配置管理与共享订阅（`sing-box` 1.14 标准）**：
+- **多套配置管理与共享订阅**：
   - **多套编排配置（Composer）**：支持创建、克隆与维护多套独立的 `/etc/nimbus/composers/*.json` 配置蓝图，自主管理入站、手动出站、多订阅节点筛选提取、出站组（`selector`/`urltest`）挂载、DNS、路由规则、规则集与 RFC 7396 顶层复写 JSON，内置官方 Schema 片段模板与实时合成预览；
   - **统一订阅与本地文件管理**：远程订阅与本地 JSON 文件统一只读存放于 `/etc/nimbus/profiles/`，既可供任意编排配置提取节点，开启「允许直接作为活动配置」后亦可直接在「设置」中选为活动配置运行；
   - **智能透明代理合成**：在「设置」中只需选择 `active_profile` 即可在多套编排配置与独立订阅/本地配置间自由切换；运行期统一合成至 `tmpfs`（`/var/run/nimbus/config.json`），优先复用已有 `redirect`/`tproxy` 入站、缺失自动补齐、剥离冲突 `tun` 并重映射规则、自动识别 Fake-IP 网段优先导流，自动探测 `sing-box` 原生 API 与 `clash_api` Dashboard 入口。

@@ -121,7 +121,7 @@ function create_empty_composer() {
 	};
 }
 
-function create_standard_114_preset() {
+function create_standard_preset() {
 	return {
 		schema_version: SCHEMA_VERSION,
 		node_sets: [],
@@ -1875,7 +1875,7 @@ function import_from_singbox(raw_cfg) {
 				delete sc.tag;
 
 				if (length(stype) == 0)
-					push(warnings, sprintf('dns.servers[%d] ("%s") lacks modern 1.12+ "type" field and was imported disabled', i, stag || '?'));
+					push(warnings, sprintf('dns.servers[%d] ("%s") lacks "type" field and was imported disabled', i, stag || '?'));
 				else if (length(stag) == 0) {
 					stag = sprintf('dns-%d', length(comp.dns.servers) + 1);
 					push(warnings, sprintf('dns.servers[%d] had no tag; assigned "%s"', i, stag));
@@ -2116,7 +2116,7 @@ export {
 	deep_clone,
 	merge_patch,
 	create_empty_composer,
-	create_standard_114_preset,
+	create_standard_preset,
 	compile_regex,
 	normalize_composer,
 	read_composer,

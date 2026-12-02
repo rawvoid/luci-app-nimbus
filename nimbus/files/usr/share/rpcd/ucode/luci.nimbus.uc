@@ -2987,7 +2987,7 @@ const methods = {
 				if (init_mode == 'blank') {
 					initial_comp = cc.create_empty_composer();
 				} else if (init_mode == 'standard') {
-					initial_comp = cc.create_standard_114_preset();
+					initial_comp = cc.create_standard_preset();
 				} else if (init_mode == 'clone') {
 					let src_id = (type(a.clone_from) == 'string') ? trim(a.clone_from) : '';
 					if (!is_valid_section_id(src_id))

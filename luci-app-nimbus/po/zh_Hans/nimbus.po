@@ -76,8 +76,8 @@ msgstr "取消"
 msgid "Confirm"
 msgstr "确认"
 
-msgid "-- Select 1.14 Snippet --"
-msgstr "-- 选择 1.14 模板片段 --"
+msgid "-- Select Snippet --"
+msgstr "-- 选择模板片段 --"
 
 msgid "Apply Snippet"
 msgstr "应用片段"
@@ -244,11 +244,11 @@ msgstr "当前草稿存在未保存的更改。应用预设或导入配置将会
 msgid "Starter Presets"
 msgstr "初始预设模板"
 
-msgid "Load a clean sing-box 1.14 composer blueprint (no deprecated fields)."
-msgstr "加载规范的 sing-box 1.14 编排配置蓝图（不含任何已废弃字段）。"
+msgid "Load a clean sing-box composer blueprint."
+msgstr "加载规范的 sing-box 编排配置蓝图。"
 
-msgid "1.14 Standard Router Split"
-msgstr "1.14 标准路由分流"
+msgid "Standard Router Split"
+msgstr "标准路由分流"
 
 msgid "Blank Canvas"
 msgstr "空白画布"
@@ -670,8 +670,8 @@ msgstr "（默认）"
 msgid "Advanced DNS JSON (dns.extra)"
 msgstr "高级 DNS JSON (dns.extra)"
 
-msgid "Additional top-level sing-box 1.14 dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet). Do not use removed independent_cache."
-msgstr "附加的 sing-box 1.14 顶层 dns 字段（如 disable_cache、disable_expire、reverse_mapping、client_subnet）。请勿使用已移除的 independent_cache。"
+msgid "Additional top-level sing-box dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet)."
+msgstr "附加的 sing-box 顶层 dns 字段（如 disable_cache、disable_expire、reverse_mapping、client_subnet）。"
 
 msgid "Advanced DNS JSON..."
 msgstr "高级 DNS JSON..."
@@ -724,8 +724,8 @@ msgstr "删除 DNS 规则"
 msgid "Advanced Route JSON (route.extra)"
 msgstr "高级路由 JSON (route.extra)"
 
-msgid "Additional top-level sing-box 1.14 route fields (e.g. auto_detect_interface, default_interface, default_mark)."
-msgstr "附加的 sing-box 1.14 顶层 route 字段（如 auto_detect_interface、default_interface、default_mark）。"
+msgid "Additional top-level sing-box route fields (e.g. auto_detect_interface, default_interface, default_mark)."
+msgstr "附加的 sing-box 顶层 route 字段（如 auto_detect_interface、default_interface、default_mark）。"
 
 msgid "Advanced Route JSON..."
 msgstr "高级路由 JSON..."
@@ -868,8 +868,8 @@ msgstr "tls (DoT)"
 msgid "DNS over TLS"
 msgstr "DNS over TLS"
 
-msgid "fakeip (1.14)"
-msgstr "fakeip (1.14)"
+msgid "fakeip"
+msgstr "fakeip"
 
 msgid "Fake-IP Pool"
 msgstr "Fake-IP 地址池"

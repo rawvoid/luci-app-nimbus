@@ -341,7 +341,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 
 ## 4. `sing-box` 配置合成与双 API 探测规范 (`config_composer.uc` / `config_builder.uc`)
 
-### 4.0 统一活动配置解析与两阶段编排规范 (`config_composer.uc`，以 `sing-box` 1.14 `schema.json` 为标准)
+### 4.0 统一活动配置解析与两阶段编排规范 (`config_composer.uc`)
 
 1. **活动配置解析**：由 `common.resolve_active_target(uci_cfg, opts)` 统一解析 `global.active_profile`：
    - 指向 `config composer` Section -> `kind = 'composer'`，加载 `/etc/nimbus/composers/<filename>` 走 Stage A + Stage B；
@@ -356,9 +356,9 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - **`inbounds`**：数组，每项为最小信封 `{ id, enabled, type, tag, remark, config }`；编译为 `{ ...config, type, tag }`。
    - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], node_sets: [...], config }`（`type` 为 `"selector"` 或 `"urltest"`；`node_sets` 为引用的 `node_sets[].id` 字符串数组，含 `"*"` 时自动包含全部已启用节点集）。
    - **`outbounds`**：数组，每项为手动出站 `{ id, enabled, type, tag, remark, config }`（如 `direct`、自建节点等）。
-   - **`dns`**：对象 `{ final, strategy, extra, servers: [{ id, enabled, type, tag, remark, config }], rules: [{ id, enabled, remark, action, server, config }] }`。遵循 `sing-box` 1.14 规范：不使用已移除的 `independent_cache`；DNS 规则 `action` 对齐 1.14 标准枚举（`route`、`evaluate`、`respond`、`route-options`、`reject`、`predefined`）。
-   - **`rule_sets`**：数组，每项为 `{ id, enabled, type, tag, format, remark, config }`（写入最终配置的 `route.rule_set`）。遵循 `sing-box` 1.14 规范：`type == "inline"` 时省略 `format`；`type == "remote"` 时使用 `http_client` 而非已移除的 `download_detour`。
-   - **`route`**：对象 `{ final, default_domain_resolver, extra, rules: [{ id, enabled, remark, action, outbound, config }] }`。遵循 `sing-box` 1.14 规范：路由规则 `action` 对齐 1.14 标准枚举（`route`、`route-options`、`bypass`、`reject`、`hijack-dns`、`sniff`、`resolve`）。
+   - **`dns`**：对象 `{ final, strategy, extra, servers: [{ id, enabled, type, tag, remark, config }], rules: [{ id, enabled, remark, action, server, config }] }`。遵循新版 `sing-box` 规范：DNS 规则 `action` 对齐标准枚举（`route`、`evaluate`、`respond`、`route-options`、`reject`、`predefined`）。
+   - **`rule_sets`**：数组，每项为 `{ id, enabled, type, tag, format, remark, config }`（写入最终配置的 `route.rule_set`）。`type == "inline"` 时省略 `format`；`type == "remote"` 时使用 `http_client`。
+   - **`route`**：对象 `{ final, default_domain_resolver, extra, rules: [{ id, enabled, remark, action, outbound, config }] }`。路由规则 `action` 对齐标准枚举（`route`、`route-options`、`bypass`、`reject`、`hijack-dns`、`sniff`、`resolve`）。
    - **`override`**：顶层自由 JSON 对象（用于 `services` 含 `api` 与 `hysteria-realm`、`experimental`、`endpoints`、`http_clients`、`ntp`、`certificate`、`certificate_providers`、`network_namespaces` 等）。在 Stage A 末尾、Stage B 之前按 **RFC 7396 JSON Merge Patch** 递归深度合并（`null` 值显式删除对应键，数组整体替换）。
 3. **多订阅出站提取与路由器防崩护栏**：
    - **输入兼容**：从共享 `/etc/nimbus/profiles/<filename>` 读取源 JSON，支持完整配置 `{ "outbounds": [...] }` 或纯出站数组 `[...]`（`endpoints` 不纳入订阅提取，由 `override` 管理）。
@@ -372,7 +372,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 
 - **输入**：
   - 独立配置（`active_kind == 'profile'`，`as_config == '1'`）：只读原始配置 `/etc/nimbus/profiles/<filename>`、当前 UCI 配置、`sing-box` 二进制路径。
-  - 编排配置（`active_kind == 'composer'`）：先由 `config_composer.uc`（Stage A）基于 `/etc/nimbus/composers/<filename>` 与共享 `/etc/nimbus/profiles/*.json` 合成标准 `sing-box` 1.14 JSON，再交由 `config_builder.uc`（Stage B）执行透明代理、DNS 防环路、Fake-IP 与 API 探测流水线。
+  - 编排配置（`active_kind == 'composer'`）：先由 `config_composer.uc`（Stage A）基于 `/etc/nimbus/composers/<filename>` 与共享 `/etc/nimbus/profiles/*.json` 合成标准 `sing-box` JSON，再交由 `config_builder.uc`（Stage B）执行透明代理、DNS 防环路、Fake-IP 与 API 探测流水线。
 - **输出**：
   - 经 `sing-box check` 校验通过后原子替换的 `/var/run/nimbus/config.json`（权限 `0600`）；
   - 返回供 `nft_manager.uc`、`route_manager.uc`、`dns_manager.uc` 及 `/var/run/nimbus/state.json` 使用的构建上下文对象（编排配置额外附带 `active_kind: "composer"` 与 `composer` 摘要；`effective_outbound_mark` 在上下文内部为整数如 `255`，落盘 `state.json` 与返回 `status` 时格式化为十六进制字符串如 `"0xff"`；且 `state.json` 中 `apis` 严禁写入明文 `secret`，仅保留 `has_secret`）：

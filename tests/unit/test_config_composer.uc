@@ -125,7 +125,7 @@ check(mp_target.a.drop == 2 && length(mp_target.arr) == 2 && type(mp_target.scal
 mp_res.a.added = 999;
 check(mp_patch.a.added == 3, 'merge_patch does not alias patch objects');
 
-// 2. create_empty_composer and create_standard_114_preset pass normalize_composer & sing-box 1.14.4 check
+// 2. create_empty_composer and create_standard_preset pass normalize_composer & sing-box check
 let empty_comp = cc.create_empty_composer();
 let empty_norm = cc.normalize_composer(empty_comp);
 check(empty_norm.ok === true && empty_norm.composer.schema_version == 1,
@@ -144,11 +144,11 @@ let empty_build = cb.build_config({
 check(empty_build.ok === true && empty_build.context.active_kind == 'composer' &&
 	type(empty_build.composed_config) == 'object' &&
 	empty_build.context.composer?.initialized === true,
-	'create_empty_composer compiles and passes real sing-box 1.14.4 check');
+	'create_empty_composer compiles and passes real sing-box check');
 
-let preset_comp = cc.create_standard_114_preset();
+let preset_comp = cc.create_standard_preset();
 let preset_norm = cc.normalize_composer(preset_comp);
-check(preset_norm.ok === true, 'create_standard_114_preset passes normalize_composer');
+check(preset_norm.ok === true, 'create_standard_preset passes normalize_composer');
 
 let preset_no_nodes = cb.build_config({
 	uci: make_composer_uci('main_comp'),
@@ -164,7 +164,7 @@ check(preset_no_nodes.ok === false &&
 	preset_no_nodes.code == common.ERR_VALIDATE_FAILED &&
 	index(preset_no_nodes.error || '', '⚡ Auto') >= 0 &&
 	index(preset_no_nodes.error || '', '0 members') >= 0,
-	'create_standard_114_preset fails clearly when ⚡ Auto resolves to 0 members (no silent fallback)');
+	'create_standard_preset fails clearly when ⚡ Auto resolves to 0 members (no silent fallback)');
 
 let preset_with_sub = cc.deep_clone(preset_comp);
 preset_with_sub.node_sets = [
@@ -191,7 +191,7 @@ check(preset_build.ok === true &&
 	length(preset_build.context.fakeip?.ipv4 || []) == 0 &&
 	length(preset_build.context.fakeip?.ipv6 || []) == 0 &&
 	preset_build.config.route.rules[0].action == 'sniff',
-	'create_standard_114_preset with enabled node compiles without Fake-IP, detects API, auto-injects sniff, and passes real sing-box check');
+	'create_standard_preset with enabled node compiles without Fake-IP, detects API, auto-injects sniff, and passes real sing-box check');
 check(length(preset_build.composed_config.inbounds) == 1 &&
 	preset_build.composed_config.inbounds[0].tag == 'mixed-in' &&
 	length(preset_build.config.inbounds) == 3,
@@ -381,7 +381,7 @@ check(blank_preset.outbound_groups[0].tag == '🚀 Proxy' &&
 	blank_preset.route.default_domain_resolver == 'dns-direct',
 	'create_empty_composer uses emoji Proxy/Direct tags and type=local dns-direct');
 
-let custom_comp = cc.create_standard_114_preset();
+let custom_comp = cc.create_standard_preset();
 check(custom_comp.outbound_groups[0].tag == '🚀 Proxy' &&
 	custom_comp.outbound_groups[0].outbounds[0] == '⚡ Auto' &&
 	custom_comp.outbound_groups[0].outbounds[1] == '🎯 Direct' &&
@@ -406,7 +406,7 @@ check(custom_comp.outbound_groups[0].tag == '🚀 Proxy' &&
 	custom_comp.route.rules[0].outbound == '🎯 Direct' &&
 	custom_comp.route.rules[1].outbound == '🎯 Direct' &&
 	!exists(custom_comp.override?.experimental?.cache_file || {}, 'store_fakeip'),
-	'create_standard_114_preset uses emoji Proxy/Auto/Direct tags, minimal dns-direct + dns-proxy, no redundant selector default, and clean 2-rule route');
+	'create_standard_preset uses emoji Proxy/Auto/Direct tags, minimal dns-direct + dns-proxy, no redundant selector default, and clean 2-rule route');
 custom_comp.node_sets = [
 	{ id: 'ns_a_all', enabled: true, name: 'Sub A All', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
 	{ id: 'ns_a_hk', enabled: true, name: 'Sub A HK', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: 'HK', exclude_regex: 'Expired' },
@@ -616,7 +616,7 @@ common.atomic_write(pu_conf_dir + '/nimbus',
 	0644);
 common.write_state({ state: 'running', warnings: [], last_error: null }, pu_state);
 
-let pu_comp = cc.create_standard_114_preset();
+let pu_comp = cc.create_standard_preset();
 pu_comp.node_sets = [
 	{ id: 'ns_used', enabled: true, name: 'Used Nodes', profile_id: 'sub_used', tag_prefix: '[U] ', include_regex: '', exclude_regex: '' },
 	{ id: 'ns_unused', enabled: false, name: 'Unused Nodes', profile_id: 'sub_unused', tag_prefix: '', include_regex: '', exclude_regex: '' }
@@ -799,7 +799,7 @@ fix_uci.sub_nodes_b = {
 	url: 'https://example.com/sub_nodes_b.json'
 };
 
-let fix_comp = cc.create_standard_114_preset();
+let fix_comp = cc.create_standard_preset();
 fix_comp.node_sets = [
 	{ id: 'ns_fix_a', enabled: true, name: 'Fixture A', profile_id: 'sub_nodes_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: '剩余流量' },
 	{ id: 'ns_fix_b', enabled: true, name: 'Fixture B', profile_id: 'sub_nodes_b', tag_prefix: '[A] ', include_regex: '', exclude_regex: '' }

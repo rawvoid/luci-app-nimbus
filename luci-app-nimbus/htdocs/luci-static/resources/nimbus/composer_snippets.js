@@ -237,8 +237,8 @@ var DNS_SERVER_SNIPPETS = [
 		}
 	},
 	{
-		id: 'fakeip_114',
-		label: _('fakeip (1.14)'),
+		id: 'fakeip',
+		label: _('fakeip'),
 		type: 'fakeip',
 		tag: 'dns-fakeip',
 		remark: _('Fake-IP Pool'),
@@ -638,7 +638,7 @@ function createBlankPreset() {
 	};
 }
 
-function createStandard114Preset() {
+function createStandardPreset() {
 	return {
 		schema_version: 1,
 		node_sets: [],
@@ -978,7 +978,7 @@ return baseclass.extend({
 	OVERRIDE_SNIPPETS: OVERRIDE_SNIPPETS,
 
 	createBlankPreset: createBlankPreset,
-	createStandard114Preset: createStandard114Preset,
+	createStandardPreset: createStandardPreset,
 	createComboInput: createComboInput,
 	prettyJson: prettyJson,
 	parseJsonObject: parseJsonObject,

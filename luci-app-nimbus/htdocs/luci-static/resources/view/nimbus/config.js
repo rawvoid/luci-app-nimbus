@@ -285,7 +285,7 @@ return view.extend({
 			});
 
 			var initSelect = E('select', { 'class': 'cbi-input-select' }, [
-				E('option', { 'value': 'standard', 'selected': (!opts.initMode || opts.initMode === 'standard') ? 'selected' : null }, _('1.14 Standard Router Split')),
+				E('option', { 'value': 'standard', 'selected': (!opts.initMode || opts.initMode === 'standard') ? 'selected' : null }, _('Standard Router Split')),
 				E('option', { 'value': 'blank', 'selected': opts.initMode === 'blank' ? 'selected' : null }, _('Blank Canvas')),
 				E('option', { 'value': 'import_profile', 'selected': opts.initMode === 'import_profile' ? 'selected' : null }, _('Import from Subscription / Local File')),
 				E('option', { 'value': 'import_json', 'selected': opts.initMode === 'import_json' ? 'selected' : null }, _('Import from Raw sing-box JSON'))

@@ -358,7 +358,7 @@
 
 ---
 
-## 3B. 多套编排配置管理接口（`config composer`，`sing-box` 1.14 蓝图）
+## 3B. 多套编排配置管理接口（`config composer`）
 
 ### 3.8 `composer_list`（只读）
 返回所有 UCI `config composer` 实例的元数据、文件状态、摘要统计以及当前 `global.active_profile`。
@@ -450,7 +450,7 @@
   "content": ""
 }
 ```
-> `init_mode` 枚举：`"standard"`（默认，1.14 标准分流预设）| `"blank"` | `"clone"`（必填 `clone_from`）| `"import_profile"`（必填 `import_profile_id`）| `"import_json"`（必填 `content`，上限 `256KB`）。`filename` 省略时根据 `name` 自动生成唯一 `.json` 文件名。
+> `init_mode` 枚举：`"standard"`（默认，标准分流预设）| `"blank"` | `"clone"`（必填 `clone_from`）| `"import_profile"`（必填 `import_profile_id`）| `"import_json"`（必填 `content`，上限 `256KB`）。`filename` 省略时根据 `name` 自动生成唯一 `.json` 文件名。
 - **响应**：`{ "ok": true, "section_id": "main_composer", "name": "Main Composer", "filename": "main_composer.json", "warnings": [] }`
 
 ### 3.11 `composer_nodes`（只读）

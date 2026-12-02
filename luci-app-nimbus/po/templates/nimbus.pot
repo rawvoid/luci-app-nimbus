@@ -71,7 +71,7 @@ msgstr ""
 msgid "Confirm"
 msgstr ""
 
-msgid "-- Select 1.14 Snippet --"
+msgid "-- Select Snippet --"
 msgstr ""
 
 msgid "Apply Snippet"
@@ -239,10 +239,10 @@ msgstr ""
 msgid "Starter Presets"
 msgstr ""
 
-msgid "Load a clean sing-box 1.14 composer blueprint (no deprecated fields)."
+msgid "Load a clean sing-box composer blueprint."
 msgstr ""
 
-msgid "1.14 Standard Router Split"
+msgid "Standard Router Split"
 msgstr ""
 
 msgid "Blank Canvas"
@@ -665,7 +665,7 @@ msgstr ""
 msgid "Advanced DNS JSON (dns.extra)"
 msgstr ""
 
-msgid "Additional top-level sing-box 1.14 dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet). Do not use removed independent_cache."
+msgid "Additional top-level sing-box dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet)."
 msgstr ""
 
 msgid "Advanced DNS JSON..."
@@ -719,7 +719,7 @@ msgstr ""
 msgid "Advanced Route JSON (route.extra)"
 msgstr ""
 
-msgid "Additional top-level sing-box 1.14 route fields (e.g. auto_detect_interface, default_interface, default_mark)."
+msgid "Additional top-level sing-box route fields (e.g. auto_detect_interface, default_interface, default_mark)."
 msgstr ""
 
 msgid "Advanced Route JSON..."
@@ -863,7 +863,7 @@ msgstr ""
 msgid "DNS over TLS"
 msgstr ""
 
-msgid "fakeip (1.14)"
+msgid "fakeip"
 msgstr ""
 
 msgid "Fake-IP Pool"

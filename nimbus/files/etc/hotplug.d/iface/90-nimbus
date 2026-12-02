@@ -13,6 +13,6 @@ esac
 [ -x /usr/bin/ucode ] || exit 0
 [ -f /usr/share/nimbus/supervisor.uc ] || exit 0
 
-/usr/bin/ucode -S -L /usr/share/nimbus /usr/share/nimbus/supervisor.uc --hotplug >/dev/null 2>&1 || true
+/usr/bin/ucode -S -L /usr/share/nimbus /usr/share/nimbus/supervisor.uc --hotplug "${ACTION:-}" >/dev/null 2>&1 || true
 
 exit 0

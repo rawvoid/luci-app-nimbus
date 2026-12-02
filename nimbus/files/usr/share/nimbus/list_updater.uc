@@ -1035,7 +1035,7 @@ function merge_acl_warnings(existing_warnings, new_acl_warnings) {
 			// Strip stale ACL/dnsmasq-nftset and Fake-IP ACL interaction warnings before appending fresh ones
 			if (index(w, 'Installed dnsmasq binary lacks nftset support') >= 0 ||
 				index(w, 'Access control domain count exceeded safety limit') >= 0 ||
-				index(w, 'domain bypass rules, but no valid non-loopback WAN') >= 0 ||
+				index(w, 'domain bypass rules, but no valid non-loopback ') >= 0 ||
 				index(w, 'Fake-IP is enabled alongside kernel port rules') >= 0 ||
 				index(w, 'Fake-IP is active with dns.mode="singbox" and direct-bypass') >= 0)
 				continue;
@@ -1071,9 +1071,10 @@ function reload_access_control(uci_cfg, opts) {
 	let model = collect_access_model(uci_data, options);
 	let st = common.read_state(state_path) || {};
 
-	let is_emg_lockdown = (st.state == 'lockdown' && st.emergency_lockdown === true && options.force_reload !== true);
+	let is_emg_lockdown = ((st.state == 'lockdown' || st.state == 'waiting') && st.emergency_lockdown === true && options.force_reload !== true);
+	let is_waiting_guarded = (st.state == 'waiting' && st.fail_open !== true);
 	let service_active = (options.force_reload === true) ||
-		((st.state == 'running' || st.state == 'lockdown') && !is_emg_lockdown);
+		((st.state == 'running' || st.state == 'lockdown' || is_waiting_guarded) && !is_emg_lockdown);
 
 	let hot_reloaded = false;
 	let dns_reloaded = false;
@@ -1181,7 +1182,7 @@ function reload_access_control(uci_cfg, opts) {
 					push(merged_exclude_dom, ds);
 			}
 
-			let mode = (st.state == 'lockdown') ? 'lockdown' : 'tproxy_redirect';
+			let mode = (st.state == 'lockdown' || st.state == 'waiting') ? 'lockdown' : 'tproxy_redirect';
 			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'singbox')
 				? dns.resolve_direct_dns_for_acl(uci_data, options)
 				: null;

@@ -151,6 +151,15 @@ msgstr "DNS"
 msgid "Route & Rule Sets"
 msgstr "路由与规则集"
 
+msgid "Automatically follows OpenWrt upstream DNS: %s (auto-reloads on ISP DNS changes via hotplug)."
+msgstr "自动跟随 OpenWrt 上游 DNS：%s（运营商更换 DNS 时通过 hotplug 自动重载）。"
+
+msgid "Side-router notice: upstream DNS is in the LAN subnet; ensure your main router does not forward DNS back to this device."
+msgstr "旁路由提示：当前上游 DNS 位于 LAN 子网内，请确保主路由未将 DNS 反向转发回本机以防成环。"
+
+msgid "Automatically follows OpenWrt upstream DNS. No upstream DNS is detected yet; service will wait until network interfaces obtain DNS."
+msgstr "自动跟随 OpenWrt 上游 DNS。当前尚未探测到上游 DNS，启动时服务将等待网络接口获取到 DNS 后自动拉起。"
+
 msgid "Override"
 msgstr "复写"
 
@@ -784,6 +793,9 @@ msgstr "urltest（自动测速优选）"
 msgid "Auto Best"
 msgstr "自动测速优选"
 
+msgid "Upstream Direct DNS"
+msgstr "上游直连 DNS"
+
 msgid "udp (223.5.5.5)"
 msgstr "udp (223.5.5.5)"
 
@@ -807,6 +819,15 @@ msgstr "fakeip (1.14)"
 
 msgid "Fake-IP Pool"
 msgstr "Fake-IP 地址池"
+
+msgid "Auto upstream · %s (%s)"
+msgstr "自动上游 · %s (%s)"
+
+msgid "Auto upstream · %s"
+msgstr "自动上游 · %s"
+
+msgid "Auto upstream (waiting for interface DNS)"
+msgstr "自动上游（等待接口下发 DNS）"
 
 msgid "China Rule Set -> dns-cn"
 msgstr "国内规则集 -> dns-cn"
@@ -2149,32 +2170,29 @@ msgstr "至少需要填写一个自定义 DNS 上游服务器。"
 msgid "DNS upstream entry cannot be empty or contain spaces."
 msgstr "DNS 上游条目不能为空且不可包含空格。"
 
-msgid "Local DNS (\"local\") Handling"
-msgstr "local 类型 DNS 上游处理"
+msgid "Waiting for Upstream DNS"
+msgstr "等待上游 DNS"
 
-msgid "How to rewrite sing-box DNS servers of type \"local\" when dnsmasq forwards to sing-box or Router Outbound Proxy is enabled, preventing DNS loops."
-msgstr "当 dnsmasq 转发至 sing-box 或启用路由器本机代理时，如何改写配置中的 \"local\" 类型 DNS 上游以防止解析死循环。"
+msgid "Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS."
+msgstr "服务正在等待上游 DNS 就绪，网络接口获取到 DNS 后将自动启动。"
 
-msgid "Auto-detect WAN DNS (Fallback to Direct DNS)"
-msgstr "自动探测 WAN 上游 DNS（不可用时回退至直连 DNS）"
+msgid "Waiting for Upstream DNS: "
+msgstr "正在等待上游 DNS："
 
-msgid "Always Use Configured Direct DNS"
-msgstr "始终使用下方配置的直连 DNS"
+msgid "Active configuration uses \"local\" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available."
+msgstr "当前配置使用了 \"local\" 上游 DNS，但 OpenWrt 网络接口尚未下发可用上游 DNS。待接口获取到 DNS 后，Nimbus 将通过 hotplug 自动拉起。"
 
-msgid "Strict Reject (\"local\" Not Allowed)"
-msgstr "严格拒绝（禁止包含 \"local\" 上游）"
+msgid "Fail-Closed Guard Active: "
+msgstr "Fail-Closed 防泄漏护栏已启用："
 
-msgid "Manual / Fallback Direct DNS"
-msgstr "手工 / 兜底直连 DNS"
+msgid "Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
+msgstr "等待期间已拦截非直连局域网转发流量，确保 WAN 刚通时零直连泄漏；路由器管理访问（SSH 与 LuCI）保持畅通。"
 
-msgid "Non-loopback direct DNS IP used when policy is \"fallback\", or when no safe WAN DNS is available yet. Leave empty to require WAN DNS."
-msgstr "在指定模式或暂未检测到安全 WAN 上游 DNS 时，用于替换 \"local\" 的非回环直连 DNS IP；留空则强制要求必须存在可用 WAN DNS。"
+msgid "Waiting for OpenWrt interface DNS"
+msgstr "等待 OpenWrt 接口下发 DNS"
 
-msgid "Direct DNS server IP is required when policy is set to always use fallback."
-msgstr "选择始终使用直连 DNS 时，必须填写合法的 DNS 服务器 IP。"
-
-msgid "Direct DNS server IP must not be a loopback or unspecified address."
-msgstr "直连 DNS 服务器 IP 不能为回环地址或未指定地址。"
+msgid "Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces."
+msgstr "配置已应用，服务正在等待 OpenWrt 网络接口下发上游 DNS。"
 
 msgid "Hijack LAN External DNS (Port 53)"
 msgstr "劫持 LAN 外部 DNS (53 端口)"
@@ -2427,3 +2445,12 @@ msgstr "同时存放 sing-box-stable 与 sing-box-prerelease 的绝对目录（�
 
 msgid "Maintain Stable and Prerelease sing-box cores side-by-side, switch the active version safely, or install via GitHub and local .tar.gz / binary uploads."
 msgstr "同时管理正式版与预发布版 sing-box 内核，支持一键安全切换、GitHub 分开更新及本地 .tar.gz / 二进制上传。"
+
+msgid "Composer \"%s\" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available."
+msgstr "编排配置“%s”已保存并通过校验。正在等待 OpenWrt 获取上游 DNS，就绪后服务将自动启动。"
+
+msgid "Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available."
+msgstr "内核设置已保存。正在等待 OpenWrt 获取上游 DNS，就绪后服务将自动启动。"
+
+msgid "Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available."
+msgstr "已切换活动内核至 %s（%s）。正在等待 OpenWrt 获取上游 DNS，就绪后服务将自动启动。"

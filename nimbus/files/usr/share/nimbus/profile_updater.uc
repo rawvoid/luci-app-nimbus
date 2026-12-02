@@ -432,7 +432,7 @@ function update_profiles(section_id, opts) {
 	st.sub_meta = common.merge_meta_updates(st.sub_meta, sub_meta_updates);
 	common.write_state(st, state_path);
 
-	let is_running = (options.service_running === true) || (st.state == 'running');
+	let is_running = (options.service_running === true) || (st.state == 'running' || st.state == 'waiting');
 
 	if (lock_fh) {
 		common.release_lock(lock_fh);

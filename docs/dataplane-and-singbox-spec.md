@@ -435,18 +435,18 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
      - 若不存在：校验 `uci.proxy.tproxy_port` 未被已有入站占用后，追加 `{ "type": "tproxy", "tag": "nimbus-tproxy-in", "listen": default_listen, "listen_port": <uci.proxy.tproxy_port>, "network": "udp" }`，标记来源为 `"auto"`，记入 `injected_tags`。
 4. **Tag 重映射**：若 `stripped_tags` 非空，**递归遍历** `cfg.route.rules` 与 `cfg.dns.rules`（包含嵌套在 `type == "logical"` 规则 `rules` 子数组内的规则），将 `inbound` 字段（支持字符串或字符串数组）内命中的旧 `tun` tag 替换为当前生效的 `[redirect_tag, tproxy_tag]` 并去重。
 
-#### Step 4：本地 DNS 入站与死循环防护（`dns.mode == 'singbox'` 或 `global.proxy_local == '1'`）
+#### Step 4：本地 DNS 入站与上游 DNS 自动识别（全 `dns.mode` 统一处理 `type: "local"`）
 1. **仅当 `dns.mode == 'singbox'` 时**：校验 `cfg.dns.servers` 非空，并查找是否已有可通过 IPv4 回环访问（`listen` 为 `127.0.0.1` / `0.0.0.0` / `::`）、支持 UDP（未设 `network`、`network == "udp"` 或含 `"udp"`）且在 `route.rules` 中被 `action: "hijack-dns"` 引用的 `type == "direct"` 入站：
    - 若存在：复用其 `listen_port` 作为 `effective_dns_port`。
    - 若不存在：校验 `uci.dns.singbox_dns_port` 未与已有入站端口冲突后，追加 `{ "type": "direct", "tag": "nimbus-dns-in", "listen": "127.0.0.1", "listen_port": <uci.dns.singbox_dns_port> }`，并在 `cfg.route.rules` 最前端插入 `{ "inbound": ["nimbus-dns-in"], "action": "hijack-dns" }`。
-2. **DNS 死循环防护与 `type: "local"` 自动适配（`dns.mode == 'singbox'`，或 `global.proxy_local == '1'` 且 `cfg.dns.servers` 非空时）**：
-   - 检查 `cfg.dns.servers` 中是否包含 `type == "local"`（或旧格式 `address == "local"`）条目：`dns.mode == 'singbox'` 时 `dnsmasq` 转发至 `sing-box` 而 `local` 反向查询 `127.0.0.1` 会形成 DNS 环路；`dns.mode != 'singbox'` 但开启 `proxy_local == '1'` 时，`sing-box` 解析节点域名经 `local` 请求 `dnsmasq`（无 `0xff` 标记）亦会被 `output_udp`/`output_tcp` 环回至 `sing-box` 引发冷启动死锁。因此上述两种场景均不可保留原始 `local` 上游。
-   - 按 `uci.dns.local_dns_policy`（默认 `'auto'`）处理：
-     - **`'reject'`**：保持严格模式，直接中止合成并返回明确校验错误。
-     - **`'fallback'`**：直接使用 `uci.dns.local_fallback_server`（须为合法非回环单播 IP，若开启 IPv6 关闭则不可为 IPv6）运行期改写为 `{ "type": "udp", "server": <ip> }`（保留原 `tag`/`detour` 等字段，剥离 `prefer_go`/`address`）。
-     - **`'auto'`（默认）**：从 `ubus network.interface.dump`（`wan_interfaces` 及非环回 `up` 接口 `dns-server`）与 `/tmp/resolv.conf.d/resolv.conf.auto` 读取上游 DNS，严格过滤回环（`127.0.0.0/8`、`::1`）、未指定（`0.0.0.0`、`::`）、链路本地、路由器自身全部接口 IP 以及关闭 `ipv6_enable` 时的 IPv6 地址，优先选用首个安全 IPv4（否则安全 IPv6）：
-       - **旁路由风险提示**：当 `global.topology == 'side'` 且选中的上游 DNS 位于当前 LAN 子网内时，在 `warnings` 中提示存在主旁路由相互转发 DNS 死循环风险（若不适用可在 Settings 改为 `fallback` 并指定直连 DNS）。
-       - **兜底与错误边界**：若暂未检测到安全的非回环 WAN DNS，且 `uci.dns.local_fallback_server` 非空合法，则先使用该兜底 IP 改写并在 `warnings` 中标注（`hotplug` 在 WAN 上线/DNS 变更后自动热重载为最新 WAN DNS）；若 `local_fallback_server` 为空，则中止合成并返回明确校验错误。
+2. **`type: "local"` 上游 DNS 自动识别与防环路（所有 `dns.mode` 统一生效）**：
+   - 检查 `cfg.dns.servers` 中是否包含 `type == "local"`（或旧格式 `address == "local"`）条目。统一通过 `resolve_wan_upstream_dns()` 自动探测 OpenWrt 上游 DNS：
+     - 读取 `ubus network.interface.dump` 中 `up === true` 的 `wan_interfaces` 的 `dns-server`，再扫描其他非回环 `up === true` 接口（`topology == 'main'` 时跳过 `lan_interfaces`，`topology == 'side'` 时读取 `lan` 上游），最后读取 `/tmp/resolv.conf.d/resolv.conf.auto`；
+     - 严格过滤回环（`127.0.0.0/8`、`::1`）、未指定（`0.0.0.0`、`::`）、链路本地、多播、路由器自身全部接口 IP 以及关闭对应协议族（`ipv4_enable` / `ipv6_enable`）的地址，优先选用首个安全 IPv4（否则安全 IPv6），同时记录来源接口名 `server_interface`；
+     - **已探测到安全上游 DNS**：将 `local` 条目运行期改写为 `{ "type": "udp", "server": <ip> }`（保留原 `tag`/`detour` 等字段，剥离 `prefer_go`/`address`/`address_resolver`/`strategy`），记录 `local_dns_source = 'wan'`、`local_dns_server = <ip>`、`local_dns_interface = <iface>`，**不产生误导性 Warning**；若 `global.topology == 'side'` 且选中的上游 DNS 位于当前 LAN 子网内，写入防主旁路由成环 `warning` 提示；
+     - **暂未探测到安全上游 DNS**：
+       - **离线校验/预览（`validate_only == true`）**：保留原生 `type: "local"` 原样通过 `sing-box check`，记录 `local_dns_source = 'pending'`、`waiting_upstream = true` 并附加只读提示，不阻断离线编辑与保存；
+       - **实际启动/重载（`validate_only != true`）**：先以保留 `type: "local"` 的配置执行 `sing-box check` 确认配置本身无语法或结构错误（若配置有误则立即报错进入 Fail Handler）；校验通过后返回 `code: "E_WAIT_UPSTREAM"`、`waiting_upstream: true`，由 `supervisor.uc` 切入事件驱动 `waiting` 状态（退出码 `12`），待 `hotplug` 检测到上游 DNS 就绪后自动拉起。
 
 #### Step 5：现代路由动作注入（嗅探与 QUIC 拒绝）
 - **嗅探（Sniff）**：严禁向任何自动生成的入站写入已移除的入站级 `sniff` 字段。检查 `cfg.route.rules` 是否已存在无 `inbound` 限制的全局 `{ "action": "sniff" }` 规则：
@@ -519,7 +519,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - **自上而下后缀遮蔽编译（Top-Down Suffix Shadowing）**：
      - 按 `access_rule` 顺序自上而下遍历所有域名条目（去重并执行父子后缀遮蔽：若父域已被前排规则认领，后排子域自动剔除；总有效域名上限 `50,000` 条）。
      - **`policy == 'block'`**：生成 `local=/d1/d2/.../`（直接返回 `NXDOMAIN`，不写入 IP 黑名单以杜绝共享 CDN IP 连坐误伤）。
-     - **`policy == 'bypass'`**：生成 `nftset=/d1/.../4#inet#nimbus#dom_<id>_v4,6#inet#nimbus#dom_<id>_v6`；当 `dns.mode == 'singbox'` 时同步生成 `server=/d1/.../<direct_dns_ip>`（复用安全 WAN DNS 或 `local_fallback_server`），防止 `sing-box` 返回 Fake-IP 导致直连黑洞。
+     - **`policy == 'bypass'`**：生成 `nftset=/d1/.../4#inet#nimbus#dom_<id>_v4,6#inet#nimbus#dom_<id>_v6`；当 `dns.mode == 'singbox'` 时同步生成 `server=/d1/.../<direct_dns_ip>`（复用 OpenWrt 探测到的安全上游 DNS），防止 `sing-box` 返回 Fake-IP 导致直连黑洞。
      - **`policy == 'proxy'`**：生成 `nftset=/d1/.../4#inet#nimbus#dom_<id>_v4,6#inet#nimbus#dom_<id>_v6`；若某子域名存在排在后排的父域名 `bypass`/`block` 规则，同步补发 `server=/sub.domain/#` 强制该子域回退走默认上游 DNS。
      - 单行严格控制在 `<= 512` 字节以内，杜绝触发 `dnsmasq` 1024 字节行缓冲截断。
    - **预检与按需重启（消除 `SIGHUP` 不重读 `confdir` 陷阱）**：
@@ -605,6 +605,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - 若非 `stopping` 下 `sing-box` 异常退出，内部维护重试窗口（默认阈值 `60s`、退避 `1s`、最多重试 `3` 次）：窗口内瞬时崩溃直接拉起并更新 `sing-box.pid`，期间防火墙表与路由保持在线零泄漏。
    - 连续崩溃耗尽重试上限时，清理 `sing-box.pid`，获取锁并调用统一 Fail Handler（`fail_open='0'` 切换为 `LOCKDOWN`；`fail_open='1'` 删表清路由并还原 `dnsmasq`）后主动退出，由 `procd` 保持停止态不再拉起。
    - `--prepare-reload` 在互斥锁超时时返回独立退出码 `11`（不调用 Fail Handler）：`init.d/nimbus` 跳过 `procd_kill` 保护健康运行中的 `sing-box`，`luci.nimbus.uc` 将 `rc=11` 映射为 `E_LOCKED` 交由前端自动重试。
+   - `--prepare-start` / `--prepare-reload` 在配置通过 `sing-box check` 校验但 `type: "local"` 尚无可用上游 DNS 时返回退出码 `12`：按 `fail_open` 加载护栏（`fail_open='0'` 加载 `lockdown` forward 护栏，`fail_open='1'` 不阻断）并写入 `state: "waiting"`，`init.d/nimbus` 立即正常返回 `0`（不拉起 `procd` 进程、不阻塞开机），等待 `hotplug` 唤醒启动。
 4. **日志滞回截断轮转**：
    - 注册 `30s` 周期 `uloop.timer` 检查 `/var/log/nimbus.log` 大小：当体积超过 `524288` 字节（`512KB`）时，就地截取末尾 `262144` 字节（`256KB`，并对齐至首个 `\n` 完整行首），通过原地回写 + `f.truncate()` 完成截断；利用 `sing-box` 原生 `O_APPEND` 打开日志文件的特性，杜绝管道转发开销、空洞文件及删除 inode 导致的内存泄漏。
 

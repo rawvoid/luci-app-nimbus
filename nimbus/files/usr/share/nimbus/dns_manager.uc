@@ -413,7 +413,6 @@ function is_safe_direct_dns_ip(raw_ip, ipv4_enable, ipv6_enable) {
 function resolve_direct_dns_for_acl(uci_cfg, opts) {
 	let options = opts || {};
 	let g = uci_cfg?.global || {};
-	let d = uci_cfg?.dns || {};
 	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
 	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
 	if (!ipv4_enable && !ipv6_enable)
@@ -425,20 +424,14 @@ function resolve_direct_dns_for_acl(uci_cfg, opts) {
 			return ov;
 	}
 
-	let pol = lc(trim('' + (d.local_dns_policy || 'auto')));
-	let raw_fb = exists(d, 'local_fallback_server') ? trim('' + (d.local_fallback_server ?? '')) : '223.5.5.5';
-	let fb_ip = is_safe_direct_dns_ip(raw_fb, ipv4_enable, ipv6_enable);
-
-	if (pol != 'fallback') {
-		let wan = cb.resolve_wan_upstream_dns(uci_cfg, options);
-		if (wan?.server) {
-			let wip = is_safe_direct_dns_ip(wan.server, ipv4_enable, ipv6_enable);
-			if (wip)
-				return wip;
-		}
+	let wan = cb.resolve_wan_upstream_dns(uci_cfg, options);
+	if (wan?.server) {
+		let wip = is_safe_direct_dns_ip(wan.server, ipv4_enable, ipv6_enable);
+		if (wip)
+			return wip;
 	}
 
-	return fb_ip;
+	return null;
 }
 
 function parent_domains(dom) {
@@ -758,7 +751,7 @@ function compile_acl_dns(uci_cfg, opts) {
 		direct_dns = resolve_direct_dns_for_acl(uci_data, options);
 		if (!direct_dns) {
 			push(warnings,
-				'dns.mode="singbox" is active with domain bypass rules, but no valid non-loopback WAN or fallback direct DNS server was found; domain bypass rules may receive Fake-IPs'
+				'dns.mode="singbox" is active with domain bypass rules, but no valid non-loopback upstream DNS server was found; domain bypass rules may receive Fake-IPs'
 			);
 		}
 	}

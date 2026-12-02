@@ -1092,7 +1092,7 @@ function install_core(opts) {
 
 	let state_path = options.state_file || common.STATE_FILE;
 	let initial_st = common.read_state(state_path);
-	let was_running = (options.service_running === true) || (initial_st?.state == 'running');
+	let was_running = (options.service_running === true) || (initial_st?.state == 'running' || initial_st?.state == 'waiting');
 	let reloaded = false;
 	let reload_attempted = false;
 
@@ -1174,7 +1174,7 @@ function precheck_switch_core(channel, opts) {
 
 	let state_path = options.state_file || common.STATE_FILE;
 	let cur_state = common.read_state(state_path) || {};
-	let svc_active = (cur_state.state == 'running' || cur_state.state == 'lockdown');
+	let svc_active = (cur_state.state == 'running' || cur_state.state == 'lockdown' || cur_state.state == 'waiting');
 
 	if (svc_active) {
 		let bres = cb.build_config({

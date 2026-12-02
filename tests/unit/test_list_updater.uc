@@ -1023,4 +1023,23 @@ check(ip_only_model.source_entries.u_dom.trusted === false &&
 	ip_only_model.summary.domain_count == 1,
 	'collect_access_model(ip_sets_only=true) skips reading cached active domain list while preserving summary.domain_count');
 
+// 17. Verify reload_access_control strips stale "no valid non-loopback upstream DNS" warning once upstream DNS is available
+check(common.write_state({
+	state: 'running',
+	warnings: [
+		'dns.mode="singbox" has domain bypass rules, but no valid non-loopback upstream DNS server was found; those bypass domains will remain on default sing-box DNS',
+		'unrelated-warning'
+	],
+	last_error: null
+}, state_file), 'seed state.json with stale upstream DNS ACL warning');
+let rel_clr_warn = lu.reload_access_control(null, {
+	...list_opts,
+	wan_dns_servers: [ '202.96.128.86' ]
+});
+let st_clr_warn = common.read_state(state_file);
+check(rel_clr_warn.ok === true &&
+	length(filter(st_clr_warn.warnings || [], (w) => index(w, 'domain bypass rules, but no valid non-loopback ') >= 0)) == 0 &&
+	index(st_clr_warn.warnings || [], 'unrelated-warning') >= 0,
+	'reload_access_control strips stale no-valid-non-loopback-upstream-DNS warning while keeping unrelated warnings');
+
 printf('test_list_updater.uc: %d assertions passed\n', passed);

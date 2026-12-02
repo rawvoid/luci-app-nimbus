@@ -119,33 +119,32 @@
           ^           (fail_open=1 失败)               |
           |                                           | 1. 合成运行期 config.json
           |                                           | 2. 执行 sing-box check
-          |                                           | 3. 校验通过 -> procd 拉起
-          |                                           |    supervisor.uc
-          |                                           |    校验失败 ----+
-          |                                           v                 |
-          | [用户手动停止 (SIGTERM)]            +-----------+           |
-          +-------------------------------------|  RUNNING  |           |
-          |  (停进程、删表、清路由、            +-----+-----+           |
-          |   还原 dnsmasq)                           |  ^              |
-          |                                           |  | 重载成功       |
-          |              访问控制热更新 (无状态切换)  |  | (配置/内核)    |
-          |              [nft -f / dnsmasq 差分同步]  |  |              |
-          |                                           |  |              |
-          |          supervisor.uc 内核重启耗尽 /      |  |              |
-          |          配置重载校验失败                  v  |              v
-          |                                     +-----------------------+
-          +-------------------------------------|     FAIL HANDLER      |
-           (fail_open = 1: 删表、清路由、直连)   +-----------+-----------+
-                                                            |
-                                              (fail_open = 0, 默认)
-                                                            v
-                                                   +-----------------+
-                                                   |    LOCKDOWN     |
-                                                   | (Kill Switch)   |
-                                                   +-----------------+
-                                                     仅 Hook forward 链,
-                                                     阻断非直连放行 LAN 转发,
-                                                     始终放行路由器管理
+          |                                           | 3a. 配置合法但 type="local" 尚无上游 DNS
+          |                                           |     -> WAITING (hotplug 唤醒)
+          |                                           | 3b. 就绪 -> procd 拉起 supervisor.uc
+          |                                           | 3c. 校验失败 -> FAIL HANDLER
+          |                                           v
+          |  [用户手动停止 (SIGTERM)]   +-----------+  <-- [hotplug ifup/ifupdate] --  +---------+
+          +-----------------------------|  RUNNING  |                                  | WAITING |
+          |  (停进程、删表、清路由、    +-----+-----+  -------------------------------> +----+----+
+          |   还原 dnsmasq)                   |  ^     (重载时上游 DNS 未就绪)              |
+          |                                   |  |                                          |
+          |         访问控制热更新 (无状态切换)|  | 重载成功 (配置/内核/上游 DNS 变更)       |
+          |         [nft -f / dnsmasq 差分同步]|  |                                          |
+          |                                   |  |               (用户手动停止) ------------+
+          |     supervisor.uc 内核重启耗尽 /  v  |
+          |     配置重载校验失败       +-----------------------+
+          +---------------------------|     FAIL HANDLER      |
+           (fail_open = 1: 直连恢复)   +-----------+-----------+
+                                                   | (fail_open = 0, 默认)
+                                                   v
+                                          +-----------------+
+                                          |    LOCKDOWN     |
+                                          | (Kill Switch)   |
+                                          +-----------------+
+                                            仅 Hook forward 链,
+                                            阻断非直连放行 LAN 转发,
+                                            始终放行路由器管理
 ```
 
 ### 4.1 状态转换与原子动作
@@ -153,11 +152,13 @@
 | **转换场景** | **`sing-box` 进程（经 `supervisor.uc`）** | **`table inet nimbus`** | **策略路由** | **`dnsmasq`** |
 | :--- | :--- | :--- | :--- | :--- |
 | **`STOPPED -> PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`，保留未过期动态域名 IP） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 按需备份原 UCI、生成 `tmpfs` 访问控制域名片段（`dnsmasq --test` 预检）并同步接管配置 |
+| **`PREPARING -> WAITING`（配置合法且含 `type="local"` DNS，但 OpenWrt 尚无上游 DNS）** | 不启动 `sing-box`（`--prepare-start`/`--prepare-reload` 返回退出码 `12`，`init.d` 立即正常退出不阻塞开机） | `fail_open='0'` 时原子加载 `lockdown` forward 护栏防 WAN 刚通瞬间泄漏（始终放行路由器管理）；`fail_open='1'` 时清表不阻断 | 清理代理策略路由 | `fail_open='0'` 且 `dns.mode='singbox'` 时维持防泄漏隔离；`fail_open='1'` 时无损还原 |
+| **`WAITING -> RUNNING`（`hotplug` 检测到上游 DNS 就绪）** | `90-nimbus` 触发 `supervisor.uc --hotplug` 以 `NIMBUS_HOTPLUG_WAKEUP=1 /etc/init.d/nimbus reload` 原子校验并拉起服务（若期间已被并发唤醒或手动停止则跳过） | 原子切换为 `running` 规则表 | 加载表 `100` 双栈 `local` 路由 | 同步接管配置与直连域名规则 |
 | **`RUNNING` 访问控制与列表源更新** | **不重启、零感知** | IP 列表源变更走单事务 `nft -f` 刷新 `@src_<id>_v4/v6`；规则结构变更原子重建规则表并自动保留存量动态域名 Set | 不变 | `99-nimbus-acl.conf` 文本内容直接比对未变时不触碰；变化时经 `--test` 预检后重启生效 |
 | **`RUNNING` 期间内核瞬时崩溃（`supervisor.uc` 重试窗口内）** | `supervisor.uc` 按退避策略自动重新拉起并更新 `sing-box.pid` | 维持 `running` 规则不撤除（流量指向无监听本机端口，零泄漏窗口） | 维持 | 维持 |
 | **进入 `LOCKDOWN`（`fail_open=0`，启动失败 / 崩溃耗尽 / 重载校验失败）** | `supervisor.uc` 清理 `sing-box.pid`、调用 Fail Handler 后退出（不触发 `procd respawn`） | 原子切换为 `lockdown` 表（复用同一套有序规则：直连放行、代理与阻断一律 `reject`，保留动态域名 Set；不拦截 `input`，LAN 管理流量始终可达） | 清理代理策略路由 | 维持现状，不回退至 ISP DNS（直连域名规则经直连 DNS 仍可正常解析） |
 | **故障回落直连（`fail_open=1`）** | 已退出或停止，`sing-box.pid` 已清理 | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
-| **用户手动停止** | `procd` 向 `supervisor.uc` 发送 `SIGTERM`；`supervisor.uc` 标记主动停机并转发 `SIGTERM` 给 `sing-box`，不触发 Fail Handler | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
+| **用户手动停止（含 `WAITING` 态停止）** | `procd` 向 `supervisor.uc` 发送 `SIGTERM`；`supervisor.uc` 标记主动停机并转发 `SIGTERM` 给 `sing-box`，不触发 Fail Handler | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
 
 > **关于 `LOCKDOWN` + `dns.mode='singbox'` 的本机 DNS 说明**：`LOCKDOWN` 期间保持 `dnsmasq` 指向本机 `sing-box`（`noresolv='1'`）可彻底防止 LAN 侧 DNS 泄漏至运营商。其副作用是路由器本机 `/etc/resolv.conf` 同样指向 `127.0.0.1` (`dnsmasq`)，因此在 `LOCKDOWN` 状态下路由器自身无法解析外部域名（无法直接从 GitHub 拉取新内核或订阅）。前端 `overview` 页的 `LOCKDOWN` 告警横幅必须明确提示：如需通过网络修复或切换直连，请先点击“停止服务”还原 `dnsmasq`。
 
@@ -202,10 +203,12 @@
 - **进程身份与双防环路（`UID=0` + `GID=nimbus`）**：`nimbus` 包通过 `USERID:=nimbus:nimbus`（并在 `uci-defaults` / `postinst` 经 `/lib/functions.sh` 的 `group_add_next nimbus` 兜底兼容 `apk` 升级）创建专用 `nimbus` 组；`init.d/nimbus` 在该组存在时仅声明 `procd_set_param group "nimbus"`（不降 `user`，保留 `UID=0` 与 `CAP_NET_ADMIN`，零 `procd-ujail`/`libcap` 依赖），由 `nft_manager.uc` 在 `output` 链注入 `meta skgid <gid> return` 叠加 `meta mark $OUTBOUND_MARK return`。
 - **智能差异化重载（`reload_service`）**：`init.d` 通过 `procd_add_reload_trigger "nimbus"` 响应 UCI 变更；`reload_service` 先合成临时配置 `/var/run/nimbus/config.json.tmp` 并将其 `SHA256` 与在线 `/var/run/nimbus/config.json` 比对，按**先策略路由、后防火墙规则**顺序原子刷新，并同步 `dnsmasq` 与 `crond`；若互斥锁超时返回退出码 `11`，`reload_service` 跳过 `procd_kill` 保护健康运行中的进程并由 RPC 映射为 `E_LOCKED`；若 `config.json` 哈希、内核二进制、`GOMEMLIMIT` 以及运行进程 `/proc/<pid>/status` 中的有效 `Gid` 均未变化，则**跳过重启 `sing-box` 进程**（仍确保双态规则/Set 与定时任务同步）。
 
-### 6.3 `hotplug.d/iface/90-nimbus` 事件自愈
-监听网络接口的 `ifup` / `ifupdate` / `ifdown` 事件：
+### 6.3 `hotplug.d/iface/90-nimbus` 事件自愈与上游 DNS 感知
+监听网络接口的 `ifup` / `ifupdate` / `ifdown` 事件（透传 `${ACTION:-}` 至 `supervisor.uc --hotplug`）：
 - **WAN/WAN6 与 LAN 接口/前缀变更**：主路由模式提取最新公网 `wan_v4` / `wan_v6`；所有模式均刷新 `lan_interfaces` 的最新 `lan_ifaces` 设备集合与 `lan_v4` / `lan_v6` 前缀，执行单事务 `nft -f` 原子刷新对应 Set，不重启 `sing-box`。若检测到 `table inet nimbus` 已被外部清空，自动重放 `/var/run/nimbus/rules.nft`（及最新 `/var/run/nimbus/list_sets.nft` 与 `/var/run/nimbus/wan_sets.nft`）完成主表自愈。
 - **策略路由自愈**：当 `state.json` 处于 `running` 态时，检查 `ip -4/-6 rule` 与表 `100` 路由是否被 `netifd` 重载清除，缺失则自动补回。
+- **`waiting -> running` 自动拉起**：当 `state.json` 处于 `waiting` 态且 `global.enabled == '1'` 时，若非 `ifdown` 事件且探测到安全上游 DNS 已就绪，自动执行 `NIMBUS_HOTPLUG_WAKEUP=1 /etc/init.d/nimbus reload` 完成唤醒（`supervisor.uc --prepare-reload` 在互斥锁内二次确认仍处于 `waiting` 态，避免双栈并发重复启动或拉起已被用户手动停止的服务）。
+- **运行态上游 DNS 变更自动重载**：当 `state.json` 处于 `running` 态且 `sing-box` 的 `type: "local"` 上游或访问控制直连域名依赖接口上游 DNS 时，若非 `ifdown` 事件（`ifup`/`ifupdate`）带来新的上游 IP 且与当前运行值不同，自动平滑重载（`ifdown` 瞬断期间保持运行不抖动）。
 
 ---
 

@@ -669,7 +669,7 @@ check(common.atomic_write(conf_dir + '/dhcp',
 let uci_sb_dom =
 	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
 	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
-	"config dns 'dns'\n\toption mode 'singbox'\n\toption singbox_dns_port '5353'\n\toption local_dns_policy 'auto'\n\n" +
+	"config dns 'dns'\n\toption mode 'singbox'\n\toption singbox_dns_port '5353'\n\n" +
 	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
 	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
@@ -773,5 +773,154 @@ check(index(fs.readfile(dom_keep_json) || '', '198.51.100.11') >= 0 &&
 	index(fs.readfile(dom_mut_json) || '', '198.51.100.33') < 0,
 	'--prepare-start recovering from lockdown flushes modified r_mut IPs and preserves unchanged r_keep IPs');
 check(run_sup_cmd('--stop', live_dom_env) == 0, 'clean up live table after domain flush regression test');
+
+// 13. Event-driven waiting state (type="local" without upstream DNS) & hotplug wakeup + upstream DNS rotation reload
+let wait_dir = work_dir + '/wait_test';
+check(common.ensure_dir(wait_dir, 0755), 'create wait_test dir');
+let wait_profile = wait_dir + '/local_dns_profile.json';
+check(common.write_json_atomic(wait_profile, {
+	dns: {
+		servers: [
+			{ type: 'local', tag: 'dns-direct' },
+			{ type: 'https', tag: 'dns-proxy', server: '8.8.8.8', detour: 'direct' }
+		],
+		final: 'dns-proxy'
+	},
+	outbounds: [ { type: 'direct', tag: 'direct' } ],
+	route: { final: 'direct', default_domain_resolver: 'dns-direct' }
+}, 0600), 'write local_dns_profile.json');
+
+let wait_resolv = wait_dir + '/resolv.conf.auto';
+let wait_init_log = wait_dir + '/init_calls.log';
+let wait_init = wait_dir + '/mock_init.sh';
+check(common.atomic_write(wait_init,
+	'#!/bin/sh\nprintf "%s:%s\\n" "$1" "${NIMBUS_HOTPLUG_WAKEUP:-0}" >> "' + wait_init_log + '"\nexit 0\n',
+	0755), 'write mock init script for waiting/hotplug test');
+
+let wait_uci_fc =
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_loc'\n\n" +
+	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\toption singbox_dns_port '5353'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
+	"config profile 'p_loc'\n\toption name 'LocalDNS'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'local_dns_profile.json'\n";
+check(common.atomic_write(conf_dir + '/nimbus', wait_uci_fc, 0644), 'write waiting test UCI (fail_open=0)');
+common.atomic_write(wait_resolv, '# empty\n', 0644);
+
+let wait_env = {
+	NIMBUS_UCI_CONFDIR: conf_dir,
+	NIMBUS_UCI_SAVEDIR: save_dir,
+	NIMBUS_WORK_DIR: wait_dir,
+	NIMBUS_RUNTIME_DIR: wait_dir,
+	NIMBUS_STATE_FILE: wait_dir + '/state.json',
+	NIMBUS_PID_FILE: wait_dir + '/sing-box.pid',
+	NIMBUS_LOCK_FILE: wait_dir + '/nimbus.lock',
+	NIMBUS_CONFIG_FILE: wait_dir + '/config.json',
+	NIMBUS_RULES_FILE: wait_dir + '/rules.nft',
+	NIMBUS_LIST_SETS_FILE: wait_dir + '/list_sets.nft',
+	NIMBUS_WAN_SETS_FILE: wait_dir + '/wan_sets.nft',
+	NIMBUS_LOG_FILE: wait_dir + '/nimbus.log',
+	NIMBUS_CHECK_DIR: wait_dir + '/check',
+	NIMBUS_DNS_BACKUP_FILE: wait_dir + '/dns_backup.json',
+	NIMBUS_BIN_PATH: singbox_bin,
+	NIMBUS_PROFILE_PATH: wait_profile,
+	NIMBUS_RESOLV_AUTO_PATH: wait_resolv,
+	NIMBUS_INIT_SCRIPT: wait_init,
+	NIMBUS_NFT_DRY_RUN: '1',
+	NIMBUS_SKIP_ROUTES: '1',
+	NIMBUS_SKIP_HOTPLUG_RELOAD: '0',
+	NIMBUS_SKIP_DNS_RELOAD: '1',
+	NIMBUS_SKIP_CRON_SYNC: '1'
+};
+
+check(run_sup_cmd('--prepare-start', wait_env) == 12,
+	'--prepare-start returns exit code 12 when type=local has no upstream DNS');
+let st_wait = common.read_state(wait_env.NIMBUS_STATE_FILE);
+check(st_wait?.state == 'waiting' && st_wait?.last_error == null &&
+	st_wait?.fail_open === false &&
+	st_wait?.effective?.local_dns_source == 'pending' &&
+	st_wait?.effective?.redirect_port == 7891 &&
+	st_wait?.effective?.tproxy_port == 7892 &&
+	st_wait?.core?.bin_size != null &&
+	fs.stat(wait_env.NIMBUS_CONFIG_FILE) == null &&
+	index(fs.readfile(wait_env.NIMBUS_RULES_FILE) || '', 'forward_lockdown') >= 0,
+	'waiting state with fail_open=0 applies forward_lockdown guard, populates effective ports/core stat, and sets local_dns_source=pending');
+
+// Hotplug while still no DNS does NOT wake service
+fs.unlink(wait_init_log);
+check(run_sup_cmd('--hotplug', wait_env) == 0 && fs.stat(wait_init_log) == null,
+	'hotplug does not wake service while upstream DNS is still absent');
+
+// WAN obtains DNS -> hotplug ifdown ignored, hotplug ifup triggers guarded init reload (NIMBUS_HOTPLUG_WAKEUP=1)
+common.atomic_write(wait_resolv, '# Interface wan\nnameserver 202.96.128.86\n', 0644);
+let rc_wait_down = system([ '/usr/bin/env', ...map(keys(wait_env), (k) => k + '=' + wait_env[k]),
+	'/usr/bin/ucode', '-S', '-L', repo_root + '/nimbus/files/usr/share/nimbus',
+	repo_root + '/nimbus/files/usr/share/nimbus/supervisor.uc', '--hotplug', 'ifdown' ]);
+check(rc_wait_down == 0 && fs.stat(wait_init_log) == null,
+	'hotplug ifdown in waiting state does not trigger wakeup');
+
+let rc_wait_up = system([ '/usr/bin/env', ...map(keys(wait_env), (k) => k + '=' + wait_env[k]),
+	'/usr/bin/ucode', '-S', '-L', repo_root + '/nimbus/files/usr/share/nimbus',
+	repo_root + '/nimbus/files/usr/share/nimbus/supervisor.uc', '--hotplug', 'ifup' ]);
+check(rc_wait_up == 0 && trim(fs.readfile(wait_init_log) || '') == 'reload:1',
+	'hotplug ifup triggers guarded NIMBUS_HOTPLUG_WAKEUP=1 init.d/nimbus reload once upstream DNS becomes available');
+
+// Guarded wakeup from waiting -> running succeeds (exit 0) and publishes config.json with detected ISP DNS
+check(run_sup_cmd('--prepare-reload', { ...wait_env, NIMBUS_HOTPLUG_WAKEUP: '1' }) == 0,
+	'guarded NIMBUS_HOTPLUG_WAKEUP=1 --prepare-reload exits 0 when transitioning waiting -> running');
+let st_run_dns = common.read_state(wait_env.NIMBUS_STATE_FILE);
+let cfg_run_dns = common.read_json(wait_env.NIMBUS_CONFIG_FILE);
+check(st_run_dns?.state == 'running' &&
+	st_run_dns?.effective?.local_dns_source == 'wan' &&
+	st_run_dns?.effective?.local_dns_server == '202.96.128.86' &&
+	st_run_dns?.effective?.local_dns_interface == 'wan' &&
+	cfg_run_dns?.dns?.servers?.[0]?.type == 'udp' &&
+	cfg_run_dns?.dns?.servers?.[0]?.server == '202.96.128.86',
+	'wakeup --prepare-reload rewrites type=local to detected upstream DNS and records state.effective.local_dns_*');
+
+// Duplicate concurrent NIMBUS_HOTPLUG_WAKEUP=1 while already running MUST return 10 (no-op) without rewriting state
+check(run_sup_cmd('--prepare-reload', { ...wait_env, NIMBUS_HOTPLUG_WAKEUP: '1' }) == 10,
+	'duplicate NIMBUS_HOTPLUG_WAKEUP=1 --prepare-reload returns 10 when service is already running');
+
+// In running state, hotplug ifdown MUST NOT trigger reload even if resolv.conf.auto changed (anti-flap)
+fs.unlink(wait_init_log);
+common.atomic_write(wait_resolv, '# Interface wan\nnameserver 202.96.134.133\n', 0644);
+let rc_run_down = system([ '/usr/bin/env', ...map(keys(wait_env), (k) => k + '=' + wait_env[k]),
+	'/usr/bin/ucode', '-S', '-L', repo_root + '/nimbus/files/usr/share/nimbus',
+	repo_root + '/nimbus/files/usr/share/nimbus/supervisor.uc', '--hotplug', 'ifdown' ]);
+check(rc_run_down == 0 && fs.stat(wait_init_log) == null,
+	'hotplug ifdown in running state does not trigger reload flap');
+
+// ISP rotates DNS -> hotplug ifupdate triggers init.d/nimbus reload
+let rc_rot = system([ '/usr/bin/env', ...map(keys(wait_env), (k) => k + '=' + wait_env[k]),
+	'/usr/bin/ucode', '-S', '-L', repo_root + '/nimbus/files/usr/share/nimbus',
+	repo_root + '/nimbus/files/usr/share/nimbus/supervisor.uc', '--hotplug', 'ifupdate' ]);
+check(rc_rot == 0 && trim(fs.readfile(wait_init_log) || '') == 'reload:0',
+	'hotplug ifupdate triggers init.d/nimbus reload when ISP changes upstream DNS');
+
+// running -> waiting via --prepare-reload preserves live sing-box.pid for init.d procd_kill + --wait-exit
+check(common.atomic_write(wait_env.NIMBUS_PID_FILE, self_pid + '\n', 0644), 'seed alive pid before running -> waiting reload');
+common.atomic_write(wait_resolv, '# empty\n', 0644);
+check(run_sup_cmd('--prepare-reload', wait_env) == 12 && fs.stat(wait_env.NIMBUS_PID_FILE) != null,
+	'running -> waiting via --prepare-reload returns 12 and preserves live sing-box.pid until procd_kill completes');
+fs.unlink(wait_env.NIMBUS_PID_FILE);
+
+// waiting with fail_open=1 writes state=waiting with fail_open=true and no forward_lockdown
+let wait_uci_fo = replace(wait_uci_fc, "option fail_open '0'", "option fail_open '1'");
+check(common.atomic_write(conf_dir + '/nimbus', wait_uci_fo, 0644), 'write waiting test UCI (fail_open=1)');
+fs.unlink(wait_env.NIMBUS_RULES_FILE);
+check(run_sup_cmd('--prepare-start', wait_env) == 12, '--prepare-start returns 12 in fail_open=1 waiting state');
+let st_wait_fo = common.read_state(wait_env.NIMBUS_STATE_FILE);
+check(st_wait_fo?.state == 'waiting' && st_wait_fo?.fail_open === true && fs.stat(wait_env.NIMBUS_RULES_FILE) == null,
+	'waiting state with fail_open=1 does not install forward_lockdown');
+
+// Verify --stop cleanly exits waiting state, clears local_dns_source, and blocks stale NIMBUS_HOTPLUG_WAKEUP=1
+check(run_sup_cmd('--stop', wait_env) == 0, '--stop cleanly transitions waiting -> stopped');
+let st_wait_stop = common.read_state(wait_env.NIMBUS_STATE_FILE);
+check(st_wait_stop?.state == 'stopped' && st_wait_stop?.effective?.local_dns_source == 'none',
+	'--stop from waiting clears effective.local_dns_source from pending to none');
+common.atomic_write(wait_resolv, '# Interface wan\nnameserver 202.96.128.86\n', 0644);
+check(run_sup_cmd('--prepare-reload', { ...wait_env, NIMBUS_HOTPLUG_WAKEUP: '1' }) == 10 &&
+	common.read_state(wait_env.NIMBUS_STATE_FILE)?.state == 'stopped',
+	'stale NIMBUS_HOTPLUG_WAKEUP=1 returns 10 and never resurrects a manually stopped service');
 
 printf('test_supervisor.uc: %d assertions passed\n', passed);

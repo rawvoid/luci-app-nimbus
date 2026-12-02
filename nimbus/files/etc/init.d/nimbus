@@ -41,8 +41,12 @@ start_service() {
 	gomemlimit=$(compute_gomemlimit "$raw_memlimit")
 
 	if [ "${NIMBUS_PREPARED:-0}" != "1" ]; then
-		if ! "$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --prepare-start; then
-			return 1
+		rc=0
+		"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --prepare-start || rc=$?
+		if [ "$rc" -eq 12 ]; then
+			return 0
+		elif [ "$rc" -ne 0 ]; then
+			return "$rc"
 		fi
 	fi
 
@@ -83,11 +87,20 @@ reload_service() {
 		return 0
 	elif [ "$rc" -eq 11 ]; then
 		return 11
+	elif [ "$rc" -eq 12 ]; then
+		if command -v procd_kill >/dev/null 2>&1; then
+			procd_kill "nimbus" "" >/dev/null 2>&1 || true
+		fi
+		"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --wait-exit >/dev/null 2>&1 || true
+		rm -f /var/run/nimbus/sing-box.pid
+		return 0
 	fi
 
 	if command -v procd_kill >/dev/null 2>&1; then
 		procd_kill "nimbus" "" >/dev/null 2>&1 || true
 	fi
+	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --wait-exit >/dev/null 2>&1 || true
+	rm -f /var/run/nimbus/sing-box.pid
 	return "$rc"
 }
 

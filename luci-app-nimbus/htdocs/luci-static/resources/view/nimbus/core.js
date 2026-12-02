@@ -350,7 +350,13 @@ return view.extend({
 					updatesByChannel.prerelease = null;
 				}
 				if (showToast) {
-					if (res.reloaded) {
+					if (res.reloaded && res.state === 'waiting') {
+						ui.addNotification(
+							null,
+							E('p', _('Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available.')),
+							'warning'
+						);
+					} else if (res.reloaded) {
 						nimbusApi.notifySuccess(_('Core settings saved and service reloaded.'));
 					} else if (res.core_missing) {
 						ui.addNotification(
@@ -484,11 +490,19 @@ return view.extend({
 					return;
 				}
 				var label = formatChannelName(channel);
-				nimbusApi.notifySuccess(
-					res.reloaded
-						? _('Switched active core to %s (%s) and reloaded service.').format(label, res.version || '')
-						: _('Switched active core to %s (%s).').format(label, res.version || '')
-				);
+				if (res.reloaded && res.state === 'waiting') {
+					ui.addNotification(
+						null,
+						E('p', _('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(label, res.version || '')),
+						'warning'
+					);
+				} else {
+					nimbusApi.notifySuccess(
+						res.reloaded
+							? _('Switched active core to %s (%s) and reloaded service.').format(label, res.version || '')
+							: _('Switched active core to %s (%s).').format(label, res.version || '')
+					);
+				}
 				return refreshInfo(false);
 			}).catch(function(err) {
 				switchingChannel = '';

@@ -41,9 +41,7 @@ function make_uci(overrides) {
 		},
 		dns: {
 			mode: o.dns_mode ?? 'none',
-			singbox_dns_port: o.singbox_dns_port ?? '5353',
-			local_dns_policy: o.local_dns_policy ?? 'auto',
-			local_fallback_server: exists(o, 'local_fallback_server') ? o.local_fallback_server : '223.5.5.5'
+			singbox_dns_port: o.singbox_dns_port ?? '5353'
 		},
 		core: {
 			bin_path: getenv('SINGBOX_BIN') || '/usr/local/bin/sing-box'
@@ -297,7 +295,7 @@ let uci_mark_coll = cb.transform_config({
 check(uci_mark_coll.ok === false && uci_mark_coll.code == common.ERR_VALIDATE_FAILED,
 	'rejects equal UCI outbound_mark and proxy_mark');
 
-// 8. DNS loop protection & local DNS auto-adaptation when dns.mode == 'singbox'
+// 8. Automatic upstream DNS resolution for type="local" across all dns.mode + waiting_upstream behavior
 let local_dns_cfg = {
 	dns: {
 		servers: [
@@ -307,25 +305,17 @@ let local_dns_cfg = {
 	},
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 };
-let local_dns_err = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'singbox',
-	local_dns_policy: 'reject'
-}));
-check(local_dns_err.ok === false && local_dns_err.code == common.ERR_VALIDATE_FAILED &&
-	length(local_dns_err.warnings) > 0 && index(local_dns_err.error, 'local') >= 0,
-	'dns.mode=singbox + local_dns_policy=reject rejects type=local DNS server');
 
 let fake_resolv = work_dir + '/resolv.conf.auto';
-common.atomic_write(fake_resolv, '# comment\nnameserver 127.0.0.1\nnameserver ::1\nnameserver 10.11.1.1\nnameserver 223.6.6.6\n', 0644);
+common.atomic_write(fake_resolv, '# Interface lan\nnameserver 10.11.1.99\n# Interface wan\nnameserver 127.0.0.1\nnameserver ::1\nnameserver 10.11.1.1\nnameserver 223.6.6.6\n', 0644);
 let fake_dump_main = {
 	interface: [
-		{ interface: 'lan', up: true, 'ipv4-address': [ { address: '10.11.1.1', mask: 24 } ] },
+		{ interface: 'lan', up: true, 'ipv4-address': [ { address: '10.11.1.1', mask: 24 } ], 'dns-server': [ '10.11.1.99' ] },
 		{ interface: 'wan', up: true, 'ipv4-address': [ { address: '100.64.1.2', mask: 24 } ], 'dns-server': [ '223.6.6.6' ] }
 	]
 };
 let local_dns_wan = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'singbox',
-	local_dns_policy: 'auto'
+	dns_mode: 'singbox'
 }), {
 	resolv_auto_path: fake_resolv,
 	ubus_dump: fake_dump_main,
@@ -339,61 +329,103 @@ check(local_dns_wan.ok === true &&
 	local_dns_wan.config.dns.servers[0].detour == 'direct' &&
 	!exists(local_dns_wan.config.dns.servers[0], 'prefer_go') &&
 	local_dns_wan.context.local_dns_source == 'wan' &&
-	local_dns_wan.context.local_dns_server == '223.6.6.6',
-	'auto policy skips loopback/own IP and rewrites type=local to detected WAN DNS');
+	local_dns_wan.context.local_dns_server == '223.6.6.6' &&
+	local_dns_wan.context.local_dns_interface == 'wan' &&
+	local_dns_wan.context.waiting_upstream === false &&
+	length(local_dns_wan.context.warnings) == 0,
+	'main mode skips loopback/own IP/lan DNS, rewrites type=local to detected WAN DNS with interface tag and zero noisy warning');
 
-let local_dns_fb = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'singbox',
-	local_dns_policy: 'auto',
-	local_fallback_server: '119.29.29.29'
+// Down WAN interface and LAN DNS must be ignored in main topology -> enters pending / waiting_upstream
+let fake_dump_main_down = {
+	interface: [
+		{ interface: 'lan', up: true, 'ipv4-address': [ { address: '10.11.1.1', mask: 24 } ], 'dns-server': [ '10.11.1.99' ] },
+		{ interface: 'wan', up: false, 'dns-server': [ '223.6.6.6' ] }
+	]
+};
+let local_dns_pending = cb.transform_config(local_dns_cfg, make_uci({
+	topology: 'main',
+	dns_mode: 'singbox'
 }), {
+	resolv_auto_path: work_dir + '/nonexistent.auto',
+	ubus_dump: fake_dump_main_down,
+	skip_ubus: true,
+	skip_network_uci: true
+});
+check(local_dns_pending.ok === true &&
+	local_dns_pending.config.dns.servers[0].type == 'local' &&
+	local_dns_pending.context.local_dns_source == 'pending' &&
+	local_dns_pending.context.local_dns_server == null &&
+	local_dns_pending.context.waiting_upstream === true &&
+	length(local_dns_pending.context.warnings) > 0,
+	'main mode ignores down wan and lan DNS and marks waiting_upstream=true');
+
+// build_config: validate_only=true succeeds offline when WAN DNS is unavailable; runtime build returns ERR_WAIT_UPSTREAM after sing-box check
+let pending_validate_ok = cb.build_config({
+	uci: make_uci({ topology: 'main', dns_mode: 'singbox' }),
+	raw_config: {
+		...local_dns_cfg,
+		route: { default_domain_resolver: 'dns-remote' }
+	},
+	bin_path: singbox_bin,
+	check_dir: work_dir + '/check_local_pending_val',
+	validate_only: true,
 	resolv_auto_path: work_dir + '/nonexistent.auto',
 	ubus_dump: { interface: [] },
 	skip_ubus: true,
 	skip_network_uci: true
 });
-check(local_dns_fb.ok === true &&
-	local_dns_fb.config.dns.servers[0].type == 'udp' &&
-	local_dns_fb.config.dns.servers[0].server == '119.29.29.29' &&
-	local_dns_fb.context.local_dns_source == 'fallback',
-	'auto policy uses configurable local_fallback_server when no WAN DNS is available');
+check(pending_validate_ok.ok === true && pending_validate_ok.context.waiting_upstream === true,
+	'validate_only=true passes real sing-box check offline when upstream DNS is unavailable');
 
-let local_dns_empty_fb = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'singbox',
-	local_dns_policy: 'auto',
-	local_fallback_server: ''
-}), {
+let pending_runtime_wait = cb.build_config({
+	uci: make_uci({ topology: 'main', dns_mode: 'singbox' }),
+	raw_config: {
+		...local_dns_cfg,
+		route: { default_domain_resolver: 'dns-remote' }
+	},
+	bin_path: singbox_bin,
+	output_path: work_dir + '/should_not_exist_waiting.json',
+	check_dir: work_dir + '/check_local_pending_run',
+	validate_only: false,
 	resolv_auto_path: work_dir + '/nonexistent.auto',
 	ubus_dump: { interface: [] },
 	skip_ubus: true,
 	skip_network_uci: true
 });
-check(local_dns_empty_fb.ok === false && local_dns_empty_fb.code == common.ERR_VALIDATE_FAILED,
-	'auto policy fails clearly when WAN DNS is unavailable and local_fallback_server is empty');
+check(pending_runtime_wait.ok === false &&
+	pending_runtime_wait.code == common.ERR_WAIT_UPSTREAM &&
+	pending_runtime_wait.waiting_upstream === true &&
+	fs.stat(work_dir + '/should_not_exist_waiting.json') == null,
+	'runtime build_config returns ERR_WAIT_UPSTREAM after sing-box check without publishing unrewritten config');
 
-let local_dns_force_fb = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'singbox',
-	local_dns_policy: 'fallback',
-	local_fallback_server: '114.114.114.114'
-}), {
-	wan_dns_servers: [ '223.6.6.6' ],
+let pending_broken_cfg = cb.build_config({
+	uci: make_uci({ topology: 'main', dns_mode: 'singbox' }),
+	raw_config: {
+		...local_dns_cfg,
+		outbounds: [ { type: 'nonexistent_proto_xyz', tag: 'bad' } ]
+	},
+	bin_path: singbox_bin,
+	output_path: work_dir + '/should_not_exist_broken.json',
+	check_dir: work_dir + '/check_local_pending_bad',
+	validate_only: false,
+	resolv_auto_path: work_dir + '/nonexistent.auto',
+	ubus_dump: { interface: [] },
 	skip_ubus: true,
 	skip_network_uci: true
 });
-check(local_dns_force_fb.ok === true &&
-	local_dns_force_fb.config.dns.servers[0].server == '114.114.114.114' &&
-	local_dns_force_fb.context.local_dns_source == 'fallback',
-	'fallback policy forces configured direct DNS even when WAN DNS exists');
+check(pending_broken_cfg.ok === false &&
+	pending_broken_cfg.code == common.ERR_VALIDATE_FAILED &&
+	pending_broken_cfg.waiting_upstream !== true,
+	'runtime build_config still catches real sing-box config errors even when upstream DNS is missing');
 
 let side_dns_res = cb.transform_config(local_dns_cfg, make_uci({
 	topology: 'side',
-	dns_mode: 'singbox',
-	local_dns_policy: 'auto'
+	dns_mode: 'singbox'
 }), {
-	wan_dns_servers: [ '10.11.1.1' ],
+	resolv_auto_path: work_dir + '/nonexistent.auto',
 	ubus_dump: {
 		interface: [
-			{ interface: 'lan', up: true, 'ipv4-address': [ { address: '10.11.1.2', mask: 24 } ] }
+			{ interface: 'lan', up: true, 'ipv4-address': [ { address: '10.11.1.2', mask: 24 } ], 'dns-server': [ '10.11.1.1' ] }
 		]
 	},
 	skip_ubus: true,
@@ -401,29 +433,43 @@ let side_dns_res = cb.transform_config(local_dns_cfg, make_uci({
 });
 check(side_dns_res.ok === true &&
 	side_dns_res.config.dns.servers[0].server == '10.11.1.1' &&
+	side_dns_res.context.local_dns_interface == 'lan' &&
 	length(filter(side_dns_res.context.warnings, (w) => index(w, 'side-router mode') >= 0)) > 0,
-	'side-router mode emits cross-device loop warning when upstream DNS is inside LAN subnet');
+	'side-router mode detects lan upstream DNS and emits cross-device loop warning when inside LAN subnet');
 
 let local_dns_build_chk = cb.build_config({
-	uci: make_uci({ dns_mode: 'singbox', local_dns_policy: 'fallback', local_fallback_server: '223.5.5.5' }),
+	uci: make_uci({ dns_mode: 'singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		route: { default_domain_resolver: 'dns-remote' }
 	},
 	bin_path: singbox_bin,
 	check_dir: work_dir + '/check_local_dns',
-	validate_only: true
+	validate_only: true,
+	wan_dns_servers: [ '223.5.5.5' ],
+	skip_ubus: true,
+	skip_network_uci: true
 });
-check(local_dns_build_chk.ok === true, 'rewritten local DNS passes real sing-box check');
+check(local_dns_build_chk.ok === true && local_dns_build_chk.config.dns.servers[0].server == '223.5.5.5',
+	'rewritten local DNS passes real sing-box check');
 
-let local_dns_none = cb.transform_config(local_dns_cfg, make_uci({ dns_mode: 'none' }));
-check(local_dns_none.ok === true && local_dns_none.config.dns.servers[0].type == 'local',
-	'dns.mode=none with proxy_local=0 preserves type=local DNS server');
+// dns.mode=none and dns.mode=custom also resolve type=local consistently
+let local_dns_none = cb.transform_config(local_dns_cfg, make_uci({ dns_mode: 'none' }), {
+	resolv_auto_path: fake_resolv,
+	ubus_dump: fake_dump_main,
+	skip_ubus: true,
+	skip_network_uci: true
+});
+check(local_dns_none.ok === true &&
+	local_dns_none.config.dns.servers[0].type == 'udp' &&
+	local_dns_none.config.dns.servers[0].server == '223.6.6.6' &&
+	local_dns_none.context.local_dns_source == 'wan' &&
+	local_dns_none.context.effective_dns_port == null,
+	'dns.mode=none with proxy_local=0 also resolves type=local to detected WAN DNS without injecting direct DNS inbound');
 
 let local_dns_proxy_local = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'none',
-	proxy_local: '1',
-	local_dns_policy: 'auto'
+	dns_mode: 'custom',
+	proxy_local: '1'
 }), {
 	resolv_auto_path: fake_resolv,
 	ubus_dump: fake_dump_main,
@@ -435,15 +481,7 @@ check(local_dns_proxy_local.ok === true &&
 	local_dns_proxy_local.config.dns.servers[0].server == '223.6.6.6' &&
 	local_dns_proxy_local.context.local_dns_source == 'wan' &&
 	local_dns_proxy_local.context.effective_dns_port == null,
-	'dns.mode=none + proxy_local=1 rewrites type=local to safe WAN DNS without injecting direct DNS inbound');
-
-let local_dns_proxy_local_reject = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'none',
-	proxy_local: '1',
-	local_dns_policy: 'reject'
-}));
-check(local_dns_proxy_local_reject.ok === false && local_dns_proxy_local_reject.code == common.ERR_VALIDATE_FAILED,
-	'dns.mode=none + proxy_local=1 + local_dns_policy=reject rejects type=local bootstrap loop');
+	'dns.mode=custom + proxy_local=1 resolves type=local to safe WAN DNS without injecting direct DNS inbound');
 
 let no_dns_proxy_local = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
@@ -838,21 +876,87 @@ let v6_only_dns = cb.transform_config({
 	dns: { servers: [ { type: 'local', tag: 'loc' } ] },
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({
-	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'singbox',
-	local_dns_policy: 'auto', local_fallback_server: '2400:3200::1'
-}), { wan_dns_servers: [ '223.5.5.5', '2400:3200:baba::1' ] });
+	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'singbox'
+}), { wan_dns_servers: [ '223.5.5.5', '2400:3200:baba::1' ], skip_ubus: true, skip_network_uci: true });
 check(v6_only_dns.ok === true && v6_only_dns.context.local_dns_server == '2400:3200:baba::1',
 	'ipv4_enable=0 rejects IPv4 WAN DNS candidates and selects IPv6 upstream DNS');
 
-let v6_only_bad_fb = cb.transform_config({
+let v6_only_v4_only_wan = cb.transform_config({
 	dns: { servers: [ { type: 'local', tag: 'loc' } ] },
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({
-	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'singbox',
-	local_dns_policy: 'fallback', local_fallback_server: '223.5.5.5'
-}));
-check(v6_only_bad_fb.ok === false && v6_only_bad_fb.code == common.ERR_VALIDATE_FAILED,
-	'ipv4_enable=0 rejects IPv4 local_fallback_server');
+	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'singbox'
+}), { wan_dns_servers: [ '223.5.5.5' ], skip_ubus: true, skip_network_uci: true });
+check(v6_only_v4_only_wan.ok === true && v6_only_v4_only_wan.context.waiting_upstream === true,
+	'ipv4_enable=0 marks waiting_upstream when only IPv4 WAN DNS exists');
+
+// 13b. Review hardening: resolv.conf.auto down-interface skip, options.ipv4_enable=false, side-router LAN priority, multi-local rewrite, and IPv6 link-local/multicast filtering
+let down_resolv_file = work_dir + '/down_resolv.auto';
+common.atomic_write(down_resolv_file, '# Interface wan\nnameserver 202.96.128.86\n', 0644);
+let down_res = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main' }), {
+	ubus_dump: { interface: [ { interface: 'wan', up: false, 'dns-server': [ '202.96.128.86' ] } ] },
+	resolv_auto_path: down_resolv_file,
+	skip_network_uci: true
+});
+check(down_res.server == null,
+	'resolve_wan_upstream_dns ignores resolv.conf.auto entries belonging to a down ubus interface');
+
+let opt_v4_off = cb.resolve_wan_upstream_dns(make_uci({ ipv4_enable: '1', ipv6_enable: '1' }), {
+	wan_dns_servers: [ '223.5.5.5', 'fe80::1', 'fe80::1%eth0', 'ff02::1', '2400:3200:baba::1' ],
+	ipv4_enable: false,
+	skip_ubus: true,
+	skip_network_uci: true
+});
+check(opt_v4_off.server == '2400:3200:baba::1',
+	'resolve_wan_upstream_dns honors options.ipv4_enable=false and rejects IPv6 link-local/scoped/multicast addresses');
+
+let side_prio = cb.resolve_wan_upstream_dns(make_uci({ topology: 'side' }), {
+	ubus_dump: {
+		interface: [
+			{ interface: 'wan', up: true, 'dns-server': [ '8.8.4.4' ] },
+			{ interface: 'lan', up: true, 'ipv4-address': [ { address: '192.168.10.2', mask: 24 } ], 'dns-server': [ '192.168.10.1' ] }
+		]
+	},
+	resolv_auto_path: work_dir + '/nonexistent.auto',
+	skip_network_uci: true
+});
+check(side_prio.server == '192.168.10.1' && side_prio.interface == 'lan' && side_prio.side_lan_risk === true,
+	'side topology prioritizes lan interface DNS over wan interface DNS');
+
+let pd_own = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main', ipv4_enable: '0', ipv6_enable: '1' }), {
+	ubus_dump: {
+		interface: [
+			{
+				interface: 'wan6',
+				up: true,
+				'ipv6-prefix-assignment': [ { address: '2001:db8:1::', mask: 64, 'local-address': { address: '2001:db8:1::1', mask: 64 } } ],
+				'dns-server': [ '2001:db8:1::1', '2400:3200:baba::1' ]
+			}
+		]
+	},
+	resolv_auto_path: work_dir + '/nonexistent.auto',
+	skip_network_uci: true
+});
+check(pd_own.server == '2400:3200:baba::1',
+	'resolve_wan_upstream_dns excludes ipv6-prefix-assignment local-address from upstream DNS candidates');
+
+let multi_loc = cb.transform_config({
+	dns: {
+		servers: [
+			{ type: 'local', tag: 'dns-direct-1' },
+			{ type: 'local', tag: 'dns-direct-2' }
+		]
+	},
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci({ dns_mode: 'none' }), {
+	wan_dns_servers: [ '202.96.128.86' ],
+	skip_ubus: true,
+	skip_network_uci: true
+});
+check(multi_loc.ok === true &&
+	multi_loc.config.dns.servers[0].type == 'udp' && multi_loc.config.dns.servers[0].server == '202.96.128.86' &&
+	multi_loc.config.dns.servers[1].type == 'udp' && multi_loc.config.dns.servers[1].server == '202.96.128.86',
+	'transform_config rewrites all type=local DNS servers to detected upstream DNS');
 
 // 14. Confirm fixtures are untouched byte-for-byte
 for (let name in fixture_names) {

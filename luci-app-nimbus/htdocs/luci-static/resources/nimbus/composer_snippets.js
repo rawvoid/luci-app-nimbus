@@ -935,8 +935,16 @@ function summarizeOutbound(item) {
 	return parts.join(' · ');
 }
 
-function summarizeDnsServer(item) {
+function summarizeDnsServer(item, upstreamDns) {
 	var c = (item && item.config && typeof item.config === 'object') ? item.config : {};
+	if (item && item.type === 'local') {
+		if (upstreamDns && upstreamDns.server) {
+			return upstreamDns.interface
+				? _('Auto upstream · %s (%s)').format(upstreamDns.server, upstreamDns.interface)
+				: _('Auto upstream · %s').format(upstreamDns.server);
+		}
+		return _('Auto upstream (waiting for interface DNS)');
+	}
 	if (item && item.type === 'fakeip') {
 		var ranges = [ c.inet4_range, c.inet6_range ].filter(Boolean);
 		return ranges.length ? ranges.join(', ') : '-';

@@ -85,7 +85,10 @@ function get_cfg() {
 		mock_counters: ov.mock_counters ?? null,
 		mock_service_list: ov.mock_service_list ?? null,
 		mock_core_info: ov.mock_core_info ?? null,
-		mock_core_check: ov.mock_core_check ?? null
+		mock_core_check: ov.mock_core_check ?? null,
+		resolv_auto_path: ov.resolv_auto_path ?? getenv('NIMBUS_RESOLV_AUTO_PATH') ?? null,
+		ubus_dump: ov.ubus_dump ?? null,
+		wan_dns_servers: ov.wan_dns_servers ?? null
 	};
 }
 
@@ -233,6 +236,14 @@ function build_worker_opts(cfg) {
 		opts.same_fs = cfg.same_fs;
 	if (cfg.skip_reload)
 		opts.skip_reload = true;
+	if (cfg.resolv_auto_path)
+		opts.resolv_auto_path = cfg.resolv_auto_path;
+	if (cfg.ubus_dump != null)
+		opts.ubus_dump = cfg.ubus_dump;
+	if (cfg.wan_dns_servers != null)
+		opts.wan_dns_servers = cfg.wan_dns_servers;
+	if (cfg.disable_ubus)
+		opts.skip_ubus = true;
 	return opts;
 }
 
@@ -283,6 +294,8 @@ function build_child_env(cfg) {
 		env.NIMBUS_SKIP_DNS_RELOAD = '1';
 	if (cfg.crontab_file)
 		env.NIMBUS_CRONTAB_FILE = cfg.crontab_file;
+	if (cfg.resolv_auto_path)
+		env.NIMBUS_RESOLV_AUTO_PATH = cfg.resolv_auto_path;
 	return env;
 }
 
@@ -515,7 +528,7 @@ function run_ucode_worker(req, cfg, op, worker_args, on_result, on_cleanup) {
 }
 
 function normalize_state_name(raw) {
-	if (raw == 'preparing' || raw == 'running' || raw == 'lockdown' || raw == 'stopped')
+	if (raw == 'preparing' || raw == 'waiting' || raw == 'running' || raw == 'lockdown' || raw == 'stopped')
 		return raw;
 	return 'stopped';
 }
@@ -543,7 +556,7 @@ function spawn_init_reload_reply(cfg, reply_once, ok_payload, make_err_extra) {
 				));
 				return;
 			}
-			reply_once(ok_payload);
+			reply_once({ ...ok_payload, state: next_state });
 		} catch (e) {
 			reply_once(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
 		}
@@ -828,6 +841,9 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 			tun_iface: null,
 			dns_mode: eff.dns_mode || d.mode || 'none',
 			dns_port: eff.dns_port ?? null,
+			local_dns_source: eff.local_dns_source || 'none',
+			local_dns_server: eff.local_dns_server ?? null,
+			local_dns_interface: eff.local_dns_interface ?? null,
 			inbound_sources: (type(eff.inbound_sources) == 'object')
 				? eff.inbound_sources
 				: { redirect: null, tproxy: null, tun: null },
@@ -1052,7 +1068,8 @@ const methods = {
 
 			let st_name = normalize_state_name(st?.state);
 			let cached_nftset = resolve_cached_nftset(cfg);
-			let need_nft = (st_name == 'running' || st_name == 'lockdown') && !cfg.skip_nft && !cfg.mock_counters;
+			let has_nft_table = (st_name == 'running' || st_name == 'lockdown' || (st_name == 'waiting' && st?.fail_open !== true));
+			let need_nft = has_nft_table && !cfg.skip_nft && !cfg.mock_counters;
 			let need_ver = core_installed && (core_ver == null) && !cfg.skip_core_probe;
 			let need_nftset = (cached_nftset == null);
 			let active_target = common.resolve_active_target(uci_cfg, {
@@ -1062,7 +1079,7 @@ const methods = {
 			let pre_composer = null;
 			let need_composer = false;
 			if (active_target.ok && active_target.kind == 'composer') {
-				if ((st_name == 'running' || st_name == 'lockdown') &&
+				if ((st_name == 'running' || st_name == 'lockdown' || st_name == 'waiting') &&
 					type(st?.composer) == 'object' &&
 					(!st.active_profile || st.active_profile == active_target.id)) {
 					pre_composer = st.composer;
@@ -1081,7 +1098,7 @@ const methods = {
 			};
 			let pre_access = null;
 			let need_access = false;
-			if ((st_name == 'running' || st_name == 'lockdown') && type(st?.access) == 'object' && exists(st.access, 'rule_count')) {
+			if ((st_name == 'running' || st_name == 'lockdown' || st_name == 'waiting') && type(st?.access) == 'object' && exists(st.access, 'rule_count')) {
 				pre_access = st.access;
 			} else {
 				let cached_acc = lu.try_get_cached_access_summary(uci_cfg, access_opts);
@@ -1430,7 +1447,7 @@ const methods = {
 
 					let st_file = fs.stat(target);
 					let st_run = common.read_state(cfg.state_file);
-					let active_svc = (st_run?.state == 'running' || st_run?.state == 'lockdown');
+					let active_svc = (st_run?.state == 'running' || st_run?.state == 'lockdown' || st_run?.state == 'waiting');
 					let reload_required = (active_svc && (used_as_active_profile || used_by_active_composer));
 
 					return {
@@ -2650,7 +2667,7 @@ const methods = {
 					}
 
 					let st_before = common.read_state(cfg.state_file) || {};
-					let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown');
+					let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
 					let svc_enabled = (cur_uci?.global?.enabled == '1');
 					let need_reload = (!cfg.skip_reload && svc_active && svc_enabled);
 
@@ -2789,7 +2806,7 @@ const methods = {
 				let new_slot_bin = common.resolve_slot_bin_path(active_ch, null, { bin_dir: bin_dir });
 				let new_bin_ok = (fs.stat(new_slot_bin)?.type == 'file' && fs.access(new_slot_bin, 'x'));
 				let st_before = common.read_state(cfg.state_file) || {};
-				let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown');
+				let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
 				let svc_enabled = (uci_cfg?.global?.enabled == '1');
 
 				if (!dir_changed || !svc_active || !svc_enabled || !new_bin_ok || cfg.skip_reload) {
@@ -2817,6 +2834,7 @@ const methods = {
 					return {
 						ok: true,
 						reloaded: true,
+						state: next_state,
 						core_missing: false
 					};
 				}, () => {
@@ -2869,6 +2887,41 @@ const methods = {
 			let p = uci_cfg?.proxy || {};
 			let d = uci_cfg?.dns || {};
 
+			let ubus_dump = cfg.ubus_dump;
+			if (ubus_dump == null && !cfg.disable_ubus) {
+				let conn = get_ubus_conn(cfg);
+				if (conn) {
+					try {
+						ubus_dump = conn.call('network.interface', 'dump');
+					} catch (e) {
+						ubus_dump = null;
+					}
+					if (ubus_dump == null) {
+						try {
+							shared_ubus.disconnect();
+						} catch (e) {
+						}
+						shared_ubus = null;
+						conn = get_ubus_conn(cfg);
+						if (conn) {
+							try {
+								ubus_dump = conn.call('network.interface', 'dump');
+							} catch (e) {
+								ubus_dump = null;
+							}
+						}
+					}
+				}
+			}
+			let up_dns = cb.resolve_wan_upstream_dns(uci_cfg, {
+				uci_confdir: cfg.uci_confdir,
+				uci_savedir: cfg.uci_savedir,
+				ubus_dump: ubus_dump,
+				skip_ubus: true,
+				resolv_auto_path: cfg.resolv_auto_path,
+				wan_dns_servers: cfg.wan_dns_servers
+			});
+
 			return {
 				ok: true,
 				id: resolved.id,
@@ -2886,6 +2939,11 @@ const methods = {
 					tproxy_port: parse_int_range(p.tproxy_port, 1, 65535) ?? common.DEFAULT_TPROXY_PORT,
 					dns_mode: d.mode || 'none',
 					singbox_dns_port: parse_int_range(d.singbox_dns_port, 1, 65535) ?? common.DEFAULT_DNS_PORT
+				},
+				upstream_dns: {
+					server: up_dns?.server ?? null,
+					interface: up_dns?.interface ?? null,
+					side_lan_risk: (up_dns?.side_lan_risk === true)
 				}
 			};
 		}
@@ -3177,7 +3235,7 @@ const methods = {
 					}
 
 					let st_before = common.read_state(cfg.state_file) || {};
-					let active_svc = (st_before.state == 'running' || st_before.state == 'lockdown');
+					let active_svc = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
 					let need_reload = (want_reload && active_svc && is_active);
 
 					if (!need_reload) {

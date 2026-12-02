@@ -347,6 +347,7 @@ function renderWorkspace(opts) {
 		dns_mode: 'none',
 		singbox_dns_port: 5353
 	};
+	var upstreamDns = initComp.upstream_dns || null;
 
 	var savedExists = Boolean(initComp.exists);
 	var savedMtime = initComp.mtime || null;
@@ -612,7 +613,9 @@ function renderWorkspace(opts) {
 			setBeforeUnload(false);
 
 			if (!saveOpts || !saveOpts.silentSuccess) {
-				if (reload && res.reloaded)
+				if (reload && res.reloaded && res.state === 'waiting')
+					ui.addNotification(null, E('p', _('Composer "%s" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(composerName)), 'warning');
+				else if (reload && res.reloaded)
 					nimbusApi.notifySuccess(_('Composer "%s" saved, validated, and applied.').format(composerName));
 				else if (reload && !isActive)
 					nimbusApi.notifySuccess(_('Composer "%s" saved and validated. Select it as Active Configuration in Settings to apply.').format(composerName));
@@ -673,6 +676,8 @@ function renderWorkspace(opts) {
 				profiles = res.profiles.slice();
 			if (res.auto_inbounds)
 				autoInbounds = res.auto_inbounds;
+			if (res.upstream_dns !== undefined)
+				upstreamDns = res.upstream_dns || null;
 			savedExists = Boolean(res.exists);
 			savedMtime = res.mtime || null;
 			syncOverrideTextFromDraft();
@@ -1823,6 +1828,29 @@ function renderWorkspace(opts) {
 			])
 			: null;
 
+		var typeHintEl = (typeof cfg.typeHintFn === 'function')
+			? E('div', { 'class': 'cbi-value-description', 'style': 'display:none;' })
+			: null;
+
+		function syncTypeHint() {
+			if (!typeHintEl)
+				return;
+			var hint = cfg.typeHintFn(typeCombo.input.value.trim());
+			if (hint) {
+				typeHintEl.style.display = '';
+				dom.content(typeHintEl, hint);
+			} else {
+				typeHintEl.style.display = 'none';
+				dom.content(typeHintEl, '');
+			}
+		}
+
+		if (typeHintEl) {
+			typeCombo.input.addEventListener('input', syncTypeHint);
+			typeCombo.input.addEventListener('change', syncTypeHint);
+			syncTypeHint();
+		}
+
 		function syncFormatVisibility() {
 			if (!cfg.showFormat || !formatRow)
 				return;
@@ -1848,6 +1876,7 @@ function renderWorkspace(opts) {
 				if (cfg.showFormat && formatCombo)
 					formatCombo.input.value = snip.format || '';
 				syncFormatVisibility();
+				syncTypeHint();
 				if (!isEdit && (!tagInput.value.trim() || tagInput.value === lastSnipTag)) {
 					tagInput.value = snip.tag || '';
 					lastSnipTag = tagInput.value;
@@ -1913,7 +1942,7 @@ function renderWorkspace(opts) {
 			]),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Type')),
-				E('div', { 'class': 'cbi-value-field' }, typeCombo.container)
+				E('div', { 'class': 'cbi-value-field' }, typeHintEl ? [ typeCombo.container, typeHintEl ] : typeCombo.container)
 			])
 		];
 		if (formatRow)
@@ -2448,6 +2477,21 @@ function renderWorkspace(opts) {
 			])
 		]);
 
+		function formatDnsTypeHint(t) {
+			if (t !== 'local')
+				return null;
+			if (upstreamDns && upstreamDns.server) {
+				var target = upstreamDns.interface
+					? '%s (%s)'.format(upstreamDns.server, upstreamDns.interface)
+					: upstreamDns.server;
+				var text = _('Automatically follows OpenWrt upstream DNS: %s (auto-reloads on ISP DNS changes via hotplug).').format(target);
+				if (upstreamDns.side_lan_risk)
+					text += ' ' + _('Side-router notice: upstream DNS is in the LAN subnet; ensure your main router does not forward DNS back to this device.');
+				return text;
+			}
+			return _('Automatically follows OpenWrt upstream DNS. No upstream DNS is detected yet; service will wait until network interfaces obtain DNS.');
+		}
+
 		// Section A: DNS Servers
 		var srvHeader = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;' }, [
 			E('h3', { 'style': 'margin:0;' }, _('DNS Servers')),
@@ -2464,7 +2508,8 @@ function renderWorkspace(opts) {
 						defaultType: 'udp',
 						typeSuggestions: snippets.DNS_SERVER_TYPES,
 						snippets: snippets.DNS_SERVER_SNIPPETS,
-						tagPlaceholder: 'dns-cn'
+						tagPlaceholder: 'dns-cn',
+						typeHintFn: formatDnsTypeHint
 					});
 				}
 			}, _('Add DNS Server'))
@@ -2500,7 +2545,7 @@ function renderWorkspace(opts) {
 					E('td', { 'class': 'td' }, enCb),
 					E('td', { 'class': 'td' }, E('code', {}, srv.tag || '-')),
 					E('td', { 'class': 'td' }, srv.type || '-'),
-					E('td', { 'class': 'td' }, snippets.summarizeDnsServer(srv)),
+					E('td', { 'class': 'td' }, snippets.summarizeDnsServer(srv, upstreamDns)),
 					E('td', { 'class': 'td' }, srv.remark || '-'),
 					E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, [
 						E('button', {
@@ -2516,7 +2561,8 @@ function renderWorkspace(opts) {
 									defaultType: 'udp',
 									typeSuggestions: snippets.DNS_SERVER_TYPES,
 									snippets: snippets.DNS_SERVER_SNIPPETS,
-									tagPlaceholder: 'dns-cn'
+									tagPlaceholder: 'dns-cn',
+									typeHintFn: formatDnsTypeHint
 								});
 							}
 						}, _('Edit')),
@@ -3059,6 +3105,8 @@ function renderWorkspace(opts) {
 				if (freshComposerData && typeof freshComposerData === 'object') {
 					if (freshComposerData.auto_inbounds)
 						autoInbounds = freshComposerData.auto_inbounds;
+					if (freshComposerData.upstream_dns !== undefined)
+						upstreamDns = freshComposerData.upstream_dns || null;
 					isActive = Boolean(freshComposerData.active);
 					if (!dirty) {
 						composerName = freshComposerData.name || composerName;

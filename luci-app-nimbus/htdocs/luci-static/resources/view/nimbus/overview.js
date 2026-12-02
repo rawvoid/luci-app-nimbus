@@ -11,6 +11,8 @@ function renderStateBadge(state) {
 		return E('span', { 'class': 'label' }, _('Running'));
 	case 'preparing':
 		return E('span', { 'class': 'label notice' }, _('Preparing'));
+	case 'waiting':
+		return E('span', { 'class': 'label notice' }, _('Waiting for Upstream DNS'));
 	case 'lockdown':
 		return E('strong', {}, _('Lockdown'));
 	default:
@@ -134,6 +136,8 @@ return view.extend({
 					nimbusApi.notifyError(res);
 				else if ((action === 'start' || action === 'restart') && res && res.state === 'stopped')
 					ui.addNotification(null, E('p', _('Service did not start because it is disabled in Settings (global.enabled).')), 'warning');
+				else if (action !== 'stop' && res && res.state === 'waiting')
+					ui.addNotification(null, E('p', _('Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS.')), 'info');
 				else
 					nimbusApi.notifySuccess(_('Service action "%s" completed.').format(action));
 				return refreshStatus();
@@ -163,6 +167,27 @@ return view.extend({
 			var eff = st.effective || {};
 			var core = st.core || {};
 			var isLockdownDns = (st.state === 'lockdown' && eff.dns_mode === 'singbox');
+			var isWaiting = (st.state === 'waiting');
+
+			if (isWaiting) {
+				var waitChildren = [
+					E('strong', {}, _('Waiting for Upstream DNS: ')),
+					E('span', {}, _('Active configuration uses "local" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available.'))
+				];
+				if (!st.fail_open) {
+					waitChildren.push(E('div', { 'style': 'margin-top:6px;' }, [
+						E('strong', {}, _('Fail-Closed Guard Active: ')),
+						E('span', {}, _('Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible.'))
+					]));
+					if (eff.dns_mode === 'singbox') {
+						waitChildren.push(E('div', { 'style': 'margin-top:6px;' }, [
+							E('strong', {}, _('Router DNS Notice: ')),
+							E('span', {}, _('DNS mode is set to "singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
+						]));
+					}
+				}
+				nodes.push(E('div', { 'class': 'alert-message warning' }, waitChildren));
+			}
 
 			if (st.state === 'lockdown') {
 				var lockChildren = [
@@ -212,7 +237,11 @@ return view.extend({
 			}
 
 			var extraWarnings = (st.warnings || []).filter(function(w) {
-				return !(isLockdownDns && String(w).indexOf('LOCKDOWN active while dns.mode="singbox"') >= 0);
+				if (isLockdownDns && String(w).indexOf('LOCKDOWN active while dns.mode="singbox"') >= 0)
+					return false;
+				if (isWaiting && String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
+					return false;
+				return true;
 			});
 			if (extraWarnings.length > 0) {
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
@@ -368,17 +397,32 @@ return view.extend({
 				acc.domain_count || 0
 			);
 
+			var upstreamDnsText = null;
+			if (st.state === 'running' && eff.local_dns_source === 'wan' && eff.local_dns_server) {
+				upstreamDnsText = eff.local_dns_interface
+					? '%s (%s)'.format(eff.local_dns_server, eff.local_dns_interface)
+					: eff.local_dns_server;
+			} else if (st.state === 'waiting') {
+				upstreamDnsText = _('Waiting for OpenWrt interface DNS');
+			}
+
+			var dpRows = [
+				[ _('TCP Redirect Port'), fmtPortSource(eff.redirect_port, src.redirect) ],
+				[ _('UDP TPROXY Port'), fmtPortSource(eff.tproxy_port, src.tproxy) ],
+				[ _('Outbound Mark'), eff.outbound_mark || '-' ],
+				[ _('Router Outbound Proxy'), proxyLocalText ],
+				[ _('DNS Takeover'), dnsText ]
+			];
+			if (upstreamDnsText)
+				dpRows.push([ _('Upstream Direct DNS'), upstreamDnsText ]);
+			dpRows.push(
+				[ _('Fake-IP Ranges'), fakeipParts.length ? fakeipParts.join(' | ') : _('None detected') ],
+				[ _('Access Control'), accessText ]
+			);
+
 			dom.content(dataplaneBox, [
 				E('h3', {}, _('Effective Data Plane & Access Control')),
-				renderKeyValueRows([
-					[ _('TCP Redirect Port'), fmtPortSource(eff.redirect_port, src.redirect) ],
-					[ _('UDP TPROXY Port'), fmtPortSource(eff.tproxy_port, src.tproxy) ],
-					[ _('Outbound Mark'), eff.outbound_mark || '-' ],
-					[ _('Router Outbound Proxy'), proxyLocalText ],
-					[ _('DNS Takeover'), dnsText ],
-					[ _('Fake-IP Ranges'), fakeipParts.length ? fakeipParts.join(' | ') : _('None detected') ],
-					[ _('Access Control'), accessText ]
-				])
+				renderKeyValueRows(dpRows)
 			]);
 		}
 

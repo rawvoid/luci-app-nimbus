@@ -146,6 +146,15 @@ msgstr ""
 msgid "Route & Rule Sets"
 msgstr ""
 
+msgid "Automatically follows OpenWrt upstream DNS: %s (auto-reloads on ISP DNS changes via hotplug)."
+msgstr ""
+
+msgid "Side-router notice: upstream DNS is in the LAN subnet; ensure your main router does not forward DNS back to this device."
+msgstr ""
+
+msgid "Automatically follows OpenWrt upstream DNS. No upstream DNS is detected yet; service will wait until network interfaces obtain DNS."
+msgstr ""
+
 msgid "Override"
 msgstr ""
 
@@ -779,6 +788,9 @@ msgstr ""
 msgid "Auto Best"
 msgstr ""
 
+msgid "Upstream Direct DNS"
+msgstr ""
+
 msgid "udp (223.5.5.5)"
 msgstr ""
 
@@ -801,6 +813,15 @@ msgid "fakeip (1.14)"
 msgstr ""
 
 msgid "Fake-IP Pool"
+msgstr ""
+
+msgid "Auto upstream · %s (%s)"
+msgstr ""
+
+msgid "Auto upstream · %s"
+msgstr ""
+
+msgid "Auto upstream (waiting for interface DNS)"
 msgstr ""
 
 msgid "China Rule Set -> dns-cn"
@@ -2144,31 +2165,28 @@ msgstr ""
 msgid "DNS upstream entry cannot be empty or contain spaces."
 msgstr ""
 
-msgid "Local DNS (\"local\") Handling"
+msgid "Waiting for Upstream DNS"
 msgstr ""
 
-msgid "How to rewrite sing-box DNS servers of type \"local\" when dnsmasq forwards to sing-box or Router Outbound Proxy is enabled, preventing DNS loops."
+msgid "Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS."
 msgstr ""
 
-msgid "Auto-detect WAN DNS (Fallback to Direct DNS)"
+msgid "Waiting for Upstream DNS: "
 msgstr ""
 
-msgid "Always Use Configured Direct DNS"
+msgid "Active configuration uses \"local\" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available."
 msgstr ""
 
-msgid "Strict Reject (\"local\" Not Allowed)"
+msgid "Fail-Closed Guard Active: "
 msgstr ""
 
-msgid "Manual / Fallback Direct DNS"
+msgid "Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
 msgstr ""
 
-msgid "Non-loopback direct DNS IP used when policy is \"fallback\", or when no safe WAN DNS is available yet. Leave empty to require WAN DNS."
+msgid "Waiting for OpenWrt interface DNS"
 msgstr ""
 
-msgid "Direct DNS server IP is required when policy is set to always use fallback."
-msgstr ""
-
-msgid "Direct DNS server IP must not be a loopback or unspecified address."
+msgid "Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces."
 msgstr ""
 
 msgid "Hijack LAN External DNS (Port 53)"
@@ -2421,4 +2439,13 @@ msgid "Directory storing sing-box-stable and sing-box-prerelease (may point to e
 msgstr ""
 
 msgid "Maintain Stable and Prerelease sing-box cores side-by-side, switch the active version safely, or install via GitHub and local .tar.gz / binary uploads."
+msgstr ""
+
+msgid "Composer \"%s\" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available."
+msgstr ""
+
+msgid "Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available."
+msgstr ""
+
+msgid "Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available."
 msgstr ""

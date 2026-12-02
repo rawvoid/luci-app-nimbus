@@ -258,7 +258,8 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	let options = opts || {};
 	let g = uci_cfg?.global || {};
 	let topology = (g.topology == 'side') ? 'side' : 'main';
-	let ipv6_enable = (g.ipv6_enable != '0' && options.ipv6_enable !== false);
+	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
+	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
 	let lan_names = to_name_list(g.lan_interfaces, [ 'lan' ]);
 	let wan_names = to_name_list(g.wan_interfaces, [ 'wan', 'wan6' ]);
 
@@ -307,6 +308,9 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 					let ipb = iptoarr('' + (a6?.address ?? ''));
 					if (ipb && length(ipb) == 16)
 						own_ips[arrtoip(ipb)] = true;
+					let locb = iptoarr('' + (a6?.['local-address']?.address ?? ''));
+					if (locb && length(locb) == 16)
+						own_ips[arrtoip(locb)] = true;
 				}
 			}
 		}
@@ -342,45 +346,71 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	}
 
 	let candidates = [];
+	let seen_cand = {};
+	function add_candidate(raw_ip, iface_name) {
+		let s = trim('' + (raw_ip ?? ''));
+		if (length(s) == 0 || exists(seen_cand, s))
+			return;
+		seen_cand[s] = true;
+		push(candidates, { ip: s, iface: iface_name || null });
+	}
+
 	if (type(options.wan_dns_servers) == 'array') {
 		for (let c in options.wan_dns_servers)
-			push_unique(candidates, '' + c);
+			add_candidate(c, options.wan_dns_interface || 'wan');
 	} else {
-		for (let wname in wan_names) {
-			let uitem = ubus_ifaces[wname];
+		let primary_ifaces = (topology == 'side') ? [ ...lan_names, ...wan_names ] : wan_names;
+		for (let pname in primary_ifaces) {
+			let uitem = ubus_ifaces[pname];
+			if (uitem?.up !== true)
+				continue;
 			if (type(uitem?.['dns-server']) == 'array') {
 				for (let ds in uitem['dns-server'])
-					push_unique(candidates, '' + ds);
+					add_candidate(ds, pname);
 			}
 		}
 		for (let ifname, uitem in ubus_ifaces) {
-			if (ifname == 'loopback' || index(wan_names, ifname) >= 0)
+			if (ifname == 'loopback' || index(primary_ifaces, ifname) >= 0)
 				continue;
-			if (!(topology == 'side' && index(lan_names, ifname) >= 0) && uitem?.up !== true)
+			if (topology != 'side' && index(lan_names, ifname) >= 0)
 				continue;
 			if (uitem?.up === true && type(uitem?.['dns-server']) == 'array') {
 				for (let ds in uitem['dns-server'])
-					push_unique(candidates, '' + ds);
+					add_candidate(ds, ifname);
 			}
 		}
 		let resolv_path = options.resolv_auto_path || '/tmp/resolv.conf.d/resolv.conf.auto';
 		let rtxt = fs.readfile(resolv_path);
 		if (type(rtxt) == 'string') {
+			let cur_iface = null;
 			for (let line in split(rtxt, '\n')) {
-				let m = match(trim(line), /^nameserver[ \t]+([^ \t\r\n#;]+)/);
-				if (m)
-					push_unique(candidates, m[1]);
+				let tline = trim(line);
+				let mi = match(tline, /^#[ \t]*Interface[ \t]+([^ \t\r\n]+)/);
+				if (mi) {
+					cur_iface = mi[1];
+					continue;
+				}
+				let m = match(tline, /^nameserver[ \t]+([^ \t\r\n#;]+)/);
+				if (m) {
+					if (topology != 'side' && cur_iface && index(lan_names, cur_iface) >= 0)
+						continue;
+					if (cur_iface && exists(ubus_ifaces, cur_iface) && ubus_ifaces[cur_iface]?.up !== true)
+						continue;
+					add_candidate(m[1], cur_iface || 'resolv.conf.auto');
+				}
 			}
 		}
 	}
 
-	let ipv4_enable = (g.ipv4_enable != '0');
 	let safe_v4 = [];
 	let safe_v6 = [];
+	let iface_by_ip = {};
 	for (let cand in candidates) {
-		let v = validate_upstream_ip(cand, own_ips, ipv6_enable, ipv4_enable);
+		let v = validate_upstream_ip(cand.ip, own_ips, ipv6_enable, ipv4_enable);
 		if (!v)
 			continue;
+		if (!exists(iface_by_ip, v.ip) && cand.iface)
+			iface_by_ip[v.ip] = cand.iface;
 		if (v.family == 4)
 			push_unique(safe_v4, v.ip);
 		else
@@ -388,6 +418,7 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	}
 
 	let chosen = (length(safe_v4) > 0) ? safe_v4[0] : ((length(safe_v6) > 0) ? safe_v6[0] : null);
+	let chosen_iface = chosen ? (iface_by_ip[chosen] ?? null) : null;
 	let side_lan_risk = false;
 	if (topology == 'side' && chosen) {
 		let cb = iptoarr(chosen);
@@ -403,6 +434,7 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 
 	return {
 		server: chosen,
+		interface: chosen_iface,
 		candidates_v4: safe_v4,
 		candidates_v6: safe_v6,
 		side_lan_risk: side_lan_risk
@@ -1183,10 +1215,12 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			cfg.dns.rules = remap_rules_recursive(cfg.dns.rules, stripped_tags, rep_tags);
 	}
 
-	// Step 4: local DNS inbound & DNS loop prevention (when dns.mode == 'singbox' or global.proxy_local == '1')
+	// Step 4: local DNS inbound & automatic upstream DNS resolution (all dns.mode)
 	let effective_dns_port = null;
 	let local_dns_source = 'none';
 	let local_dns_server = null;
+	let local_dns_interface = null;
+	let waiting_upstream = false;
 	let dns_mode = d.mode || 'none';
 	let hijack_lan_dns = (d.hijack_lan_dns == '1' || d.hijack_lan_dns === 1 || d.hijack_lan_dns === true);
 	if (hijack_lan_dns && dns_mode == 'none') {
@@ -1204,7 +1238,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		);
 	}
 
-	if ((dns_mode == 'singbox' || proxy_local) && type(dns_servers) == 'array' && length(dns_servers) > 0) {
+	if (type(dns_servers) == 'array' && length(dns_servers) > 0) {
 		let local_servers = [];
 		for (let srv in dns_servers) {
 			if (type(srv) == 'object' && (srv.type == 'local' || srv.address == 'local'))
@@ -1212,68 +1246,29 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		}
 
 		if (length(local_servers) > 0) {
-			let local_policy = lc(trim('' + (d.local_dns_policy || 'auto')));
-			if (local_policy != 'auto' && local_policy != 'fallback' && local_policy != 'reject')
-				local_policy = 'auto';
-
-			if (local_policy == 'reject') {
-				let loop_msg = (dns_mode == 'singbox')
-					? 'dns.servers contains type "local" upstream which causes a DNS loopback loop with dnsmasq when dns.mode="singbox"'
-					: 'dns.servers contains type "local" upstream which causes an output_udp/dnsmasq bootstrap loop when global.proxy_local="1"';
-				push(warnings, loop_msg);
-				return fail(common.ERR_VALIDATE_FAILED, loop_msg, warnings);
-			}
-
-			let raw_fb = exists(d, 'local_fallback_server') ? trim('' + (d.local_fallback_server ?? '')) : '223.5.5.5';
-			let fb_res = null;
-			if (length(raw_fb) > 0) {
-				fb_res = validate_upstream_ip(raw_fb, null, ipv6_enable, ipv4_enable);
-				if (!fb_res) {
-					return fail(common.ERR_VALIDATE_FAILED,
-						sprintf('dns.local_fallback_server "%s" is not a valid non-loopback unicast IP for current IPv4/IPv6 settings', raw_fb),
-						warnings);
-				}
-			}
-
-			if (local_policy == 'fallback') {
-				if (!fb_res)
-					return fail(common.ERR_VALIDATE_FAILED,
-						'dns.local_fallback_server is required when dns.local_dns_policy="fallback"',
-						warnings);
-				local_dns_server = fb_res.ip;
-				local_dns_source = 'fallback';
-				push(warnings, sprintf('rewrote "local" DNS server(s) to configured direct DNS "%s"', local_dns_server));
-			} else {
-				let wan_res = resolve_wan_upstream_dns(uci_cfg, options);
-				if (wan_res.server) {
-					local_dns_server = wan_res.server;
-					local_dns_source = 'wan';
-					push(warnings, sprintf('rewrote "local" DNS server(s) to detected WAN upstream "%s"', local_dns_server));
-					if (wan_res.side_lan_risk) {
-						push(warnings, sprintf(
-							'side-router mode uses LAN-subnet upstream DNS "%s"; ensure your main router DNS does not forward back to this device to avoid a DNS loop',
-							local_dns_server));
-					}
-				} else if (fb_res) {
-					local_dns_server = fb_res.ip;
-					local_dns_source = 'fallback';
+			let wan_res = resolve_wan_upstream_dns(uci_cfg, options);
+			if (wan_res.server) {
+				local_dns_server = wan_res.server;
+				local_dns_interface = wan_res.interface;
+				local_dns_source = 'wan';
+				if (wan_res.side_lan_risk) {
 					push(warnings, sprintf(
-						'no safe non-loopback WAN DNS detected; using fallback DNS "%s" for "local" server(s)',
+						'side-router mode uses LAN-subnet upstream DNS "%s"; ensure your main router DNS does not forward back to this device to avoid a DNS loop, or configure a static DNS server',
 						local_dns_server));
-				} else {
-					let loop_msg = 'dns.servers contains type "local" upstream, no safe non-loopback WAN DNS was found, and dns.local_fallback_server is empty';
-					push(warnings, loop_msg);
-					return fail(common.ERR_VALIDATE_FAILED, loop_msg, warnings);
 				}
-			}
-
-			for (let srv in local_servers) {
-				srv.type = 'udp';
-				srv.server = local_dns_server;
-				delete srv.address;
-				delete srv.prefer_go;
-				delete srv.address_resolver;
-				delete srv.strategy;
+				for (let srv in local_servers) {
+					srv.type = 'udp';
+					srv.server = local_dns_server;
+					delete srv.address;
+					delete srv.prefer_go;
+					delete srv.address_resolver;
+					delete srv.strategy;
+				}
+			} else {
+				local_dns_source = 'pending';
+				waiting_upstream = true;
+				push(warnings,
+					'No upstream DNS detected from OpenWrt network interfaces yet; service will wait until an upstream interface provides DNS');
 			}
 		}
 	}
@@ -1431,6 +1426,8 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			effective_dns_port: effective_dns_port,
 			local_dns_source: local_dns_source,
 			local_dns_server: local_dns_server,
+			local_dns_interface: local_dns_interface,
+			waiting_upstream: waiting_upstream,
 			inbound_sources: inbound_sources,
 			fakeip: {
 				ipv4: fakeip_res.ipv4,
@@ -1613,6 +1610,18 @@ function build_config(opts) {
 	if (validate_only) {
 		fs.unlink(tmp_path);
 		return tr;
+	}
+
+	if (tr.context.waiting_upstream === true) {
+		fs.unlink(tmp_path);
+		return {
+			ok: false,
+			code: common.ERR_WAIT_UPSTREAM,
+			waiting_upstream: true,
+			error: 'waiting for upstream DNS from OpenWrt network interfaces',
+			context: tr.context,
+			warnings: tr.context.warnings || []
+		};
 	}
 
 	if (!fs.chmod(tmp_path, 0600) || !fs.rename(tmp_path, output_path)) {

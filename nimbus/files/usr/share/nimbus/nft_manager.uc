@@ -1433,7 +1433,7 @@ function generate_rules(opts) {
 					}
 				}
 				if (has_dom_bypass)
-					raw_direct_dns = options.direct_dns_server ?? (exists(d, 'local_fallback_server') ? d.local_fallback_server : '223.5.5.5');
+					raw_direct_dns = options.direct_dns_server ?? null;
 			}
 		}
 		if (type(raw_direct_dns) == 'string')

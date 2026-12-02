@@ -69,9 +69,7 @@ function make_composer_uci(active_id) {
 		},
 		dns: {
 			mode: 'none',
-			singbox_dns_port: '5353',
-			local_dns_policy: 'auto',
-			local_fallback_server: '223.5.5.5'
+			singbox_dns_port: '5353'
 		},
 		core: {
 			bin_path: singbox_bin

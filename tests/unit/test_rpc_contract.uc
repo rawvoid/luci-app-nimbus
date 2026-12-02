@@ -1868,4 +1868,66 @@ let rm_inactive = call_rpc('core_remove', { channel: 'stable' });
 check(rm_inactive.ok === true && fs.stat(rpc_dual_dir + '/sing-box-stable') == null,
 	'core_remove deletes inactive slot binary');
 
+// 15. Verify composer_get upstream_dns summary and waiting state status/service_action contract
+rpc_cfg.wan_dns_servers = [ '202.96.128.86' ];
+let cg_up = call_rpc('composer_get', { section_id: cc_main.section_id });
+check(cg_up.ok === true && type(cg_up.upstream_dns) == 'object' &&
+	cg_up.upstream_dns.server == '202.96.128.86' &&
+	cg_up.upstream_dns.interface == 'wan' &&
+	cg_up.upstream_dns.side_lan_risk === false,
+	'composer_get returns upstream_dns summary with server, interface, and side_lan_risk');
+
+check(common.write_state({
+	state: 'waiting',
+	fail_open: false,
+	effective: {
+		dns_mode: 'singbox',
+		local_dns_source: 'pending',
+		local_dns_server: null,
+		local_dns_interface: null
+	},
+	warnings: [ 'No upstream DNS detected from OpenWrt network interfaces yet' ],
+	last_error: null
+}, state_file), 'seed waiting state for status/service_action check');
+
+let st_wait_rpc = call_rpc('status', {});
+check(st_wait_rpc.ok === true && st_wait_rpc.state == 'waiting' &&
+	st_wait_rpc.effective?.local_dns_source == 'pending' &&
+	st_wait_rpc.effective?.local_dns_server == null &&
+	st_wait_rpc.effective?.local_dns_interface == null,
+	'status exposes waiting state and effective.local_dns_* fields');
+
+check(common.atomic_write(init_script,
+	'#!/bin/sh\nprintf \'{"state":"waiting","last_error":null,"warnings":[]}\\n\' > "' + state_file + '"\nexit 0\n',
+	0755), 'write mock init script returning waiting state');
+let sa_wait = call_rpc('service_action', { action: 'start' });
+check(sa_wait.ok === true && sa_wait.state == 'waiting',
+	'service_action(start) returns ok=true with state=waiting when upstream DNS is not ready');
+
+check(common.write_state({
+	state: 'waiting',
+	fail_open: true,
+	effective: { dns_mode: 'none', local_dns_source: 'pending', local_dns_server: null, local_dns_interface: null },
+	access: { enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', rule_count: 0, device_count: 0, source_count: 0, v4_count: 0, v6_count: 0, domain_count: 0, dnsmasq_nftset: true },
+	warnings: [],
+	last_error: null
+}, state_file), 'seed fail_open=true waiting state');
+let saved_skip_nft = rpc_cfg.skip_nft;
+let saved_mock_cnt = rpc_cfg.mock_counters;
+rpc_cfg.skip_nft = false;
+rpc_cfg.mock_counters = null;
+let st_wait_fo_rpc = call_rpc('status', {});
+rpc_cfg.skip_nft = saved_skip_nft;
+rpc_cfg.mock_counters = saved_mock_cnt;
+check(st_wait_fo_rpc.ok === true && st_wait_fo_rpc.state == 'waiting' &&
+	st_wait_fo_rpc.counters?.lockdown_rejected_packets == 0,
+	'status returns waiting with fail_open=true cleanly without requiring nft table');
+
+check(common.atomic_write(init_script,
+	'#!/bin/sh\nprintf \'{"state":"stopped","last_error":null,"warnings":[]}\\n\' > "' + state_file + '"\nexit 0\n',
+	0755), 'write mock init script returning stopped state');
+let sa_stop_wait = call_rpc('service_action', { action: 'stop' });
+check(sa_stop_wait.ok === true && sa_stop_wait.state == 'stopped',
+	'service_action(stop) cleanly transitions waiting -> stopped');
+
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

@@ -39,7 +39,7 @@
 ## 2. 服务状态与控制接口
 
 ### 2.1 `status`（只读，缓存未命中/运行态探测异步非阻塞派发）
-聚合 `/var/run/nimbus/state.json`（`0600`，不含明文密钥）、`/var/run/nimbus/access_cache.json`（`0600`）、`/var/run/nimbus/sing-box.pid`、`/proc/<pid>/status`；当服务处于运行/`lockdown` 态或缓存未命中需探测 `nft -j list counters table inet nimbus`、内核版本、`dnsmasq` 能力与访问控制摘要时，自动通过 `uloop.process` 派发 `rpc_worker.uc` 异步执行。
+聚合 `/var/run/nimbus/state.json`（`0600`，不含明文密钥）、`/var/run/nimbus/access_cache.json`（`0600`）、`/var/run/nimbus/sing-box.pid`、`/proc/<pid>/status`；当服务处于 `running`、`lockdown` 或 `fail_open='0'` 的 `waiting` 态，或缓存未命中需探测 `nft -j list counters table inet nimbus`、内核版本、`dnsmasq` 能力与访问控制摘要时，自动通过 `uloop.process` 派发 `rpc_worker.uc` 异步执行。
 
 - **请求**：`{}`
 - **响应**：
@@ -86,6 +86,9 @@
     "tun_iface": null,
     "dns_mode": "singbox",
     "dns_port": 5353,
+    "local_dns_source": "wan",
+    "local_dns_server": "202.96.128.86",
+    "local_dns_interface": "wan",
     "inbound_sources": {
       "redirect": "auto",
       "tproxy": "user",
@@ -145,7 +148,7 @@
   "warnings": []
 }
 ```
-> `state` 枚举值：`"stopped"` | `"preparing"` | `"running"` | `"lockdown"`。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`status`（只读）不返回明文 API `secret`。v1.0 中 `proxy_mode` 固定为 `"tproxy_redirect"`，`effective.tun_iface`、`effective.inbound_sources.tun` 与 `counters.tun_packets`/`tun_bytes` 保持 `null`/`0`（预留供 v1.1 扩展）。
+> `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。v1.0 中 `proxy_mode` 固定为 `"tproxy_redirect"`，`effective.tun_iface`、`effective.inbound_sources.tun` 与 `counters.tun_packets`/`tun_bytes` 保持 `null`/`0`（预留供 v1.1 扩展）。
 
 ### 2.2 `api_secret`（写）
 仅在前端用户点击“打开 / 复制控制面板连接配置”时按需调用，从 `/var/run/nimbus/config.json`（`0600`）实时读取探测到的明文 API `secret`。
@@ -170,7 +173,7 @@
 }
 ```
 > `action` 枚举值：`"start"` | `"stop"` | `"restart"` | `"reload"`。
-- **响应**：`{ "ok": true, "state": "running" }`（若因配置或内核失败切入 `lockdown`，返回 `ok: false, code: "E_VALIDATE_FAILED", state: "lockdown", error: "..."`）。
+- **响应**：`{ "ok": true, "state": "running" }`（若因配置使用 `type: "local"` 而上游 DNS 尚未就绪进入等待态，返回 `{ "ok": true, "state": "waiting" }`；若因配置或内核失败切入 `lockdown`，返回 `ok: false, code: "E_VALIDATE_FAILED", state: "lockdown", error: "..."`）。
 
 ### 2.4 `log_read`（只读）
 读取 `/var/log/nimbus.log` 尾部日志。
@@ -283,7 +286,7 @@
   1. 根据关联 `config profile` 的 `as_config` 属性执行格式校验：`as_config='1'` 时要求合法顶层 JSON 对象；`as_config='0'` 时允许合法 JSON 对象或非空出站数组，并校验可提取出有效出站条目；
   2. 当 `validate != false` 且 `sing-box` 二进制存在时：若 `as_config='1'`，走 `config_builder.uc` 在隔离目录 `-D /tmp/nimbus-check-dir` 执行 `sing-box check`；若当前生效配置为 `config composer` 且启用了该节点源，亦执行该编排配置的完整 Stage A + Stage B 合成校验；失败时拒绝落盘并返回详细报错；
   3. 原子写入 `/etc/nimbus/profiles/<filename>`（若 `from_upload=true`，完成后清理临时上传文件）；
-  4. 若该文件正是当前激活配置（或被当前激活的编排配置启用为节点源）且服务处于 `running` 或 `lockdown` 态，返回 `reload_required: true`。
+  4. 若该文件正是当前激活配置（或被当前激活的编排配置启用为节点源）且服务处于 `running`、`lockdown` 或 `waiting` 态，返回 `reload_required: true`。
 - **响应**：
 ```json
 {
@@ -424,6 +427,11 @@
     "tproxy_port": 7892,
     "dns_mode": "none",
     "singbox_dns_port": 5353
+  },
+  "upstream_dns": {
+    "server": "202.96.128.86",
+    "interface": "wan",
+    "side_lan_risk": false
   }
 }
 ```
@@ -511,7 +519,7 @@
 ```
 
 ### 3.13 `composer_save`（写，异步非阻塞派发）
-校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 且内核存在时先走 Stage A + Stage B 与 `sing-box check`；规范化 JSON 文本内容与磁盘一致时不写盘；仅当 `reload == true` 且 `section_id == global.active_profile` 且服务处于运行/`lockdown` 态时触发平滑重载。
+校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 且内核存在时先走 Stage A + Stage B 与 `sing-box check`；规范化 JSON 文本内容与磁盘一致时不写盘；仅当 `reload == true` 且 `section_id == global.active_profile` 且服务处于 `running`、`lockdown` 或 `waiting` 态时触发平滑重载（触发重载时响应附带重载后的 `state`）。
 
 - **请求**：`{ "section_id": "main_composer", "name": "Main Composer", "composer": { ... }, "composer_json": "", "validate": true, "reload": false }`
 > 请求支持传入 `composer` 对象或 `composer_json`（JSON 字符串，上限 `256KB`）；优先解析 `composer_json`，确保 RFC 7396 `null` 字段完整穿透 OpenWrt `rpcd` `blobmsg`；响应亦按需附带规范化后的 `composer_json` 字符串。
@@ -549,7 +557,7 @@
 
 ## 4. 访问控制与列表源管理接口（纯 RPC 驱动，100% 内核态热更新）
 
-所有访问控制修改均不触碰 `/var/run/nimbus/config.json`、不重启 `sing-box`；当服务处于 `running` 或 `lockdown` 态时通过后台异步 Worker（`rpc_worker.uc`）原子刷新 `table inet nimbus`，并通过文本内容直接比对按需同步 `dnsmasq`（`99-nimbus-acl.conf` 内容未变时不触碰）。
+所有访问控制修改均不触碰 `/var/run/nimbus/config.json`、不重启 `sing-box`；当服务处于 `running`、`lockdown` 或 `fail_open='0'` 的 `waiting` 态时通过后台异步 Worker（`rpc_worker.uc`）原子刷新 `table inet nimbus`，并通过文本内容直接比对按需同步 `dnsmasq`（`99-nimbus-acl.conf` 内容未变时不触碰）。
 
 ### 4.1 `access_status`（只读，缓存未命中异步非阻塞派发）
 返回全局 `access` 策略、`dnsmasq` `nftset` 编译能力探测结果、按优先级排序的全部 `access_rule` 与 `lan_device` 条目，以及全部 `list_source` 统计与被引用关系（命中 `/var/run/nimbus/access_cache.json` 时直接返回，未命中时经 `uloop.process` 派发 `rpc_worker.uc` 异步统计并回填缓存）。
@@ -937,8 +945,8 @@
 ### 5.5 `core_switch`（写，异步预检与平滑切换）
 切换当前启用的内核版本槽位（`"stable"` | `"prerelease"`）：
 1. 校验目标槽位二进制存在且可执行（未安装返回 `E_NOT_FOUND`）；
-2. 若服务处于 `running` 或 `lockdown` 态且已配置活动配置，先通过 `uloop.process` 以目标槽位二进制在隔离目录执行完整配置合成与 `sing-box check` 预校验——不兼容时直接拒绝并返回 `E_VALIDATE_FAILED` 及详细报错，保持原内核继续运行；
-3. 预检通过后提交 UCI `core.channel` 并在服务活动时平滑重载生效。
+2. 若服务处于 `running`、`lockdown` 或 `waiting` 态且已配置活动配置，先通过 `uloop.process` 以目标槽位二进制在隔离目录执行完整配置合成与 `sing-box check` 预校验——不兼容时直接拒绝并返回 `E_VALIDATE_FAILED` 及详细报错，保持原内核继续运行；
+3. 预检通过后提交 UCI `core.channel` 并在服务活动时平滑重载生效（触发重载时响应附带重载后的 `state`）。
 
 - **请求**：`{ "channel": "prerelease" }`
 - **响应**：
@@ -959,7 +967,7 @@
 - **响应**：`{ "ok": true, "channel": "prerelease" }`
 
 ### 5.7 `core_settings_save`（写）
-校验并保存内核下载与存储配置（`bin_dir`、`repo`、`mirror_prefix`、`download_via_proxy`）。若修改了 `bin_dir` 且服务处于运行态：当新目录下已存在对应激活槽位可执行内核时自动重载服务；若新目录尚无对应内核，返回 `core_missing: true` 提示先安装内核，不中断当前内存运行中的进程。
+校验并保存内核下载与存储配置（`bin_dir`、`repo`、`mirror_prefix`、`download_via_proxy`）。若修改了 `bin_dir` 且服务处于 `running`、`lockdown` 或 `waiting` 态：当新目录下已存在对应激活槽位可执行内核时自动重载服务（并附带重载后的 `state`）；若新目录尚无对应内核，返回 `core_missing: true` 提示先安装内核，不中断当前内存运行中的进程。
 
 - **请求**：
 ```json

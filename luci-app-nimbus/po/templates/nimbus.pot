@@ -263,7 +263,7 @@ msgstr ""
 msgid "Synced"
 msgstr ""
 
-msgid "%d node sets · %d groups · %d manual outbounds · %d rules"
+msgid "%d node sets · %d groups · %d standalone outbounds · %d rules"
 msgstr ""
 
 msgid "Back to Config List"
@@ -402,9 +402,6 @@ msgid "Manage Subscriptions"
 msgstr ""
 
 msgid "Refresh"
-msgstr ""
-
-msgid "Refreshing..."
 msgstr ""
 
 msgid "Failed to evaluate node counts: %s"
@@ -608,10 +605,10 @@ msgstr ""
 msgid "Delete"
 msgstr ""
 
-msgid "Manual Outbounds"
+msgid "Standalone Outbounds"
 msgstr ""
 
-msgid "Add Manual Outbound"
+msgid "Add Standalone Outbound"
 msgstr ""
 
 msgid "Edit Outbound: %s"
@@ -623,7 +620,7 @@ msgstr ""
 msgid "Summary"
 msgstr ""
 
-msgid "No manual outbounds defined."
+msgid "No standalone outbounds defined."
 msgstr ""
 
 msgid "Delete Outbound"
@@ -2502,4 +2499,31 @@ msgid "Core settings saved. Waiting for OpenWrt upstream DNS; service will start
 msgstr ""
 
 msgid "Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available."
+msgstr ""
+
+msgid "Filter and extract proxy nodes from subscriptions or local files by protocol and keyword for outbound groups to reference in order."
+msgstr ""
+
+msgid "Combine subscription node sets and standalone outbounds into manual selection (selector) or auto-benchmark (urltest) policy groups."
+msgstr ""
+
+msgid "Individual outbounds such as direct, custom proxy nodes, or upstream proxies that can be referenced by outbound groups or route rules."
+msgstr ""
+
+msgid "DNS Settings"
+msgstr ""
+
+msgid "Define upstream DNS servers for sing-box, such as local (auto-following OpenWrt upstream DNS), DoH/DoT, or Fake-IP."
+msgstr ""
+
+msgid "Evaluated top-to-bottom (First-Match Wins) to route domain queries to a target DNS server or action."
+msgstr ""
+
+msgid "Route Settings"
+msgstr ""
+
+msgid "Evaluated top-to-bottom (First-Match Wins) for protocol sniffing, DNS hijacking, rejection, or outbound routing."
+msgstr ""
+
+msgid "Manage local or remote IP/CIDR and domain list files referenced by traffic rules. Updates hot-reload nftables/dnsmasq without restarting sing-box."
 msgstr ""

@@ -16,13 +16,28 @@ function showStandalonePreviewModal(profile) {
 	var bodyBox = E('div', {}, [
 		E('p', {}, E('span', { 'class': 'spinning' }, _('Synthesizing configuration and running sing-box check...')))
 	]);
+	var effectiveText = '';
+	var copyBtn = E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button cbi-button-action',
+		'disabled': 'disabled',
+		'click': function() {
+			nimbusApi.copyToClipboard(effectiveText).then(function() {
+				nimbusApi.notifySuccess(_('JSON copied to clipboard.'));
+			}, function() {
+				nimbusApi.notifyError(_('Failed to copy to clipboard.'));
+			});
+		}
+	}, _('Copy JSON'));
 
 	ui.showModal(_('Preview & Check: %s').format(profile.name || profile.id), [
 		bodyBox,
-		E('div', { 'class': 'right', 'style': 'margin-top:12px;' }, [
+		E('div', { 'class': 'right' }, [
+			copyBtn,
+			' ',
 			E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
 		])
-	]);
+	], 'cbi-modal');
 
 	return nimbusApi.profilePreview(profile.id, true).then(function(res) {
 		if (!res || res.ok === false) {
@@ -30,62 +45,49 @@ function showStandalonePreviewModal(profile) {
 			return;
 		}
 
-		var effectiveText = res.effective_json || snippets.prettyJson(res.effective || {});
+		effectiveText = res.effective_json || snippets.prettyJson(res.effective || {});
+		copyBtn.disabled = false;
 		var statusBadge;
 		if (res.checked) {
 			statusBadge = res.check_ok
 				? E('span', { 'class': 'label' }, _('sing-box check: Passed'))
-				: E('strong', {}, _('sing-box check: Failed'));
+				: E('span', { 'class': 'label warning' }, _('sing-box check: Failed'));
 		} else {
 			statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
 		}
 
 		var blocks = [
-			E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;' }, [
+			E('p', {}, [
 				statusBadge,
+				' ',
 				E('code', {}, profile.filename || '-')
 			])
 		];
 
 		if (res.checked && !res.check_ok && res.check_error) {
-			blocks.push(E('div', { 'class': 'alert-message error', 'style': 'margin-bottom:10px;' }, [
+			blocks.push(E('div', { 'class': 'alert-message error' }, [
 				E('strong', {}, _('Validation Error:')),
-				E('pre', { 'style': 'margin:6px 0 0;white-space:pre-wrap;word-break:break-word;font-size:11px;' }, res.check_error)
+				E('pre', { 'style': 'white-space:pre-wrap;word-break:break-word;' }, res.check_error)
 			]));
 		}
 
 		if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-			blocks.push(E('div', { 'class': 'alert-message warning', 'style': 'margin-bottom:10px;' }, [
+			blocks.push(E('div', { 'class': 'alert-message warning' }, [
 				E('strong', {}, _('Warnings:')),
-				E('ul', { 'style': 'margin:4px 0 0 18px;' }, res.warnings.map(function(w) {
+				E('ul', {}, res.warnings.map(function(w) {
 					return E('li', {}, w);
 				}))
 			]));
 		}
 
-		blocks.push(E('div', { 'style': 'margin-bottom:6px;' }, [
-			E('strong', {}, _('Effective Runtime JSON (Stage B)'))
-		]));
+		blocks.push(E('h4', {}, _('Effective Runtime JSON (Stage B)')));
 		blocks.push(E('textarea', {
 			'class': 'cbi-input-textarea',
 			'rows': '17',
 			'readonly': 'readonly',
 			'spellcheck': 'false',
-			'style': 'width:100%;font-family:monospace;font-size:12px;resize:vertical;'
+			'style': 'width:100%;font-family:monospace;resize:vertical;'
 		}, effectiveText));
-		blocks.push(E('div', { 'style': 'display:flex;justify-content:flex-start;margin-top:8px;' }, [
-			E('button', {
-				'type': 'button',
-				'class': 'btn cbi-button cbi-button-action',
-				'click': function() {
-					nimbusApi.copyToClipboard(effectiveText).then(function() {
-						nimbusApi.notifySuccess(_('JSON copied to clipboard.'));
-					}, function() {
-						nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-					});
-				}
-			}, _('Copy JSON'))
-		]));
 
 		dom.content(bodyBox, blocks);
 	}).catch(function(err) {
@@ -154,9 +156,8 @@ return view.extend({
 		var busy = false;
 		self._composerCtrl = null;
 
-		var composersSection = E('div', { 'class': 'cbi-section' });
-		var standaloneSection = E('div', { 'class': 'cbi-section' });
-		var listWrap = E('div', {}, [ composersSection, standaloneSection ]);
+		var composersSection = E('div', { 'class': 'cbi-section cbi-tblsection' });
+		var standaloneSection = E('div', { 'class': 'cbi-section cbi-tblsection' });
 		var editorWrap = E('div', { 'style': 'display:none;' });
 
 		self._syncFooter = function() {
@@ -199,7 +200,8 @@ return view.extend({
 				editingId = null;
 				dom.content(editorWrap, '');
 				editorWrap.style.display = 'none';
-				listWrap.style.display = '';
+				composersSection.style.display = '';
+				standaloneSection.style.display = '';
 				self._syncFooter();
 				return refreshLists();
 			};
@@ -255,7 +257,8 @@ return view.extend({
 				});
 
 				dom.content(editorWrap, ws);
-				listWrap.style.display = 'none';
+				composersSection.style.display = 'none';
+				standaloneSection.style.display = 'none';
 				editorWrap.style.display = '';
 				self._syncFooter();
 			}).catch(function(err) {
@@ -306,7 +309,7 @@ return view.extend({
 				'rows': '8',
 				'spellcheck': 'false',
 				'placeholder': _('Paste full sing-box JSON object here...'),
-				'style': 'width:100%;font-family:monospace;font-size:12px;resize:vertical;'
+				'style': 'width:100%;font-family:monospace;resize:vertical;'
 			});
 
 			var importProfRow = E('div', { 'class': 'cbi-value' }, [
@@ -327,7 +330,7 @@ return view.extend({
 			syncModeRows();
 
 			function showFormErr(msg) {
-				errBox.style.display = 'block';
+				errBox.style.display = '';
 				dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
 			}
 
@@ -395,7 +398,7 @@ return view.extend({
 					if (Array.isArray(res.warnings) && res.warnings.length > 0) {
 						ui.addNotification(null, E('div', {}, [
 							E('strong', {}, _('Import Warnings:')),
-							E('ul', { 'style': 'margin:4px 0 0 18px;' }, res.warnings.map(function(w) {
+							E('ul', {}, res.warnings.map(function(w) {
 								return E('li', {}, w);
 							}))
 						]), 'warning');
@@ -414,8 +417,7 @@ return view.extend({
 				});
 			});
 
-			var fields = [
-				errBox,
+			var formRows = [
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Name')),
 					E('div', { 'class': 'cbi-value-field' }, nameInput)
@@ -430,30 +432,33 @@ return view.extend({
 			];
 
 			if (isClone) {
-				fields.push(E('div', { 'class': 'cbi-value' }, [
+				formRows.push(E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Clone Source')),
 					E('div', { 'class': 'cbi-value-field' }, E('strong', {}, opts.cloneSourceName || opts.cloneFrom))
 				]));
 			} else {
-				fields.push(E('div', { 'class': 'cbi-value' }, [
+				formRows.push(E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Initialization')),
 					E('div', { 'class': 'cbi-value-field' }, initSelect)
 				]));
-				fields.push(importProfRow);
-				fields.push(importJsonRow);
+				formRows.push(importProfRow);
+				formRows.push(importJsonRow);
 			}
-
-			fields.push(E('div', { 'class': 'right' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
-				' ',
-				createBtn
-			]));
 
 			ui.showModal(
 				isClone
 					? _('Clone Composer: %s').format(opts.cloneSourceName || opts.cloneFrom)
 					: _('Add Composer Configuration'),
-				fields
+				[
+					errBox,
+					E('div', { 'class': 'cbi-section-node' }, formRows),
+					E('div', { 'class': 'right' }, [
+						E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+						' ',
+						createBtn
+					])
+				],
+				'cbi-modal'
 			);
 		}
 
@@ -480,49 +485,41 @@ return view.extend({
 			var composers = composerListData.composers || [];
 			var settingsUrl = L.url('admin', 'services', 'nimbus', 'settings');
 
-			var toolbar = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;' }, [
-				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-add',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { openCreateModal(); }
-					}, _('Add Composer')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button',
-						'disabled': busy ? 'disabled' : null,
-						'click': refreshLists
-					}, _('Refresh'))
-				]),
-				busy ? E('span', { 'class': 'spinning' }, _('Processing...')) : ''
-			]);
-
-			var rows = [
-				E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-					E('th', { 'class': 'th' }, _('Name')),
-					E('th', { 'class': 'th' }, _('Filename')),
-					E('th', { 'class': 'th' }, _('Summary')),
-					E('th', { 'class': 'th' }, _('Last Updated')),
-					E('th', { 'class': 'th right' }, _('Actions'))
-				])
+			var createBtns = [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-add',
+					'disabled': busy ? 'disabled' : null,
+					'click': function() { openCreateModal(); }
+				}, _('Add Composer'))
 			];
+			if (busy)
+				createBtns.push(E('span', { 'class': 'spinning' }, _('Processing...')));
+			var createBar = E('div', { 'class': 'cbi-section-create' }, createBtns);
+
+			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+				E('th', { 'class': 'th' }, _('Name')),
+				E('th', { 'class': 'th' }, _('Filename')),
+				E('th', { 'class': 'th' }, _('Summary')),
+				E('th', { 'class': 'th' }, _('Last Updated')),
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
+			]);
+			var rows = [];
 
 			if (composers.length === 0) {
-				rows.push(E('tr', { 'class': 'tr' }, [
+				rows.push(E('tr', { 'class': 'tr placeholder' }, [
 					E('td', { 'class': 'td center', 'colspan': '5' },
-						_('No Composer configurations yet. Click "Add Composer" to create one.'))
+						E('em', {}, _('No Composer configurations yet. Click "Add Composer" to create one.')))
 				]));
 			} else {
 				composers.forEach(function(c) {
-					var nameNodes = [ E('strong', {}, c.name || c.id) ];
+					var nameCell = [ E('strong', {}, c.name || c.id) ];
 					if (c.active)
-						nameNodes.push(E('span', { 'class': 'label' }, _('Active')));
-					var nameCell = E('div', { 'style': 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, nameNodes);
+						nameCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
 
 					var sum = c.summary || {};
 					var summaryEl = c.exists
-						? E('small', { 'style': 'opacity:0.85;' }, _('%d node sets · %d nodes · %d groups · %d rules').format(
+						? E('small', {}, _('%d node sets · %d nodes · %d groups · %d rules').format(
 							sum.node_sets || 0,
 							sum.extracted_nodes || 0,
 							sum.groups || 0,
@@ -570,13 +567,11 @@ return view.extend({
 					];
 
 					rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-						E('td', { 'class': 'td' }, nameCell),
-						E('td', { 'class': 'td' }, E('code', {}, c.filename || '-')),
-						E('td', { 'class': 'td' }, summaryEl),
-						E('td', { 'class': 'td' }, c.mtime ? nimbusApi.formatTimestamp(c.mtime) : '-'),
-						E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, E('div', {
-							'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;'
-						}, actBtns))
+						E('td', { 'class': 'td', 'data-title': _('Name') }, nameCell),
+						E('td', { 'class': 'td', 'data-title': _('Filename') }, E('code', {}, c.filename || '-')),
+						E('td', { 'class': 'td', 'data-title': _('Summary') }, summaryEl),
+						E('td', { 'class': 'td', 'data-title': _('Last Updated') }, c.mtime ? nimbusApi.formatTimestamp(c.mtime) : '-'),
+						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, actBtns))
 					]));
 				});
 			}
@@ -587,10 +582,11 @@ return view.extend({
 					E('span', {}, _('Maintain multiple structured sing-box Composer blueprints under /etc/nimbus/composers/. Select the active configuration in: ')),
 					E('a', { 'href': settingsUrl }, _('Settings'))
 				]),
-				toolbar,
-				E('div', { 'style': 'overflow-x:auto;' }, [
-					E('table', { 'class': 'table cbi-section-table' }, rows)
-				])
+				E('table', { 'class': 'table cbi-section-table' }, [
+					E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+					E('tbody', { 'class': 'tbody cbi-section-tbody' }, rows)
+				]),
+				createBar
 			]);
 		}
 
@@ -601,34 +597,34 @@ return view.extend({
 			var subUrl = L.url('admin', 'services', 'nimbus', 'subscriptions');
 			var settingsUrl = L.url('admin', 'services', 'nimbus', 'settings');
 
-			var rows = [
-				E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-					E('th', { 'class': 'th' }, _('Name')),
-					E('th', { 'class': 'th' }, _('Type')),
-					E('th', { 'class': 'th' }, _('Filename')),
-					E('th', { 'class': 'th' }, _('File Status')),
-					E('th', { 'class': 'th right' }, _('Actions'))
-				])
-			];
+			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+				E('th', { 'class': 'th' }, _('Name')),
+				E('th', { 'class': 'th' }, _('Type')),
+				E('th', { 'class': 'th' }, _('Filename')),
+				E('th', { 'class': 'th' }, _('File Status')),
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
+			]);
+			var rows = [];
 
 			if (standalone.length === 0) {
-				rows.push(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td center', 'colspan': '5' }, [
-						E('span', {}, _('No standalone subscriptions or local JSON configurations enabled. Enable "Allow as Active Config" in: ')),
+				rows.push(E('tr', { 'class': 'tr placeholder' }, [
+					E('td', { 'class': 'td center', 'colspan': '5' }, E('em', {}, [
+						_('No standalone subscriptions or local JSON configurations enabled. Enable "Allow as Active Config" in: '),
 						E('a', { 'href': subUrl }, _('Subscriptions'))
-					])
+					]))
 				]));
 			} else {
 				standalone.forEach(function(p) {
-					var nameNodes = [ E('strong', {}, p.name || p.id) ];
+					var nameCell = [ E('strong', {}, p.name || p.id) ];
 					if (p.active)
-						nameNodes.push(E('span', { 'class': 'label' }, _('Active')));
+						nameCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
 
 					var fileCell = p.exists
-						? E('div', {}, [
-							E('div', {}, nimbusApi.formatBytes(p.size_bytes || 0)),
-							E('small', { 'style': 'opacity:0.75;' }, nimbusApi.formatTimestamp(p.mtime))
-						])
+						? [
+							nimbusApi.formatBytes(p.size_bytes || 0),
+							E('br'),
+							E('small', {}, nimbusApi.formatTimestamp(p.mtime))
+						]
 						: E('em', {}, _('Missing'));
 
 					var actBtns = [
@@ -653,13 +649,11 @@ return view.extend({
 					];
 
 					rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-						E('td', { 'class': 'td' }, E('div', { 'style': 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, nameNodes)),
-						E('td', { 'class': 'td' }, p.type === 'subscription' ? _('Subscription') : _('Local')),
-						E('td', { 'class': 'td' }, E('code', {}, p.filename || '-')),
-						E('td', { 'class': 'td' }, fileCell),
-						E('td', { 'class': 'td right', 'style': 'white-space:nowrap;' }, E('div', {
-							'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;'
-						}, actBtns))
+						E('td', { 'class': 'td', 'data-title': _('Name') }, nameCell),
+						E('td', { 'class': 'td', 'data-title': _('Type') }, p.type === 'subscription' ? _('Subscription') : _('Local')),
+						E('td', { 'class': 'td', 'data-title': _('Filename') }, E('code', {}, p.filename || '-')),
+						E('td', { 'class': 'td', 'data-title': _('File Status') }, fileCell),
+						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, actBtns))
 					]));
 				});
 			}
@@ -672,8 +666,9 @@ return view.extend({
 					E('span', {}, ' / '),
 					E('a', { 'href': settingsUrl }, _('Settings'))
 				]),
-				E('div', { 'style': 'overflow-x:auto;' }, [
-					E('table', { 'class': 'table cbi-section-table' }, rows)
+				E('table', { 'class': 'table cbi-section-table' }, [
+					E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+					E('tbody', { 'class': 'tbody cbi-section-tbody' }, rows)
 				])
 			]);
 		}
@@ -689,7 +684,8 @@ return view.extend({
 			E('h2', {}, _('Nimbus Configuration')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Manage multiple sing-box Composer configurations and inspect standalone profiles. Editing any configuration never changes which configuration is currently active.')),
-			listWrap,
+			composersSection,
+			standaloneSection,
 			editorWrap
 		]);
 	}

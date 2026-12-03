@@ -14,93 +14,106 @@ function renderStateBadge(state) {
 	case 'waiting':
 		return E('span', { 'class': 'label notice' }, _('Waiting for Upstream DNS'));
 	case 'lockdown':
-		return E('strong', {}, _('Lockdown'));
+		return E('span', { 'class': 'label warning' }, _('Lockdown'));
 	default:
 		return E('em', {}, _('Stopped'));
 	}
 }
 
 function renderKeyValueRows(rows) {
-	return E('table', { 'class': 'table' }, rows.map(function(row) {
-		return E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td left', 'style': 'width:34%;font-weight:600;' }, row[0]),
-			E('td', { 'class': 'td left' }, row[1])
-		]);
-	}));
+	return E('table', { 'class': 'table' }, [
+		E('tbody', {}, rows.map(function(row) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '33%' }, row[0]),
+				E('td', { 'class': 'td left' }, row[1])
+			]);
+		}))
+	]);
 }
 
 function showSecretModal(title, url, secretVal, hasSecret) {
 	var masked = true;
 	var secretText = secretVal || '';
 	var secretInput = E('input', {
+		'id': 'nimbus-api-secret',
 		'type': 'password',
 		'class': 'cbi-input-text',
 		'readonly': 'readonly',
-		'style': 'width:100%;font-family:monospace;',
+		'style': 'font-family:monospace;',
 		'value': secretText
 	});
 
-	var body = [
+	var urlFieldChildren = [
+		E('code', { 'style': 'word-break:break-all;' }, url || '-')
+	];
+	if (url) {
+		urlFieldChildren.push(' ', E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-action',
+			'click': function() {
+				nimbusApi.copyToClipboard(url).then(function() {
+					nimbusApi.notifySuccess(_('Endpoint URL copied to clipboard.'));
+				}, function() {
+					nimbusApi.notifyError(_('Failed to copy to clipboard.'));
+				});
+			}
+		}, _('Copy')));
+	}
+
+	var rows = [
 		E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('Endpoint URL')),
-			E('div', { 'class': 'cbi-value-field', 'style': 'display:flex;gap:8px;align-items:center;' }, [
-				E('code', { 'style': 'word-break:break-all;' }, url || '-'),
-				url ? E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button cbi-button-action',
-					'click': function() {
-						nimbusApi.copyToClipboard(url).then(function() {
-							nimbusApi.notifySuccess(_('Endpoint URL copied to clipboard.'));
-						}, function() {
-							nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-						});
-					}
-				}, _('Copy')) : ''
-			])
+			E('div', { 'class': 'cbi-value-field' }, urlFieldChildren)
 		])
 	];
 
 	if (hasSecret && secretText) {
-		body.push(E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('API Secret')),
-			E('div', { 'class': 'cbi-value-field', 'style': 'display:flex;gap:8px;align-items:center;' }, [
-				secretInput,
-				E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button',
-					'click': function(ev) {
-						masked = !masked;
-						secretInput.type = masked ? 'password' : 'text';
-						dom.content(ev.currentTarget, masked ? _('Show') : _('Hide'));
-					}
-				}, _('Show')),
-				E('button', {
-					'type': 'button',
-					'class': 'btn cbi-button cbi-button-action',
-					'click': function() {
-						nimbusApi.copyToClipboard(secretText).then(function() {
-							nimbusApi.notifySuccess(_('API secret copied to clipboard.'));
-						}, function() {
-							nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-						});
-					}
-				}, _('Copy'))
+		rows.push(E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-api-secret' }, _('API Secret')),
+			E('div', { 'class': 'cbi-value-field' }, [
+				E('div', { 'class': 'control-group' }, [
+					secretInput,
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button',
+						'click': function(ev) {
+							masked = !masked;
+							secretInput.type = masked ? 'password' : 'text';
+							dom.content(ev.currentTarget, masked ? _('Show') : _('Hide'));
+						}
+					}, _('Show')),
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-action',
+						'click': function() {
+							nimbusApi.copyToClipboard(secretText).then(function() {
+								nimbusApi.notifySuccess(_('API secret copied to clipboard.'));
+							}, function() {
+								nimbusApi.notifyError(_('Failed to copy to clipboard.'));
+							});
+						}
+					}, _('Copy'))
+				])
 			])
 		]));
 	} else {
-		body.push(E('p', { 'class': 'cbi-section-descr' },
-			hasSecret ? _('Secret is not available in the current runtime configuration.') : _('No API secret is configured.')));
+		rows.push(E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, _('API Secret')),
+			E('div', { 'class': 'cbi-value-field' }, E('em', {},
+				hasSecret ? _('Secret is not available in the current runtime configuration.') : _('No API secret is configured.')))
+		]));
 	}
 
-	body.push(E('div', { 'class': 'right' }, [
-		E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button',
-			'click': ui.hideModal
-		}, _('Close'))
-	]));
-
-	ui.showModal(title, body);
+	ui.showModal(title, [
+		E('div', { 'class': 'cbi-section-node' }, rows),
+		E('div', { 'class': 'right' }, [
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button',
+				'click': ui.hideModal
+			}, _('Close'))
+		])
+	], 'cbi-modal');
 }
 
 return view.extend({
@@ -117,7 +130,7 @@ return view.extend({
 		var actionPending = false;
 		var pollInFlight = false;
 
-		var alertsBox = E('div', { 'id': 'nimbus-alerts' });
+		var alertsBox = E('div', { 'id': 'nimbus-alerts', 'style': 'display:none;' });
 		var controlBox = E('div', { 'class': 'cbi-section' });
 		var telemetryBox = E('div', { 'class': 'cbi-section' });
 		var dataplaneBox = E('div', { 'class': 'cbi-section' });
@@ -171,16 +184,18 @@ return view.extend({
 
 			if (isWaiting) {
 				var waitChildren = [
-					E('strong', {}, _('Waiting for Upstream DNS: ')),
-					E('span', {}, _('Active configuration uses "local" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available.'))
+					E('p', {}, [
+						E('strong', {}, _('Waiting for Upstream DNS: ')),
+						E('span', {}, _('Active configuration uses "local" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available.'))
+					])
 				];
 				if (!st.fail_open) {
-					waitChildren.push(E('div', { 'style': 'margin-top:6px;' }, [
+					waitChildren.push(E('p', {}, [
 						E('strong', {}, _('Fail-Closed Guard Active: ')),
 						E('span', {}, _('Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible.'))
 					]));
 					if (eff.dns_mode === 'singbox') {
-						waitChildren.push(E('div', { 'style': 'margin-top:6px;' }, [
+						waitChildren.push(E('p', {}, [
 							E('strong', {}, _('Router DNS Notice: ')),
 							E('span', {}, _('DNS mode is set to "singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
 						]));
@@ -191,11 +206,13 @@ return view.extend({
 
 			if (st.state === 'lockdown') {
 				var lockChildren = [
-					E('strong', {}, _('Fail-Closed Lockdown Active: ')),
-					E('span', {}, _('Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.'))
+					E('p', {}, [
+						E('strong', {}, _('Fail-Closed Lockdown Active: ')),
+						E('span', {}, _('Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.'))
+					])
 				];
 				if (isLockdownDns) {
-					lockChildren.push(E('div', { 'style': 'margin-top:6px;' }, [
+					lockChildren.push(E('p', {}, [
 						E('strong', {}, _('Router DNS Notice: ')),
 						E('span', {}, _('DNS mode is set to "singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
 					]));
@@ -246,12 +263,13 @@ return view.extend({
 			if (extraWarnings.length > 0) {
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
 					E('strong', {}, _('Warnings:')),
-					E('ul', { 'style': 'margin:4px 0 0 18px;' }, extraWarnings.map(function(w) {
+					E('ul', {}, extraWarnings.map(function(w) {
 						return E('li', {}, String(w));
 					}))
 				]));
 			}
 
+			alertsBox.style.display = nodes.length ? '' : 'none';
 			dom.content(alertsBox, nodes);
 		}
 
@@ -295,16 +313,17 @@ return view.extend({
 				'click': function() { runAction('reload'); }
 			}, _('Reload'));
 
+			var statusContent = actionPending
+				? [ renderStateBadge(state), ' ', E('span', { 'class': 'spinning' }, _('Applying action...')) ]
+				: renderStateBadge(state);
+
 			dom.content(controlBox, [
 				E('h3', {}, _('Service Status')),
-				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px;' }, [
-					E('div', { 'style': 'display:flex;align-items:center;gap:10px;' }, [
-						renderStateBadge(state),
-						actionPending ? E('span', { 'class': 'spinning' }, _('Applying action...')) : ''
-					]),
-					E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
-						btnStart, btnStop, btnRestart, btnReload
-					])
+				renderKeyValueRows([
+					[ _('Status'), statusContent ]
+				]),
+				E('div', { 'class': 'cbi-section-create' }, [
+					btnStart, btnStop, btnRestart, btnReload
 				])
 			]);
 
@@ -449,9 +468,9 @@ return view.extend({
 
 		function renderApiCard(title, kind, apiInfo, pathSuffix, openLabel) {
 			if (!apiInfo || !apiInfo.detected) {
-				return E('div', { 'style': 'margin-bottom:12px;' }, [
+				return E('div', { 'class': 'cbi-section' }, [
 					E('h4', {}, title),
-					E('p', { 'class': 'cbi-section-descr' }, _('Not configured in the active configuration.'))
+					E('div', { 'class': 'cbi-section-descr' }, _('Not configured in the active configuration.'))
 				]);
 			}
 
@@ -484,18 +503,32 @@ return view.extend({
 				'click': function() { openSecretCredentials(kind, apiInfo, url); }
 			}, _('Reveal / Copy Credentials')));
 
+			var flagNodes = [];
+			flags.forEach(function(el, i) {
+				if (i > 0)
+					flagNodes.push(' ');
+				flagNodes.push(el);
+			});
+
+			var btnNodes = [];
+			buttons.forEach(function(el, i) {
+				if (i > 0)
+					btnNodes.push(' ');
+				btnNodes.push(el);
+			});
+
 			var rows = [
 				[ _('Listen Address'), '%s:%s'.format(apiInfo.listen || '-', apiInfo.port != null ? apiInfo.port : '-') ],
-				[ _('Status Flags'), flags.length ? E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;' }, flags) : '-' ]
+				[ _('Status Flags'), flagNodes.length ? flagNodes : '-' ]
 			];
 			if (kind === 'singbox') {
 				rows.push([ _('Built-in Dashboard'), apiInfo.dashboard_enabled ? _('Enabled (%s)').format(apiInfo.dashboard_path || '/dashboard/') : _('Disabled') ]);
 			} else {
 				rows.push([ _('External UI'), apiInfo.external_ui ? _('Configured') : _('Disabled') ]);
 			}
-			rows.push([ _('Actions'), E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, buttons) ]);
+			rows.push([ _('Actions'), btnNodes ]);
 
-			return E('div', { 'style': 'margin-bottom:14px;' }, [
+			return E('div', { 'class': 'cbi-section' }, [
 				E('h4', {}, title),
 				renderKeyValueRows(rows)
 			]);

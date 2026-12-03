@@ -20,7 +20,7 @@ return view.extend({
 		var autoScroll = true;
 		var inFlight = false;
 
-		var metaLabel = E('small', { 'style': 'opacity:0.75;' });
+		var metaLabel = E('div', { 'class': 'cbi-section-descr' });
 		var logPre = E('textarea', {
 			'class': 'cbi-input-textarea',
 			'readonly': 'readonly',
@@ -39,7 +39,7 @@ return view.extend({
 		]);
 
 		var pauseBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral' }, _('Pause'));
-		var scrollCb = E('input', { 'type': 'checkbox', 'checked': 'checked' });
+		var scrollCb = E('input', { 'id': 'nimbus-log-autoscroll', 'type': 'checkbox', 'checked': 'checked' });
 
 		function renderLogContent(res) {
 			logData = res || { ok: true, content: '', size_bytes: 0, truncated: false };
@@ -138,20 +138,19 @@ return view.extend({
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Live viewer for /var/log/nimbus.log in tmpfs (automatically rotated above 512 KiB).')),
 			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;' }, [
-					E('div', { 'style': 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-						linesSelect,
-						pauseBtn,
-						refreshBtn,
-						clearBtn,
-						E('label', { 'style': 'display:flex;align-items:center;gap:5px;margin:0 0 0 6px;font-weight:normal;' }, [
-							scrollCb,
-							E('span', {}, _('Auto-scroll'))
-						])
+				metaLabel,
+				E('p', {}, logPre),
+				E('div', { 'class': 'cbi-section-create' }, [
+					pauseBtn,
+					refreshBtn,
+					clearBtn,
+					linesSelect,
+					E('div', { 'class': 'cbi-checkbox' }, [
+						scrollCb,
+						E('label', { 'for': 'nimbus-log-autoscroll' })
 					]),
-					metaLabel
-				]),
-				logPre
+					E('label', { 'for': 'nimbus-log-autoscroll' }, _('Auto-scroll'))
+				])
 			])
 		]);
 	}

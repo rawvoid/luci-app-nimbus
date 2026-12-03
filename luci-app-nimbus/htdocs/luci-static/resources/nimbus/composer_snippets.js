@@ -1,7 +1,7 @@
 'use strict';
 'require baseclass';
+'require ui';
 
-var comboSeq = 0;
 var idSeq = 0;
 
 var DEFAULT_PROXY_TAG = '🚀 Proxy';
@@ -533,54 +533,43 @@ function parseJsonObject(str) {
 }
 
 function createComboInput(value, suggestions, placeholder) {
-	comboSeq++;
-	var listId = 'nimbus-combo-%d'.format(comboSeq);
-	var inputAttrs = {
-		'type': 'text',
-		'class': 'cbi-input-text',
-		'list': listId,
-		'value': value != null ? String(value) : '',
-		'style': 'width:100%;'
-	};
+	var choices = {};
+	(Array.isArray(suggestions) ? suggestions : []).forEach(function(item) {
+		var v = '';
+		var lbl = '';
+		if (item && typeof item === 'object') {
+			v = item.value != null ? String(item.value) : '';
+			lbl = item.label != null ? String(item.label) : '';
+		} else if (item != null) {
+			v = String(item);
+		}
+		if (!v || Object.prototype.hasOwnProperty.call(choices, v))
+			return;
+		choices[v] = lbl || v;
+	});
+
+	var initVal = (value != null && String(value).trim() !== '') ? String(value).trim() : null;
+	var opts = { sort: false };
 	if (placeholder)
-		inputAttrs.placeholder = String(placeholder);
+		opts.select_placeholder = String(placeholder);
 
-	var input = E('input', inputAttrs);
-	var datalist = E('datalist', { 'id': listId });
-
-	function setSuggestions(list) {
-		while (datalist.firstChild)
-			datalist.removeChild(datalist.firstChild);
-		var seen = {};
-		(Array.isArray(list) ? list : []).forEach(function(item) {
-			var v = '';
-			var lbl = '';
-			if (item && typeof item === 'object') {
-				v = item.value != null ? String(item.value) : '';
-				lbl = item.label != null ? String(item.label) : '';
-			} else if (item != null) {
-				v = String(item);
-			}
-			if (!v || seen[v])
-				return;
-			seen[v] = true;
-			var optAttrs = { 'value': v };
-			if (lbl && lbl !== v)
-				optAttrs.label = lbl;
-			datalist.appendChild(E('option', optAttrs));
-		});
-	}
-
-	setSuggestions(suggestions);
-
-	var container = E('span', {
-		'style': 'display:inline-block;width:100%;max-width:340px;'
-	}, [ input, datalist ]);
+	var widget = new ui.Combobox(initVal, choices, opts);
+	var el = widget.render();
 
 	return {
-		container: container,
-		input: input,
-		setSuggestions: setSuggestions
+		container: el,
+		widget: widget,
+		getValue: function() {
+			var v = widget.getValue();
+			return (v != null) ? String(v).trim() : '';
+		},
+		setValue: function(val) {
+			var s = (val != null) ? String(val).trim() : '';
+			widget.setValue(s || null);
+		},
+		onChange: function(fn) {
+			el.addEventListener('cbi-dropdown-change', fn);
+		}
 	};
 }
 

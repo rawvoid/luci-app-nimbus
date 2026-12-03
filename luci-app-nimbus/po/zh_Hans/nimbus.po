@@ -268,8 +268,8 @@ msgstr "尚未保存"
 msgid "Synced"
 msgstr "已同步"
 
-msgid "%d node sets · %d groups · %d manual outbounds · %d rules"
-msgstr "%d 个节点集 · %d 个出站组 · %d 个手动出站 · %d 条规则"
+msgid "%d node sets · %d groups · %d standalone outbounds · %d rules"
+msgstr "%d 个节点集 · %d 个出站组 · %d 个独立出站 · %d 条规则"
 
 msgid "Back to Config List"
 msgstr "返回配置列表"
@@ -408,9 +408,6 @@ msgstr "管理订阅"
 
 msgid "Refresh"
 msgstr "刷新"
-
-msgid "Refreshing..."
-msgstr "正在刷新..."
 
 msgid "Failed to evaluate node counts: %s"
 msgstr "计算节点数量失败: %s"
@@ -613,11 +610,11 @@ msgstr "删除出站组"
 msgid "Delete"
 msgstr "删除"
 
-msgid "Manual Outbounds"
-msgstr "手动出站"
+msgid "Standalone Outbounds"
+msgstr "独立出站"
 
-msgid "Add Manual Outbound"
-msgstr "新建手动出站"
+msgid "Add Standalone Outbound"
+msgstr "新建独立出站"
 
 msgid "Edit Outbound: %s"
 msgstr "编辑出站: %s"
@@ -628,8 +625,8 @@ msgstr "新建出站"
 msgid "Summary"
 msgstr "摘要"
 
-msgid "No manual outbounds defined."
-msgstr "尚未定义手动出站。"
+msgid "No standalone outbounds defined."
+msgstr "尚未定义独立出站。"
 
 msgid "Delete Outbound"
 msgstr "删除出站"
@@ -2508,3 +2505,30 @@ msgstr "内核设置已保存。正在等待 OpenWrt 获取上游 DNS，就绪�
 
 msgid "Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available."
 msgstr "已切换活动内核至 %s（%s）。正在等待 OpenWrt 获取上游 DNS，就绪后服务将自动启动。"
+
+msgid "Filter and extract proxy nodes from subscriptions or local files by protocol and keyword for outbound groups to reference in order."
+msgstr "从订阅或本地配置文件中按协议与关键词筛选提取代理节点，供下方出站组按顺序引用。"
+
+msgid "Combine subscription node sets and standalone outbounds into manual selection (selector) or auto-benchmark (urltest) policy groups."
+msgstr "组合订阅节点集与独立出站，构成手动切换（selector）或自动测速（urltest）策略组。"
+
+msgid "Individual outbounds such as direct, custom proxy nodes, or upstream proxies that can be referenced by outbound groups or route rules."
+msgstr "独立配置的单个出站（如 direct 直连、自建代理节点或上游代理），可直接用于路由或加入出站组。"
+
+msgid "DNS Settings"
+msgstr "DNS 全局设置"
+
+msgid "Define upstream DNS servers for sing-box, such as local (auto-following OpenWrt upstream DNS), DoH/DoT, or Fake-IP."
+msgstr "定义 sing-box 使用的上游 DNS 服务器（如自动跟随 OpenWrt 上游的 local、DoH/DoT、Fake-IP 等）。"
+
+msgid "Evaluated top-to-bottom (First-Match Wins) to route domain queries to a target DNS server or action."
+msgstr "按自上而下顺序匹配域名查询（首次命中生效），指定交由哪台 DNS 服务器解析或执行对应动作。"
+
+msgid "Route Settings"
+msgstr "路由全局设置"
+
+msgid "Evaluated top-to-bottom (First-Match Wins) for protocol sniffing, DNS hijacking, rejection, or outbound routing."
+msgstr "按自上而下顺序匹配流量（首次命中生效），支持协议嗅探（sniff）、DNS 劫持、拒绝或转发至指定出站。"
+
+msgid "Manage local or remote IP/CIDR and domain list files referenced by traffic rules. Updates hot-reload nftables/dnsmasq without restarting sing-box."
+msgstr "维护供流量规则引用的本地或远程 IP/CIDR 与域名列表文件，更新后仅热重载 nftables/dnsmasq，不重启 sing-box。"

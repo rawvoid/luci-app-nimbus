@@ -23,15 +23,15 @@ function splitTokens(raw) {
 		.filter(Boolean);
 }
 
-function cbiRow(title, field, descr, style) {
-	var attrs = { 'class': 'cbi-value' };
-	if (style)
-		attrs.style = style;
+function cbiRow(title, field, descr, forId) {
 	var content = Array.isArray(field) ? field.slice() : [ field ];
 	if (descr)
 		content.push(E('div', { 'class': 'cbi-value-description' }, descr));
-	return E('div', attrs, [
-		E('label', { 'class': 'cbi-value-title' }, title),
+	var labelAttrs = { 'class': 'cbi-value-title' };
+	if (forId)
+		labelAttrs['for'] = forId;
+	return E('div', { 'class': 'cbi-value' }, [
+		E('label', labelAttrs, title),
 		E('div', { 'class': 'cbi-value-field' }, content)
 	]);
 }
@@ -40,7 +40,7 @@ function renderPolicyBadge(policy, isDevice) {
 	if (policy === 'bypass')
 		return E('span', { 'class': 'label' }, _('Bypass (Direct)'));
 	if (policy === 'block')
-		return E('strong', { 'style': 'color:#c62828;' }, isDevice ? _('Block WAN') : _('Block (Reject)'));
+		return E('span', { 'class': 'label warning' }, isDevice ? _('Block WAN') : _('Block (Reject)'));
 	return E('span', { 'class': 'label notice' }, _('Proxy'));
 }
 
@@ -83,7 +83,7 @@ function renderInvalidLinesBox(res) {
 
 	return E('div', { 'class': 'alert-message error' }, [
 		E('strong', {}, nimbusApi.formatError(res)),
-		E('ul', { 'style': 'margin:6px 0 0 18px;' }, items.map(function(item) {
+		E('ul', {}, items.map(function(item) {
 			return E('li', {}, _('Line %d: "%s" — %s').format(item.line || 0, item.text || '', item.reason || _('invalid entry')));
 		}))
 	]);
@@ -93,7 +93,7 @@ function notifyReloadWarnings(res) {
 	if (res && Array.isArray(res.warnings) && res.warnings.length > 0) {
 		ui.addNotification(null, E('div', {}, [
 			E('strong', {}, _('Access Control Warnings:')),
-			E('ul', { 'style': 'margin:4px 0 0 18px;' }, res.warnings.map(function(w) {
+			E('ul', {}, res.warnings.map(function(w) {
 				return E('li', {}, String(w));
 			}))
 		]), 'warning');
@@ -137,9 +137,9 @@ return view.extend({
 		var busy = false;
 		var policyDraft = {};
 
-		var bannerBox = E('div', {});
+		var bannerBox = E('div', { 'style': 'display:none;' });
 		var tabMenu = E('ul', { 'class': 'cbi-tabmenu' });
-		var tabPanel = E('div', {});
+		var tabPanel = E('div', { 'class': 'cbi-section' });
 
 		function getSourceById(id) {
 			var list = statusData.sources || [];
@@ -164,11 +164,11 @@ return view.extend({
 			return {
 				el: el,
 				showNode: function(node) {
-					el.style.display = 'block';
+					el.style.display = '';
 					dom.content(el, node);
 				},
 				showMsg: function(msg) {
-					el.style.display = 'block';
+					el.style.display = '';
 					dom.content(el, E('div', { 'class': 'alert-message error' }, msg));
 				},
 				hide: function() {
@@ -333,6 +333,7 @@ return view.extend({
 				}
 			}
 
+			bannerBox.style.display = nodes.length ? '' : 'none';
 			dom.content(bannerBox, nodes);
 		}
 
@@ -347,7 +348,7 @@ return view.extend({
 			];
 			dom.content(tabMenu, tabs.map(function(t) {
 				var isAct = (t.id === activeTab);
-				return E('li', { 'class': isAct ? 'cbi-tab' : 'cbi-tab-disabled' }, [
+				return E('li', { 'class': isAct ? 'cbi-tab' : 'cbi-tab-disabled', 'data-tab': t.id }, [
 					E('a', {
 						'href': '#',
 						'click': function(ev) {
@@ -378,6 +379,7 @@ return view.extend({
 				'placeholder': _('e.g. BT Ports Direct / Block Ads')
 			});
 			var enabledCb = E('input', {
+				'id': 'nimbus-rule-enabled',
 				'type': 'checkbox',
 				'checked': (r.enabled !== false) ? 'checked' : null
 			});
@@ -400,7 +402,7 @@ return view.extend({
 				'rows': '4',
 				'spellcheck': 'false',
 				'placeholder': '1.1.1.1, 8.8.4.0/24\n2400:3200::/32',
-				'style': 'width:100%;font-family:monospace;font-size:12px;'
+				'style': 'width:100%;font-family:monospace;resize:vertical;'
 			}, Array.isArray(r.ips) ? r.ips.join('\n') : (r.ips || ''));
 
 			var portsInput = E('textarea', {
@@ -408,7 +410,7 @@ return view.extend({
 				'rows': '3',
 				'spellcheck': 'false',
 				'placeholder': '80, 443, 6881-6999, 51413',
-				'style': 'width:100%;font-family:monospace;font-size:12px;'
+				'style': 'width:100%;font-family:monospace;resize:vertical;'
 			}, Array.isArray(r.ports) ? r.ports.join(', ') : (r.ports || ''));
 
 			var domainsArea = E('textarea', {
@@ -416,7 +418,7 @@ return view.extend({
 				'rows': '4',
 				'spellcheck': 'false',
 				'placeholder': 'apple.com\nicloud.com\nads.example.com',
-				'style': 'width:100%;font-family:monospace;font-size:12px;'
+				'style': 'width:100%;font-family:monospace;resize:vertical;'
 			}, Array.isArray(r.domains) ? r.domains.join('\n') : (r.domains || ''));
 
 			var listSelect = E('select', { 'class': 'cbi-input-select' },
@@ -468,6 +470,7 @@ return view.extend({
 					opts.push([ 'all', _('All Protocols (IP Layer)') ]);
 					curVal = 'all';
 					protoSelect.disabled = true;
+					protoHint.style.display = '';
 					dom.content(protoHint, _('Domain rules operate at the DNS / destination IP layer and apply to all L4 protocols.'));
 				} else if (isPortRequired) {
 					opts.push(
@@ -478,6 +481,7 @@ return view.extend({
 					if (curVal === 'all')
 						curVal = 'tcp_udp';
 					protoSelect.disabled = false;
+					protoHint.style.display = '';
 					dom.content(protoHint, _('Select the transport protocol(s) for port matching.'));
 				} else {
 					opts.push(
@@ -487,6 +491,7 @@ return view.extend({
 						[ 'udp', _('UDP Only') ]
 					);
 					protoSelect.disabled = false;
+					protoHint.style.display = 'none';
 					dom.content(protoHint, '');
 				}
 
@@ -578,21 +583,23 @@ return view.extend({
 
 			ui.showModal(isEdit ? _('Edit Traffic Rule: %s').format(r.name || r.id) : _('Add Traffic Rule'), [
 				errBox.el,
-				cbiRow(_('Rule Name'), nameInput),
-				cbiRow(_('Match Type'), matchTypeSelect),
-				ipsRow,
-				portsRow,
-				domainsRow,
-				listRow,
-				protoRow,
-				cbiRow(_('Action Policy'), policySelect),
-				cbiRow(_('Enabled'), enabledCb),
+				E('div', { 'class': 'cbi-section-node' }, [
+					cbiRow(_('Rule Name'), nameInput),
+					cbiRow(_('Match Type'), matchTypeSelect),
+					ipsRow,
+					portsRow,
+					domainsRow,
+					listRow,
+					protoRow,
+					cbiRow(_('Action Policy'), policySelect),
+					cbiRow(_('Enabled'), E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-rule-enabled' }) ]), null, 'nimbus-rule-enabled')
+				]),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
 					' ',
 					saveBtn
 				])
-			]);
+			], 'cbi-modal');
 		}
 
 		function toggleRuleEnabled(rule) {
@@ -628,10 +635,13 @@ return view.extend({
 			if (rule.match_type === 'port')
 				return E('code', {}, summarizeArrayPreview(rule.ports, 4));
 			if (rule.match_type === 'ip_port') {
-				return E('div', {}, [
-					E('div', {}, [ E('small', { 'style': 'opacity:0.7;' }, 'IP: '), E('code', {}, summarizeArrayPreview(rule.ips, 2)) ]),
-					E('div', {}, [ E('small', { 'style': 'opacity:0.7;' }, _('Port') + ': '), E('code', {}, summarizeArrayPreview(rule.ports, 3)) ])
-				]);
+				return [
+					E('small', {}, 'IP: '),
+					E('code', {}, summarizeArrayPreview(rule.ips, 2)),
+					E('br'),
+					E('small', {}, _('Port') + ': '),
+					E('code', {}, summarizeArrayPreview(rule.ports, 3))
+				];
 			}
 			if (rule.match_type === 'domain')
 				return E('code', {}, summarizeArrayPreview(rule.domains, 3));
@@ -642,10 +652,11 @@ return view.extend({
 				var badge = src.format === 'domain'
 					? _('Domains: %d').format(src.domain_count || 0)
 					: _('IPv4: %d / IPv6: %d').format(src.v4_count || 0, src.v6_count || 0);
-				return E('div', {}, [
+				return [
 					E('strong', {}, src.name || src.id),
-					E('div', {}, E('small', { 'style': 'opacity:0.75;' }, badge))
-				]);
+					E('br'),
+					E('small', {}, badge)
+				];
 			}
 			return '-';
 		}
@@ -657,6 +668,7 @@ return view.extend({
 			var effDefPol = ('default_policy' in policyDraft) ? policyDraft.default_policy : (acc.default_policy || 'proxy');
 
 			var enabledCb = E('input', {
+				'id': 'nimbus-rules-enabled',
 				'type': 'checkbox',
 				'checked': effEnabled ? 'checked' : null,
 				'change': function() { policyDraft.enabled = enabledCb.checked; }
@@ -684,72 +696,59 @@ return view.extend({
 				}
 			}, _('Save Policy'));
 
-			var policySection = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Global Traffic Policy')),
+			var policyNode = E('div', { 'class': 'cbi-section-node' }, [
 				cbiRow(
 					_('Enable Traffic Rules'),
-					enabledCb,
-					_('Built-in private, loopback, LAN, and WAN reserved subnets always bypass interception regardless of this switch. Fake-IP ranges always enter sing-box before rule evaluation.')
+					E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-rules-enabled' }) ]),
+					_('Built-in private, loopback, LAN, and WAN reserved subnets always bypass interception regardless of this switch. Fake-IP ranges always enter sing-box before rule evaluation.'),
+					'nimbus-rules-enabled'
 				),
 				cbiRow(
 					_('Default Unmatched Policy'),
 					defaultPolicySel,
 					_('Applied to traffic that does not match any enabled rule below. Note: traffic sent to Proxy is still subject to sing-box internal routing rules.')
 				),
-				E('div', { 'style': 'margin-top:8px;' }, savePolBtn)
+				cbiRow('', savePolBtn)
 			]);
 
-			var toolbar = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;' }, [
-				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-add',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { openRuleModal(null); }
-					}, _('Add Rule')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { refreshStatus(); }
-					}, _('Refresh'))
-				]),
-				E('small', { 'style': 'opacity:0.8;' }, _('Evaluated top-to-bottom (First-Match Wins).'))
+			var createBar = E('div', { 'class': 'cbi-section-create' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-add',
+					'disabled': busy ? 'disabled' : null,
+					'click': function() { openRuleModal(null); }
+				}, _('Add Rule'))
 			]);
 
-			var rows = [
-				E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-					E('th', { 'class': 'th', 'style': 'width:48px;' }, '#'),
-					E('th', { 'class': 'th' }, _('Name')),
-					E('th', { 'class': 'th' }, _('Type')),
-					E('th', { 'class': 'th' }, _('Match Target')),
-					E('th', { 'class': 'th' }, _('Protocol')),
-					E('th', { 'class': 'th' }, _('Action')),
-					E('th', { 'class': 'th' }, _('Status')),
-					E('th', { 'class': 'th right' }, _('Order & Actions'))
-				])
-			];
+			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+				E('th', { 'class': 'th' }, '#'),
+				E('th', { 'class': 'th' }, _('Name')),
+				E('th', { 'class': 'th' }, _('Type')),
+				E('th', { 'class': 'th' }, _('Match Target')),
+				E('th', { 'class': 'th' }, _('Protocol')),
+				E('th', { 'class': 'th' }, _('Action')),
+				E('th', { 'class': 'th' }, _('Status')),
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Order & Actions'))
+			]);
+			var rows = [];
 
 			if (rules.length === 0) {
-				rows.push(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td center', 'colspan': '8' }, _('No traffic rules configured. All non-reserved traffic follows Default Unmatched Policy.'))
+				rows.push(E('tr', { 'class': 'tr placeholder' }, [
+					E('td', { 'class': 'td center', 'colspan': '8' }, E('em', {}, _('No traffic rules configured. All non-reserved traffic follows Default Unmatched Policy.')))
 				]));
 			} else {
 				rules.forEach(function(rule, idx) {
-					rows.push(E('tr', {
-						'class': 'tr cbi-section-table-row',
-						'style': rule.enabled ? '' : 'opacity:0.6;'
-					}, [
-						E('td', { 'class': 'td' }, String(idx + 1)),
-						E('td', { 'class': 'td' }, E('strong', {}, rule.name || rule.id)),
-						E('td', { 'class': 'td' }, formatMatchType(rule.match_type)),
-						E('td', { 'class': 'td' }, renderRuleTargetSummary(rule)),
-						E('td', { 'class': 'td' }, formatProtoLabel(rule.proto)),
-						E('td', { 'class': 'td' }, renderPolicyBadge(rule.policy, false)),
-						E('td', { 'class': 'td' }, rule.enabled
+					rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
+						E('td', { 'class': 'td', 'data-title': '#' }, String(idx + 1)),
+						E('td', { 'class': 'td', 'data-title': _('Name') }, E('strong', {}, rule.name || rule.id)),
+						E('td', { 'class': 'td', 'data-title': _('Type') }, formatMatchType(rule.match_type)),
+						E('td', { 'class': 'td', 'data-title': _('Match Target') }, renderRuleTargetSummary(rule)),
+						E('td', { 'class': 'td', 'data-title': _('Protocol') }, formatProtoLabel(rule.proto)),
+						E('td', { 'class': 'td', 'data-title': _('Action') }, renderPolicyBadge(rule.policy, false)),
+						E('td', { 'class': 'td', 'data-title': _('Status') }, rule.enabled
 							? E('span', { 'class': 'label' }, _('Enabled'))
 							: E('em', {}, _('Disabled'))),
-						E('td', { 'class': 'td right' }, E('div', { 'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;' }, [
+						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-neutral',
@@ -787,13 +786,19 @@ return view.extend({
 				});
 			}
 
-			var tableSection = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Ordered Traffic Rules')),
-				toolbar,
-				E('table', { 'class': 'table cbi-section-table' }, rows)
+			dom.content(tabPanel, [
+				E('h4', {}, _('Global Traffic Policy')),
+				policyNode,
+				E('div', { 'class': 'cbi-section cbi-tblsection' }, [
+					E('h4', {}, _('Ordered Traffic Rules')),
+					E('div', { 'class': 'cbi-section-descr' }, _('Evaluated top-to-bottom (First-Match Wins).')),
+					E('table', { 'class': 'table cbi-section-table' }, [
+						E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+						E('tbody', { 'class': 'tbody cbi-section-tbody' }, rows)
+					]),
+					createBar
+				])
 			]);
-
-			dom.content(tabPanel, [ policySection, tableSection ]);
 		}
 
 		// ---------------- Tab 2: LAN Devices ----------------
@@ -827,6 +832,7 @@ return view.extend({
 				E('option', { 'value': 'block', 'selected': d.policy === 'block' ? 'selected' : null }, _('Block WAN (LAN & Router Allowed)'))
 			]);
 			var enabledCb = E('input', {
+				'id': 'nimbus-device-enabled',
 				'type': 'checkbox',
 				'checked': (d.enabled !== false) ? 'checked' : null
 			});
@@ -894,11 +900,11 @@ return view.extend({
 				});
 			});
 
-			var modalItems = [ errBox.el ];
+			var formRows = [];
 			if (hintKeys.length > 0)
-				modalItems.push(cbiRow(_('Discovered Hosts'), hintSelect));
+				formRows.push(cbiRow(_('Discovered Hosts'), hintSelect));
 
-			modalItems.push(
+			formRows.push(
 				cbiRow(_('Description'), nameInput),
 				cbiRow(_('MAC Address'), macInput),
 				cbiRow(_('IP / CIDR'), ipInput),
@@ -907,15 +913,18 @@ return view.extend({
 					policySelect,
 					_('Block WAN prevents internet access while keeping router management (DHCP/DNS/LuCI/SSH) and local LAN subnets reachable.')
 				),
-				cbiRow(_('Enabled'), enabledCb),
+				cbiRow(_('Enabled'), E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-device-enabled' }) ]), null, 'nimbus-device-enabled')
+			);
+
+			ui.showModal(isEdit ? _('Edit LAN Device Rule: %s').format(d.name || d.id) : _('Add LAN Device Rule'), [
+				errBox.el,
+				E('div', { 'class': 'cbi-section-node' }, formRows),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
 					' ',
 					saveBtn
 				])
-			);
-
-			ui.showModal(isEdit ? _('Edit LAN Device Rule: %s').format(d.name || d.id) : _('Add LAN Device Rule'), modalItems);
+			], 'cbi-modal');
 		}
 
 		function toggleDeviceEnabled(dev) {
@@ -965,65 +974,51 @@ return view.extend({
 				}
 			}, _('Save Policy'));
 
-			var modeSection = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Default LAN Device Policy')),
+			var modeNode = E('div', { 'class': 'cbi-section-node' }, [
 				cbiRow(
 					_('Unmatched LAN Devices'),
 					modeSelect,
 					_('Fallback policy for LAN clients not matched by any enabled device rule below. Devices set to Proxy proceed into Traffic Rules evaluation.')
 				),
-				E('div', { 'style': 'margin-top:8px;' }, saveDevModeBtn)
+				cbiRow('', saveDevModeBtn)
 			]);
 
-			var toolbar = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;' }, [
-				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-add',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { openDeviceModal(null); }
-					}, _('Add Device Rule')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { refreshStatus(); }
-					}, _('Refresh'))
-				]),
-				E('small', { 'style': 'opacity:0.8;' }, _('Evaluated top-to-bottom before Traffic Rules (First-Match Wins).'))
+			var createBar = E('div', { 'class': 'cbi-section-create' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-add',
+					'disabled': busy ? 'disabled' : null,
+					'click': function() { openDeviceModal(null); }
+				}, _('Add Device Rule'))
 			]);
 
-			var rows = [
-				E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-					E('th', { 'class': 'th', 'style': 'width:48px;' }, '#'),
-					E('th', { 'class': 'th' }, _('Description')),
-					E('th', { 'class': 'th' }, _('MAC Address')),
-					E('th', { 'class': 'th' }, _('IP / CIDR')),
-					E('th', { 'class': 'th' }, _('Policy')),
-					E('th', { 'class': 'th' }, _('Status')),
-					E('th', { 'class': 'th right' }, _('Order & Actions'))
-				])
-			];
+			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+				E('th', { 'class': 'th' }, '#'),
+				E('th', { 'class': 'th' }, _('Description')),
+				E('th', { 'class': 'th' }, _('MAC Address')),
+				E('th', { 'class': 'th' }, _('IP / CIDR')),
+				E('th', { 'class': 'th' }, _('Policy')),
+				E('th', { 'class': 'th' }, _('Status')),
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Order & Actions'))
+			]);
+			var rows = [];
 
 			if (devs.length === 0) {
-				rows.push(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td center', 'colspan': '7' }, _('No per-device rules configured.'))
+				rows.push(E('tr', { 'class': 'tr placeholder' }, [
+					E('td', { 'class': 'td center', 'colspan': '7' }, E('em', {}, _('No per-device rules configured.')))
 				]));
 			} else {
 				devs.forEach(function(dev, idx) {
-					rows.push(E('tr', {
-						'class': 'tr cbi-section-table-row',
-						'style': dev.enabled ? '' : 'opacity:0.6;'
-					}, [
-						E('td', { 'class': 'td' }, String(idx + 1)),
-						E('td', { 'class': 'td' }, E('strong', {}, dev.name || '-')),
-						E('td', { 'class': 'td' }, dev.mac ? E('code', {}, dev.mac) : '-'),
-						E('td', { 'class': 'td' }, dev.ip ? E('code', {}, dev.ip) : '-'),
-						E('td', { 'class': 'td' }, renderPolicyBadge(dev.policy, true)),
-						E('td', { 'class': 'td' }, dev.enabled
+					rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
+						E('td', { 'class': 'td', 'data-title': '#' }, String(idx + 1)),
+						E('td', { 'class': 'td', 'data-title': _('Description') }, E('strong', {}, dev.name || '-')),
+						E('td', { 'class': 'td', 'data-title': _('MAC Address') }, dev.mac ? E('code', {}, dev.mac) : '-'),
+						E('td', { 'class': 'td', 'data-title': _('IP / CIDR') }, dev.ip ? E('code', {}, dev.ip) : '-'),
+						E('td', { 'class': 'td', 'data-title': _('Policy') }, renderPolicyBadge(dev.policy, true)),
+						E('td', { 'class': 'td', 'data-title': _('Status') }, dev.enabled
 							? E('span', { 'class': 'label' }, _('Enabled'))
 							: E('em', {}, _('Disabled'))),
-						E('td', { 'class': 'td right' }, E('div', { 'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;' }, [
+						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-neutral',
@@ -1061,13 +1056,19 @@ return view.extend({
 				});
 			}
 
-			var tableSection = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('LAN Device Rules')),
-				toolbar,
-				E('table', { 'class': 'table cbi-section-table' }, rows)
+			dom.content(tabPanel, [
+				E('h4', {}, _('Default LAN Device Policy')),
+				modeNode,
+				E('div', { 'class': 'cbi-section cbi-tblsection' }, [
+					E('h4', {}, _('LAN Device Rules')),
+					E('div', { 'class': 'cbi-section-descr' }, _('Evaluated top-to-bottom before Traffic Rules (First-Match Wins).')),
+					E('table', { 'class': 'table cbi-section-table' }, [
+						E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+						E('tbody', { 'class': 'tbody cbi-section-tbody' }, rows)
+					]),
+					createBar
+				])
 			]);
-
-			dom.content(tabPanel, [ modeSection, tableSection ]);
 		}
 
 		// ---------------- Tab 3: List Sources ----------------
@@ -1155,9 +1156,9 @@ return view.extend({
 					'placeholder': isDomain
 						? '# example.com\n# 0.0.0.0 ads.example.com\n# ||tracker.example.net^'
 						: '# 1.1.8.0/24\n# 2400:3200::/32',
-					'style': 'width:100%;font-family:monospace;font-size:12px;resize:vertical;'
+					'style': 'width:100%;font-family:monospace;resize:vertical;'
 				}, content);
-				var sizeLabel = E('small', { 'style': 'opacity:0.75;' });
+				var sizeLabel = E('div', { 'class': 'cbi-value-description' });
 				var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-save' }, _('Save & Hot-Reload'));
 
 				function updateByteCount() {
@@ -1167,8 +1168,7 @@ return view.extend({
 						nimbusApi.formatBytes(len),
 						nimbusApi.formatBytes(nimbusApi.MAX_DIRECT_TEXT_BYTES)
 					);
-					sizeLabel.style.opacity = over ? '1' : '0.75';
-					dom.content(sizeLabel, over ? E('strong', {}, txt) : txt);
+					dom.content(sizeLabel, over ? E('span', { 'class': 'label warning' }, txt) : txt);
 				}
 
 				textarea.addEventListener('input', updateByteCount);
@@ -1209,13 +1209,13 @@ return view.extend({
 				});
 
 				ui.showModal(_('Edit List: %s').format(src.filename), [
-					E('p', { 'class': 'cbi-section-descr' }, isDomain
+					E('div', { 'class': 'cbi-section-descr' }, isDomain
 						? _('Enter one domain per line (plain domain, hosts "0.0.0.0 domain", or Adblock "||domain^"). Comments beginning with "#", ";", or "//" are supported.')
 						: _('Enter one IPv4, IPv6, or CIDR range per line. Comments beginning with "#", ";", or "//" are supported.')),
 					errBox.el,
 					textarea,
-					E('div', { 'style': 'margin:6px 0 12px;' }, sizeLabel),
-					E('div', { 'style': 'display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;' }, [
+					sizeLabel,
+					E('div', { 'class': 'button-row' }, [
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-action',
@@ -1225,12 +1225,10 @@ return view.extend({
 								});
 							}
 						}, _('Upload .txt File')),
-						E('div', { 'style': 'display:flex;gap:8px;' }, [
-							E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
-							saveBtn
-						])
+						E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+						saveBtn
 					])
-				]);
+				], 'cbi-modal');
 			}).catch(function(err) {
 				nimbusApi.notifyError(err);
 			});
@@ -1261,6 +1259,7 @@ return view.extend({
 				E('option', { 'value': 'ipv6', 'selected': s.family === 'ipv6' ? 'selected' : null }, _('IPv6 Only'))
 			]);
 			var enabledCb = E('input', {
+				'id': 'nimbus-src-enabled',
 				'type': 'checkbox',
 				'checked': (s.enabled !== false) ? 'checked' : null
 			});
@@ -1277,6 +1276,7 @@ return view.extend({
 				'placeholder': 'https://example.com/list.txt'
 			});
 			var viaProxyCb = E('input', {
+				'id': 'nimbus-src-via-proxy',
 				'type': 'checkbox',
 				'checked': s.via_proxy ? 'checked' : null
 			});
@@ -1287,16 +1287,20 @@ return view.extend({
 				fileInput,
 				_('Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt.')
 			);
-			var urlBox = E('div', {}, [
-				cbiRow(_('Source URL'), urlInput),
-				cbiRow(_('Fetch via Proxy'), viaProxyCb)
-			]);
+			var urlRow = cbiRow(_('Source URL'), urlInput);
+			var viaProxyRow = cbiRow(
+				_('Fetch via Proxy'),
+				E('div', { 'class': 'cbi-checkbox' }, [ viaProxyCb, E('label', { 'for': 'nimbus-src-via-proxy' }) ]),
+				null,
+				'nimbus-src-via-proxy'
+			);
 
 			function syncSourceFields() {
 				var isLocal = (typeSelect.value === 'local');
 				var isIp = (formatSelect.value === 'ip');
 				localRow.style.display = isLocal ? '' : 'none';
-				urlBox.style.display = isLocal ? 'none' : 'block';
+				urlRow.style.display = isLocal ? 'none' : '';
+				viaProxyRow.style.display = isLocal ? 'none' : '';
 				familyRow.style.display = isIp ? '' : 'none';
 			}
 			typeSelect.addEventListener('change', syncSourceFields);
@@ -1356,19 +1360,22 @@ return view.extend({
 
 			ui.showModal(isEdit ? _('Edit List Source: %s').format(s.name || s.id) : _('Add List Source'), [
 				errBox.el,
-				cbiRow(_('Name'), nameInput),
-				cbiRow(_('Content Format'), formatSelect),
-				cbiRow(_('Source Type'), typeSelect),
-				familyRow,
-				cbiRow(_('Enabled'), enabledCb),
-				localRow,
-				urlBox,
+				E('div', { 'class': 'cbi-section-node' }, [
+					cbiRow(_('Name'), nameInput),
+					cbiRow(_('Content Format'), formatSelect),
+					cbiRow(_('Source Type'), typeSelect),
+					familyRow,
+					cbiRow(_('Enabled'), E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-src-enabled' }) ]), null, 'nimbus-src-enabled'),
+					localRow,
+					urlRow,
+					viaProxyRow
+				]),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
 					' ',
 					saveBtn
 				])
-			]);
+			], 'cbi-modal');
 		}
 
 		function runListUpdate(sectionId) {
@@ -1432,6 +1439,7 @@ return view.extend({
 			var effCron = ('update_cron' in policyDraft) ? policyDraft.update_cron : (acc.update_cron || '30 4 * * *');
 
 			var autoCb = E('input', {
+				'id': 'nimbus-src-auto',
 				'type': 'checkbox',
 				'checked': effAuto ? 'checked' : null,
 				'change': function() { policyDraft.auto_update = autoCb.checked; }
@@ -1458,63 +1466,55 @@ return view.extend({
 				}
 			}, _('Save Schedule'));
 
-			var scheduleSection = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Remote List Auto-Update')),
-				cbiRow(_('Auto Update Remote Lists'), autoCb),
+			var scheduleNode = E('div', { 'class': 'cbi-section-node' }, [
+				cbiRow(_('Auto Update Remote Lists'), E('div', { 'class': 'cbi-checkbox' }, [ autoCb, E('label', { 'for': 'nimbus-src-auto' }) ]), null, 'nimbus-src-auto'),
 				cbiRow(
 					_('Cron Schedule'),
 					cronInput,
 					_('Standard 5-field cron expression, e.g. 30 4 * * *.')
 				),
-				E('div', { 'style': 'margin-top:8px;' }, saveSchedBtn)
+				cbiRow('', saveSchedBtn)
 			]);
 
-			var toolbar = E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;' }, [
-				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-add',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { openSourceModal(null); }
-					}, _('Add Source')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-action',
-						'disabled': (busy || !hasUrl) ? 'disabled' : null,
-						'click': function() { runListUpdate(''); }
-					}, _('Update All Remote Sources')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { refreshStatus(); }
-					}, _('Refresh'))
-				]),
-				busy ? E('span', { 'class': 'spinning' }, _('Updating...')) : ''
-			]);
-
-			var rows = [
-				E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-					E('th', { 'class': 'th' }, _('Name')),
-					E('th', { 'class': 'th' }, _('Format')),
-					E('th', { 'class': 'th' }, _('Type')),
-					E('th', { 'class': 'th' }, _('Status')),
-					E('th', { 'class': 'th' }, _('Target')),
-					E('th', { 'class': 'th' }, _('Entries & File')),
-					E('th', { 'class': 'th' }, _('Used By')),
-					E('th', { 'class': 'th right' }, _('Actions'))
-				])
+			var createBtns = [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-add',
+					'disabled': busy ? 'disabled' : null,
+					'click': function() { openSourceModal(null); }
+				}, _('Add Source')),
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-action',
+					'disabled': (busy || !hasUrl) ? 'disabled' : null,
+					'click': function() { runListUpdate(''); }
+				}, _('Update All Remote Sources'))
 			];
+			if (busy)
+				createBtns.push(E('span', { 'class': 'spinning' }, _('Updating...')));
+			var createBar = E('div', { 'class': 'cbi-section-create' }, createBtns);
+
+			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+				E('th', { 'class': 'th' }, _('Name')),
+				E('th', { 'class': 'th' }, _('Format')),
+				E('th', { 'class': 'th' }, _('Type')),
+				E('th', { 'class': 'th' }, _('Status')),
+				E('th', { 'class': 'th' }, _('Target')),
+				E('th', { 'class': 'th' }, _('Entries & File')),
+				E('th', { 'class': 'th' }, _('Used By')),
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
+			]);
+			var rows = [];
 
 			if (sources.length === 0) {
-				rows.push(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td center', 'colspan': '8' }, _('No list sources configured.'))
+				rows.push(E('tr', { 'class': 'tr placeholder' }, [
+					E('td', { 'class': 'td center', 'colspan': '8' }, E('em', {}, _('No list sources configured.')))
 				]));
 			} else {
 				sources.forEach(function(src) {
 					var targetEl = src.type === 'local'
 						? E('code', {}, src.filename || '-')
-						: E('span', { 'style': 'display:inline-block;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', 'title': src.url || '' }, src.url || '-');
+						: E('span', { 'style': 'display:inline-block;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;', 'title': src.url || '' }, src.url || '-');
 
 					var isDomain = (src.format === 'domain');
 					var fmtLabel = isDomain
@@ -1525,12 +1525,13 @@ return view.extend({
 						? _('Domains: %d').format(src.domain_count || 0)
 						: _('IPv4: %d / IPv6: %d').format(src.v4_count || 0, src.v6_count || 0);
 
-					var statsEl = E('div', {}, [
-						E('div', {}, countLine),
-						E('small', { 'style': 'opacity:0.75;' }, src.exists
+					var statsEl = [
+						countLine,
+						E('br'),
+						E('small', {}, src.exists
 							? '%s · %s'.format(nimbusApi.formatBytes(src.size_bytes || 0), nimbusApi.formatTimestamp(src.mtime))
 							: _('Not cached / missing'))
-					]);
+					];
 
 					var refIds = Array.isArray(src.used_by_rules) ? src.used_by_rules : [];
 					var usedByText = refIds.length > 0
@@ -1581,27 +1582,34 @@ return view.extend({
 					);
 
 					rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-						E('td', { 'class': 'td' }, E('strong', {}, src.name || src.id)),
-						E('td', { 'class': 'td' }, fmtLabel),
-						E('td', { 'class': 'td' }, src.type === 'local' ? _('Local') : _('Remote URL')),
-						E('td', { 'class': 'td' }, src.enabled !== false
+						E('td', { 'class': 'td', 'data-title': _('Name') }, E('strong', {}, src.name || src.id)),
+						E('td', { 'class': 'td', 'data-title': _('Format') }, fmtLabel),
+						E('td', { 'class': 'td', 'data-title': _('Type') }, src.type === 'local' ? _('Local') : _('Remote URL')),
+						E('td', { 'class': 'td', 'data-title': _('Status') }, src.enabled !== false
 							? E('span', { 'class': 'label' }, _('Enabled'))
 							: E('em', {}, _('Disabled'))),
-						E('td', { 'class': 'td' }, targetEl),
-						E('td', { 'class': 'td' }, statsEl),
-						E('td', { 'class': 'td' }, E('small', {}, usedByText)),
-						E('td', { 'class': 'td right' }, E('div', { 'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;' }, actBtns))
+						E('td', { 'class': 'td', 'data-title': _('Target') }, targetEl),
+						E('td', { 'class': 'td', 'data-title': _('Entries & File') }, statsEl),
+						E('td', { 'class': 'td', 'data-title': _('Used By') }, E('small', {}, usedByText)),
+						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, actBtns))
 					]));
 				});
 			}
 
-			var listSection = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('List Sources (.txt)')),
-				toolbar,
-				E('table', { 'class': 'table cbi-section-table' }, rows)
+			dom.content(tabPanel, [
+				E('h4', {}, _('Remote List Auto-Update')),
+				scheduleNode,
+				E('div', { 'class': 'cbi-section cbi-tblsection' }, [
+					E('h4', {}, _('List Sources (.txt)')),
+					E('div', { 'class': 'cbi-section-descr' },
+						_('Manage local or remote IP/CIDR and domain list files referenced by traffic rules. Updates hot-reload nftables/dnsmasq without restarting sing-box.')),
+					E('table', { 'class': 'table cbi-section-table' }, [
+						E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+						E('tbody', { 'class': 'tbody cbi-section-tbody' }, rows)
+					]),
+					createBar
+				])
 			]);
-
-			dom.content(tabPanel, [ scheduleSection, listSection ]);
 		}
 
 		function renderActiveTab() {
@@ -1626,8 +1634,10 @@ return view.extend({
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Pure kernel-plane traffic rules, LAN device control, and IP/domain list sources powered by nftables and dnsmasq — zero sing-box config injection or restarts.')),
 			bannerBox,
-			tabMenu,
-			tabPanel
+			E('div', {}, [
+				tabMenu,
+				tabPanel
+			])
 		]);
 	}
 });

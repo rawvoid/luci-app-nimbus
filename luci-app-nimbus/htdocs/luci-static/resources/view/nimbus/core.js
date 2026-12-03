@@ -52,12 +52,15 @@ function normalizeAbsDir(val) {
 	return s;
 }
 
-function cbiRow(title, field, descr) {
+function cbiRow(title, field, descr, forId) {
 	var content = Array.isArray(field) ? field.slice() : [ field ];
 	if (descr)
 		content.push(E('div', { 'class': 'cbi-value-description' }, descr));
+	var labelAttrs = { 'class': 'cbi-value-title' };
+	if (forId)
+		labelAttrs['for'] = forId;
 	return E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title' }, title),
+		E('label', labelAttrs, title),
 		E('div', { 'class': 'cbi-value-field' }, content)
 	]);
 }
@@ -102,9 +105,9 @@ return view.extend({
 
 		var savedSettings = normalizeLoadedSettings(info.settings);
 
-		var channelsSection = E('div', { 'class': 'cbi-section' });
+		var channelsSection = E('div', { 'class': 'cbi-section cbi-tblsection' });
 		var settingsSection = E('div', { 'class': 'cbi-section' });
-		var progressBox = E('div', { 'style': 'margin-bottom:12px;' });
+		var progressBox = E('div', { 'style': 'display:none;' });
 
 		var dirInput = E('input', {
 			'type': 'text',
@@ -125,6 +128,7 @@ return view.extend({
 			'placeholder': 'https://ghfast.top'
 		});
 		var proxyCb = E('input', {
+			'id': 'nimbus-core-via-proxy',
 			'type': 'checkbox',
 			'checked': savedSettings.download_via_proxy ? 'checked' : null
 		});
@@ -550,19 +554,22 @@ return view.extend({
 		function renderProgress() {
 			var state = task.state || 'idle';
 			if (!showTaskBanner || state === 'idle') {
+				progressBox.style.display = 'none';
 				dom.content(progressBox, []);
 				return;
 			}
+			progressBox.style.display = '';
 
 			var pct = Math.max(0, Math.min(100, parseInt(task.progress || 0, 10) || 0));
 			var isErr = (state === 'failed');
 			var chPrefix = task.channel ? '[%s] '.format(formatChannelName(task.channel)) : '';
 
 			dom.content(progressBox, [
-				E('div', { 'class': isErr ? 'alert-message error' : 'alert-message notice', 'style': 'margin-bottom:0;' }, [
-					E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;' }, [
+				E('div', { 'class': isErr ? 'alert-message error' : 'alert-message notice' }, [
+					E('p', {}, [
 						E('strong', {}, '%s%s (%d%%)'.format(chPrefix, formatTaskState(state), pct)),
-						E('small', { 'style': 'opacity:0.85;' }, task.message || '')
+						task.message ? ' — ' : '',
+						task.message ? E('small', {}, task.message) : ''
 					]),
 					E('div', {
 						'class': 'cbi-progressbar',
@@ -570,7 +577,7 @@ return view.extend({
 					}, [
 						E('div', { 'style': 'width:%d%%;'.format(pct) })
 					]),
-					isErr && task.error ? E('div', { 'style': 'margin-top:6px;' }, task.error) : ''
+					isErr && task.error ? E('p', {}, task.error) : ''
 				])
 			]);
 		}
@@ -592,49 +599,45 @@ return view.extend({
 			var upd = updatesByChannel[channelKey];
 			var busy = isAnyBusy();
 
-			var titleBadges = [ E('strong', {}, formatChannelName(channelKey)) ];
+			var channelCell = [ E('strong', {}, formatChannelName(channelKey)) ];
 			if (isActive)
-				titleBadges.push(E('span', { 'class': 'label' }, _('Active')));
-
-			var channelCell = E('div', {}, [
-				E('div', { 'style': 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, titleBadges),
-				E('small', { 'style': 'opacity:0.75;word-break:break-all;' }, E('code', {}, slot.bin_path || '-'))
-			]);
+				channelCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
+			channelCell.push(
+				E('br'),
+				E('small', {}, E('code', { 'style': 'word-break:break-all;' }, slot.bin_path || '-'))
+			);
 
 			var verCell;
 			if (!slot.exists) {
-				verCell = E('em', { 'style': 'opacity:0.75;' }, _('Not Installed'));
+				verCell = E('em', {}, _('Not Installed'));
 			} else if (!slot.executable) {
-				verCell = E('strong', {}, _('Not Executable'));
+				verCell = E('span', { 'class': 'label warning' }, _('Not Executable'));
 			} else {
 				var verMeta = [];
 				if (slot.environment)
 					verMeta.push(slot.environment);
 				if (slot.revision)
 					verMeta.push(String(slot.revision).slice(0, 8));
-				var verChildren = [
-					E('strong', { 'style': 'font-family:monospace;' }, slot.version || _('unknown'))
+				verCell = [
+					E('strong', {}, E('code', {}, slot.version || _('unknown')))
 				];
-				if (verMeta.length > 0) {
-					verChildren.push(E('div', {}, [
-						E('small', { 'style': 'opacity:0.75;' }, verMeta.join(' · '))
-					]));
-				}
-				verCell = E('div', {}, verChildren);
+				if (verMeta.length > 0)
+					verCell.push(E('br'), E('small', {}, verMeta.join(' · ')));
 			}
 
 			var fileCell = slot.exists
-				? E('div', {}, [
-					E('div', {}, nimbusApi.formatBytes(slot.size_bytes || 0)),
-					E('small', { 'style': 'opacity:0.75;' }, nimbusApi.formatTimestamp(slot.mtime))
-				])
+				? [
+					nimbusApi.formatBytes(slot.size_bytes || 0),
+					E('br'),
+					E('small', {}, nimbusApi.formatTimestamp(slot.mtime))
+				]
 				: '-';
 
-			var remoteCell = E('span', { 'style': 'opacity:0.6;' }, '-');
+			var remoteCell = '-';
 			if (upd) {
 				if (upd.ok === false) {
 					remoteCell = (upd.code === 'E_NOT_FOUND')
-						? E('em', { 'style': 'opacity:0.75;' }, _('No matching release'))
+						? E('em', {}, _('No matching release'))
 						: E('em', { 'title': nimbusApi.formatError(upd) }, _('Check failed'));
 				} else {
 					var relBadge = upd.update_available
@@ -653,18 +656,13 @@ return view.extend({
 							'rel': 'noopener noreferrer'
 						}, _('Release Notes')));
 					}
-					var remoteChildren = [
-						E('div', { 'style': 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
-							E('code', {}, upd.latest_version || '-'),
-							relBadge
-						])
+					remoteCell = [
+						E('code', {}, upd.latest_version || '-'),
+						' ',
+						relBadge
 					];
-					if (metaNodes.length > 0) {
-						remoteChildren.push(E('div', {}, [
-							E('small', { 'style': 'opacity:0.75;' }, metaNodes)
-						]));
-					}
-					remoteCell = E('div', {}, remoteChildren);
+					if (metaNodes.length > 0)
+						remoteCell.push(E('br'), E('small', {}, metaNodes));
 				}
 			}
 
@@ -720,9 +718,7 @@ return view.extend({
 				E('td', { 'class': 'td', 'data-title': _('Installed Version') }, verCell),
 				E('td', { 'class': 'td', 'data-title': _('File Status') }, fileCell),
 				E('td', { 'class': 'td', 'data-title': _('Latest Release') }, remoteCell),
-				E('td', { 'class': 'td right', 'data-title': _('Actions') }, E('div', {
-					'style': 'display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;'
-				}, actBtns))
+				E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, actBtns))
 			]);
 		}
 
@@ -731,7 +727,7 @@ return view.extend({
 			var disk = info.disk || {};
 			var busy = isAnyBusy();
 
-			var archSummary = E('small', { 'style': 'opacity:0.85;' }, [
+			var archSummary = E('div', {}, [
 				E('span', {}, _('Arch: ')),
 				E('code', {}, arch.openwrt_arch || '-'),
 				E('span', {}, ' → '),
@@ -743,78 +739,73 @@ return view.extend({
 				))
 			]);
 
-			var toolbar = E('div', {
-				'style': 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;'
-			}, [
-				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-action',
-						'disabled': busy ? 'disabled' : null,
-						'click': handleCheckUpdates
-					}, checkingUpdate ? _('Checking...') : _('Check for Updates')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button',
-						'disabled': busy ? 'disabled' : null,
-						'click': function() { refreshInfo(false); }
-					}, _('Refresh')),
-					(checkingUpdate || switchingChannel || savingSettings || removingChannel)
-						? E('span', { 'class': 'spinning' }, _('Processing...'))
-						: ''
-				]),
-				archSummary
-			]);
+			var createBtns = [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-action',
+					'disabled': busy ? 'disabled' : null,
+					'click': handleCheckUpdates
+				}, checkingUpdate ? _('Checking...') : _('Check for Updates'))
+			];
+			if (checkingUpdate || switchingChannel || savingSettings || removingChannel)
+				createBtns.push(E('span', { 'class': 'spinning' }, _('Processing...')));
+			var createBar = E('div', { 'class': 'cbi-section-create' }, createBtns);
 
-			var tableRows = [
-				E('tr', { 'class': 'tr cbi-section-table-titles' }, [
-					E('th', { 'class': 'th' }, _('Channel')),
-					E('th', { 'class': 'th' }, _('Installed Version')),
-					E('th', { 'class': 'th' }, _('File Status')),
-					E('th', { 'class': 'th' }, _('Latest Release')),
-					E('th', { 'class': 'th right' }, _('Actions'))
-				]),
+			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+				E('th', { 'class': 'th' }, _('Channel')),
+				E('th', { 'class': 'th' }, _('Installed Version')),
+				E('th', { 'class': 'th' }, _('File Status')),
+				E('th', { 'class': 'th' }, _('Latest Release')),
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
+			]);
+			var bodyRows = [
 				buildChannelRow('stable'),
 				buildChannelRow('prerelease')
 			];
 
 			dom.content(channelsSection, [
 				E('h3', {}, _('Core Channels')),
-				E('div', { 'class': 'cbi-section-descr' },
-					_('Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service.')),
-				toolbar,
+				E('div', { 'class': 'cbi-section-descr' }, [
+					E('div', {}, _('Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service.')),
+					archSummary
+				]),
 				progressBox,
-				E('div', { 'style': 'overflow-x:auto;' }, [
-					E('table', { 'class': 'table cbi-section-table' }, tableRows)
-				])
+				E('table', { 'class': 'table cbi-section-table' }, [
+					E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+					E('tbody', { 'class': 'tbody cbi-section-tbody' }, bodyRows)
+				]),
+				createBar
 			]);
 		}
 
 		function renderSettingsSection() {
 			dom.content(settingsSection, [
 				E('h3', {}, _('Core Download & Path Settings')),
-				cbiRow(
-					_('Core Directory'),
-					dirInput,
-					_('Directory storing sing-box-stable and sing-box-prerelease (may point to external storage or /tmp).')
-				),
-				cbiRow(
-					_('GitHub Repository'),
-					repoInput
-				),
-				cbiRow(
-					_('GitHub Mirror Prefix'),
-					mirrorInput,
-					_('Optional http(s):// prefix prepended to GitHub asset download URLs.')
-				),
-				cbiRow(
-					_('Download via Proxy'),
-					proxyCb,
-					_('Route GitHub API queries and asset downloads through an active local proxy inbound when available.')
-				),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, ''),
-					E('div', { 'class': 'cbi-value-field' }, [ settingsSaveBtn ])
+				E('div', { 'class': 'cbi-section-node' }, [
+					cbiRow(
+						_('Core Directory'),
+						dirInput,
+						_('Directory storing sing-box-stable and sing-box-prerelease (may point to external storage or /tmp).')
+					),
+					cbiRow(
+						_('GitHub Repository'),
+						repoInput
+					),
+					cbiRow(
+						_('GitHub Mirror Prefix'),
+						mirrorInput,
+						_('Optional http(s):// prefix prepended to GitHub asset download URLs.')
+					),
+					cbiRow(
+						_('Download via Proxy'),
+						E('div', { 'class': 'cbi-checkbox' }, [ proxyCb, E('label', { 'for': 'nimbus-core-via-proxy' }) ]),
+						_('Route GitHub API queries and asset downloads through an active local proxy inbound when available.'),
+						'nimbus-core-via-proxy'
+					),
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, ''),
+						E('div', { 'class': 'cbi-value-field' }, [ settingsSaveBtn ])
+					])
 				])
 			]);
 		}

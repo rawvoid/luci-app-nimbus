@@ -701,9 +701,10 @@ return baseclass.extend({
 	confirmAction: function(title, message) {
 		return new Promise(function(resolve) {
 			ui.showModal(title, [
-				E('p', message),
+				E('p', {}, message),
 				E('div', { 'class': 'right' }, [
 					E('button', {
+						'type': 'button',
 						'class': 'btn cbi-button',
 						'click': function() {
 							ui.hideModal();
@@ -712,6 +713,7 @@ return baseclass.extend({
 					}, _('Cancel')),
 					' ',
 					E('button', {
+						'type': 'button',
 						'class': 'btn cbi-button cbi-button-negative',
 						'click': function() {
 							ui.hideModal();

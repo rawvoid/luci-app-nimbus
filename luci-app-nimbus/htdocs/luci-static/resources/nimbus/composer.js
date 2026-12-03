@@ -450,14 +450,11 @@ function renderWorkspace(opts) {
 		headerMetaEl
 	]);
 	var tabMenu = E('ul', { 'class': 'cbi-tabmenu' });
-	var tabPanel = E('div', { 'class': 'cbi-section-node cbi-section-node-tabbed' });
-	var tabSection = E('div', { 'class': 'cbi-section' }, [
-		tabMenu,
-		tabPanel
-	]);
+	var tabPanel = E('div', {});
 	var rootEl = E('div', { 'class': 'nimbus-composer-workspace' }, [
 		headerBox,
-		tabSection
+		tabMenu,
+		tabPanel
 	]);
 
 	nameInput.addEventListener('input', function() {
@@ -1170,7 +1167,7 @@ function renderWorkspace(opts) {
 		if (typeof options.onBack === 'function') {
 			leftItems.push(E('button', {
 				'type': 'button',
-				'class': 'btn cbi-button',
+				'class': 'btn cbi-button cbi-button-action',
 				'disabled': busy ? 'disabled' : null,
 				'click': function() { options.onBack(); }
 			}, _('Back to Config List')));
@@ -2215,7 +2212,6 @@ function renderWorkspace(opts) {
 		var pmap = getProfileMap();
 		var nsMap = getNodeSetMap();
 		var subUrl = L.url('admin', 'services', 'nimbus', 'subscriptions');
-		var blocks = [];
 
 		// Section A: Subscription Node Sets
 		var nsToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
@@ -2235,11 +2231,13 @@ function renderWorkspace(opts) {
 				'click': refreshProfilesOnly
 			}, refreshingProfiles ? _('Refreshing...') : _('Refresh'))
 		]);
-		blocks.push(E('h3', {}, _('Subscription Node Sets')));
-		blocks.push(nsToolbar);
+		var nsNodes = [
+			E('h3', {}, _('Subscription Node Sets')),
+			nsToolbar
+		];
 
 		if (nodeCounts.error) {
-			blocks.push(E('div', {
+			nsNodes.push(E('div', {
 				'class': 'alert-message warning',
 				'style': 'margin-bottom:8px;'
 			}, _('Failed to evaluate node counts: %s').format(nodeCounts.error)));
@@ -2249,7 +2247,7 @@ function renderWorkspace(opts) {
 			return ns && ns.profile_id && !pmap[ns.profile_id];
 		});
 		if (orphanSets.length > 0) {
-			blocks.push(E('div', {
+			nsNodes.push(E('div', {
 				'class': 'alert-message warning',
 				'style': 'margin-bottom:8px;'
 			}, _('Some node sets reference missing subscription(s): %s').format(
@@ -2411,7 +2409,8 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, nsRows) ]));
+		nsNodes.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, nsRows) ]));
+		var nsSection = E('div', { 'class': 'cbi-section' }, nsNodes);
 
 		// Section B: Outbound Groups
 		var grpToolbar = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;' }, [
@@ -2544,9 +2543,11 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		blocks.push(E('h3', { 'style': 'margin-top:18px;' }, _('Outbound Groups (selector / urltest)')));
-		blocks.push(grpToolbar);
-		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, grpRows) ]));
+		var grpSection = E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('Outbound Groups (selector / urltest)')),
+			grpToolbar,
+			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, grpRows) ])
+		]);
 
 		// Section C: Manual Outbounds
 		function openManualOutboundModal(editIndex, seedItem) {
@@ -2636,11 +2637,13 @@ function renderWorkspace(opts) {
 			});
 		}
 
-		blocks.push(E('h3', { 'style': 'margin-top:18px;' }, _('Manual Outbounds')));
-		blocks.push(outToolbar);
-		blocks.push(E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, outRows) ]));
+		var outSection = E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('Manual Outbounds')),
+			outToolbar,
+			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, outRows) ])
+		]);
 
-		dom.content(tabPanel, blocks);
+		dom.content(tabPanel, [ nsSection, grpSection, outSection ]);
 	}
 
 	function renderInboundsTab() {
@@ -2743,9 +2746,11 @@ function renderWorkspace(opts) {
 
 		dom.content(tabPanel, [
 			banner,
-			E('h3', {}, _('Custom Inbounds')),
-			toolbar,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rows) ])
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Custom Inbounds')),
+				toolbar,
+				E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rows) ])
+			])
 		]);
 	}
 
@@ -2783,7 +2788,7 @@ function renderWorkspace(opts) {
 			}
 		}, _('Advanced DNS JSON...'));
 
-		var globalBar = E('div', { 'style': 'margin-bottom:14px;' }, [
+		var globalBar = E('div', { 'class': 'cbi-section' }, [
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Final Server')),
 				E('div', { 'class': 'cbi-value-field' }, finalCombo.container)
@@ -3011,12 +3016,16 @@ function renderWorkspace(opts) {
 
 		dom.content(tabPanel, [
 			globalBar,
-			E('h3', {}, _('DNS Servers')),
-			srvToolbar,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, srvRows) ]),
-			E('h3', { 'style': 'margin-top:18px;' }, _('DNS Rules')),
-			drToolbar,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, drRows) ])
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('DNS Servers')),
+				srvToolbar,
+				E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, srvRows) ])
+			]),
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('DNS Rules')),
+				drToolbar,
+				E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, drRows) ])
+			])
 		]);
 	}
 
@@ -3049,7 +3058,7 @@ function renderWorkspace(opts) {
 			}
 		}, _('Advanced Route JSON...'));
 
-		var globalBar = E('div', { 'style': 'margin-bottom:14px;' }, [
+		var globalBar = E('div', { 'class': 'cbi-section' }, [
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Final Outbound')),
 				E('div', { 'class': 'cbi-value-field' }, finalCombo.container)
@@ -3173,9 +3182,11 @@ function renderWorkspace(opts) {
 
 		dom.content(tabPanel, [
 			globalBar,
-			E('h3', {}, _('Route Rules')),
-			rrToolbar,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rrRows) ])
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Route Rules')),
+				rrToolbar,
+				E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rrRows) ])
+			])
 		]);
 	}
 
@@ -3273,11 +3284,13 @@ function renderWorkspace(opts) {
 		}
 
 		dom.content(tabPanel, [
-			E('h3', {}, _('Rule Sets (rule_set)')),
-			E('div', { 'class': 'cbi-section-descr' },
-				_('Shared rule sets (route.rule_set) referenced by both DNS rules and Route rules.')),
-			rsToolbar,
-			E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rsRows) ])
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Rule Sets (rule_set)')),
+				E('div', { 'class': 'cbi-section-descr' },
+					_('Shared rule sets (route.rule_set) referenced by both DNS rules and Route rules.')),
+				rsToolbar,
+				E('div', { 'style': 'overflow-x:auto;' }, [ E('table', { 'class': 'table cbi-section-table' }, rsRows) ])
+			])
 		]);
 	}
 
@@ -3365,15 +3378,17 @@ function renderWorkspace(opts) {
 		}, _('Format JSON'));
 
 		dom.content(tabPanel, [
-			E('div', { 'class': 'cbi-section-descr', 'style': 'margin:0 0 10px;' },
-				_('Top-level RFC 7396 JSON Merge Patch applied before dataplane synthesis (null deletes keys; arrays replace). Supports services (api, hysteria-realm), endpoints, http_clients, experimental, ntp, etc.')),
-			E('div', { 'style': 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;' }, [
-				snipSelect,
-				mergeBtn,
-				formatBtn
-			]),
-			errBox,
-			textarea
+			E('div', { 'class': 'cbi-section' }, [
+				E('div', { 'class': 'cbi-section-descr' },
+					_('Top-level RFC 7396 JSON Merge Patch applied before dataplane synthesis (null deletes keys; arrays replace). Supports services (api, hysteria-realm), endpoints, http_clients, experimental, ntp, etc.')),
+				E('div', { 'style': 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;' }, [
+					snipSelect,
+					mergeBtn,
+					formatBtn
+				]),
+				errBox,
+				textarea
+			])
 		]);
 	}
 

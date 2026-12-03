@@ -109,6 +109,7 @@ apk del luci-i18n-nimbus-zh-cn luci-app-nimbus nimbus
 - [UCI 配置规范](docs/uci-schema.md)
 - [数据面与 sing-box 合成规范](docs/dataplane-and-singbox-spec.md)
 - [ubus RPC 接口与 ACL 契约](docs/rpc-contract.md)
+- [LuCI 前端与多主题规范](docs/luci-ui-spec.md)
 
 本地全量校验（需安装 Docker 与 `shellcheck`/`node`）：
 

@@ -77,7 +77,8 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │   ├── uci-schema.md                    # /etc/config/nimbus 唯一事实来源
 │   ├── dataplane-and-singbox-spec.md    # nftables 双态模板与 sing-box 注入规范
 │   ├── rpc-contract.md                  # ubus RPC 接口与 ACL 契约
-│   └── milestones.md                    # 分阶段开发与验收清单
+│   ├── milestones.md                    # 分阶段开发与验收清单
+│   └── luci-ui-spec.md                  # LuCI 前端结构、多主题兼容、样式白名单与 i18n 规范
 ├── nimbus/                              # 后端核心包
 │   ├── Makefile
 │   └── files/
@@ -126,6 +127,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 3. 修改后端 RPC 或前端交互调用 -> 先查 `docs/rpc-contract.md`
 4. 修改状态转换、旁路由逻辑、CI 或发布流程 -> 先查 `docs/architecture.md`
 5. 确认当前阶段交付范围与验收标准 -> 先查 `docs/milestones.md`
+6. 修改 LuCI 前端页面、控件样式或 i18n 文案 -> 先查 `docs/luci-ui-spec.md`
 
 **契约变更原则**：若实现中必须调整 UCI 字段、RPC 签名或防火墙常量，**必须先同步更新对应 `docs/*.md` 文档，再修改前后端代码**，严禁代码与文档漂移。
 
@@ -144,8 +146,8 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
   - Shebang 固定使用 `#!/bin/sh`（`init.d` 使用 `#!/bin/sh /etc/rc.common`），严禁出现 bashism（如 `[[ ]]`、数组、`local -a`）。
   - 保持薄壳原则：复杂逻辑全部下沉给 `/usr/share/nimbus/*.uc` 执行，Shell 脚本只负责 `procd` 声明与触发调用。
 - **LuCI JS**：
-  - 遵循官方 LuCI 客户端模块风格（`'use strict'; 'require view'; 'require form'; 'require rpc';`）。
-  - 所有用户可见文本必须用 `_('...')` 包裹以支持 i18n。
+  - 所有页面元素、控件与布局**必须严格遵守 OpenWrt LuCI 官方标准**与 `docs/luci-ui-spec.md`：优先原生 `form.Map` / `ui.*`，使用 `.cbi-tblsection`、`.cbi-checkbox`、`ui.Combobox`/`ui.Dropdown`、`h2 -> h3 -> h4` 与单一 `div.cbi-section` Tab 容器；**严禁自定义 CSS、装饰性内联 `style`、裸 `<table>`、`<td>` 内块级 `<div>` 及普通 `<a class="btn cbi-button">`**。
+  - 所有用户可见文本必须用 `_('...')` 包裹，且**严禁包含首尾排版空格**（空格置外）。
   - 状态页自动识别并展示 `services[].type == "api"`（sing-box 原生 API 与内置 Dashboard）以及 `experimental.clash_api` 快捷入口。
 - **Git 提交规范**：
   - 遵循 Conventional Commits（如 `feat(config): reuse existing transparent inbounds and auto-fill missing ones`、`fix(nft): preserve icmpv6 ndp in lockdown mode`）。
@@ -162,5 +164,5 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 4. **核心逻辑单测**：运行 `tests/run_tests.sh` 覆盖 `tests/unit/` 下的全部单元测试，确保：
    - 配置构建输出通过真实 `sing-box check -c`（若环境中存在 `sing-box` 二进制）；
    - 生成的 `nftables` 双态规则（`tproxy_redirect` / `lockdown`）语法无误（若环境支持则执行 `nft -c -f`）。
-5. **前端 JS 语法检查**：执行配置的 linter（如 `eslint` / `node --check`）验证无语法错误。
+5. **前端 JS 与 i18n 检查**：执行配置的 linter（如 `eslint` / `node --check`）验证无语法错误；若有文案变更，同步 `.pot`/`.po` 并通过 `msgfmt --check`。
 6. **最小改动审计**：确认未向 `/etc/nimbus/` 引入任何高频写盘逻辑，未修改 `table inet fw4`，未破坏 `fail_open='0'` 默认行为。

@@ -185,18 +185,21 @@ return view.extend({
 			if (isWaiting) {
 				var waitChildren = [
 					E('p', {}, [
-						E('strong', {}, _('Waiting for Upstream DNS: ')),
+						E('strong', {}, _('Waiting for Upstream DNS:')),
+						' ',
 						E('span', {}, _('Active configuration uses "local" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available.'))
 					])
 				];
 				if (!st.fail_open) {
 					waitChildren.push(E('p', {}, [
-						E('strong', {}, _('Fail-Closed Guard Active: ')),
+						E('strong', {}, _('Fail-Closed Guard Active:')),
+						' ',
 						E('span', {}, _('Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible.'))
 					]));
 					if (eff.dns_mode === 'singbox') {
 						waitChildren.push(E('p', {}, [
-							E('strong', {}, _('Router DNS Notice: ')),
+							E('strong', {}, _('Router DNS Notice:')),
+							' ',
 							E('span', {}, _('DNS mode is set to "singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
 						]));
 					}
@@ -207,13 +210,15 @@ return view.extend({
 			if (st.state === 'lockdown') {
 				var lockChildren = [
 					E('p', {}, [
-						E('strong', {}, _('Fail-Closed Lockdown Active: ')),
+						E('strong', {}, _('Fail-Closed Lockdown Active:')),
+						' ',
 						E('span', {}, _('Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.'))
 					])
 				];
 				if (isLockdownDns) {
 					lockChildren.push(E('p', {}, [
-						E('strong', {}, _('Router DNS Notice: ')),
+						E('strong', {}, _('Router DNS Notice:')),
+						' ',
 						E('span', {}, _('DNS mode is set to "singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
 					]));
 				}
@@ -222,33 +227,38 @@ return view.extend({
 
 			if (st.last_error) {
 				nodes.push(E('div', { 'class': 'alert-message error' }, [
-					E('strong', {}, _('Last Error: ')),
+					E('strong', {}, _('Last Error:')),
+					' ',
 					E('span', {}, st.last_error)
 				]));
 			}
 
 			if (!st.enabled) {
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('Nimbus service is currently disabled in Settings. ')),
+					E('span', {}, _('Nimbus service is currently disabled in Settings.')),
+					' ',
 					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'settings') }, _('Go to Settings'))
 				]));
 			}
 
 			if (!core.installed) {
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('sing-box core binary is not installed yet. ')),
+					E('span', {}, _('sing-box core binary is not installed yet.')),
+					' ',
 					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'core') }, _('Go to Core Management'))
 				]));
 			}
 
 			if (!st.active_profile) {
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('No active sing-box configuration is selected. ')),
+					E('span', {}, _('No active sing-box configuration is selected.')),
+					' ',
 					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'settings') }, _('Go to Settings'))
 				]));
 			} else if (st.active_kind === 'composer' && !(st.composer && st.composer.initialized)) {
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('Selected Composer configuration file is missing or not initialized. ')),
+					E('span', {}, _('Selected Composer configuration file is missing or not initialized.')),
+					' ',
 					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'config') }, _('Go to Config'))
 				]));
 			}

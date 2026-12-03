@@ -728,7 +728,8 @@ return view.extend({
 			var busy = isAnyBusy();
 
 			var archSummary = E('div', {}, [
-				E('span', {}, _('Arch: ')),
+				E('span', {}, _('Arch:')),
+				' ',
 				E('code', {}, arch.openwrt_arch || '-'),
 				E('span', {}, ' → '),
 				E('code', {}, arch.preferred_suffix || '-'),

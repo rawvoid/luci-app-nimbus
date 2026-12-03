@@ -128,7 +128,7 @@ msgstr ""
 msgid "Configuration Name"
 msgstr ""
 
-msgid "File: "
+msgid "File:"
 msgstr ""
 
 msgid "Outbounds"
@@ -632,7 +632,7 @@ msgstr ""
 msgid "DNS Mode: %s"
 msgstr ""
 
-msgid "Managed Dataplane Inbounds (%s): "
+msgid "Managed Dataplane Inbounds (%s):"
 msgstr ""
 
 msgid "Redirect TCP port %d · TPROXY UDP port %d · %s. Nimbus automatically injects missing transparent proxy or DNS inbounds at runtime and reuses matching user-defined ones (conflicting tun inbounds are stripped)."
@@ -1034,7 +1034,7 @@ msgstr ""
 msgid "Access control policy saved."
 msgstr ""
 
-msgid "dnsmasq-full Required for Domain Bypass / Proxy: "
+msgid "dnsmasq-full Required for Domain Bypass / Proxy:"
 msgstr ""
 
 msgid "The installed dnsmasq binary was compiled without nftset support. Domain Block (NXDOMAIN) rules still work, but Domain Bypass and Domain Proxy rules require installing dnsmasq-full so resolved IPs can be dynamically populated into nftables sets."
@@ -1595,13 +1595,13 @@ msgstr ""
 msgid "Composer Configurations"
 msgstr ""
 
-msgid "Maintain multiple structured sing-box Composer blueprints under /etc/nimbus/composers/. Select the active configuration in: "
+msgid "Maintain multiple structured sing-box Composer blueprints under /etc/nimbus/composers/. Select the active configuration in:"
 msgstr ""
 
 msgid "File Status"
 msgstr ""
 
-msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Config\" in: "
+msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Config\" in:"
 msgstr ""
 
 msgid "%s (Composer)"
@@ -1613,7 +1613,7 @@ msgstr ""
 msgid "Standalone Subscriptions & Local Files"
 msgstr ""
 
-msgid "Complete sing-box JSON files with \"Allow as Active Config\" enabled. Manage or activate in: "
+msgid "Complete sing-box JSON files with \"Allow as Active Config\" enabled. Manage or activate in:"
 msgstr ""
 
 msgid "Nimbus Configuration"
@@ -1817,37 +1817,37 @@ msgstr ""
 msgid "Clash API Credentials"
 msgstr ""
 
-msgid "Fail-Closed Lockdown Active: "
+msgid "Fail-Closed Lockdown Active:"
 msgstr ""
 
 msgid "Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible."
 msgstr ""
 
-msgid "Router DNS Notice: "
+msgid "Router DNS Notice:"
 msgstr ""
 
 msgid "DNS mode is set to \"singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
 msgstr ""
 
-msgid "Last Error: "
+msgid "Last Error:"
 msgstr ""
 
-msgid "Nimbus service is currently disabled in Settings. "
+msgid "Nimbus service is currently disabled in Settings."
 msgstr ""
 
 msgid "Go to Settings"
 msgstr ""
 
-msgid "sing-box core binary is not installed yet. "
+msgid "sing-box core binary is not installed yet."
 msgstr ""
 
 msgid "Go to Core Management"
 msgstr ""
 
-msgid "No active sing-box configuration is selected. "
+msgid "No active sing-box configuration is selected."
 msgstr ""
 
-msgid "Selected Composer configuration file is missing or not initialized. "
+msgid "Selected Composer configuration file is missing or not initialized."
 msgstr ""
 
 msgid "Go to Config"
@@ -2222,13 +2222,13 @@ msgstr ""
 msgid "Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS."
 msgstr ""
 
-msgid "Waiting for Upstream DNS: "
+msgid "Waiting for Upstream DNS:"
 msgstr ""
 
 msgid "Active configuration uses \"local\" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available."
 msgstr ""
 
-msgid "Fail-Closed Guard Active: "
+msgid "Fail-Closed Guard Active:"
 msgstr ""
 
 msgid "Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
@@ -2471,7 +2471,7 @@ msgstr ""
 msgid "Installed Version"
 msgstr ""
 
-msgid "Arch: "
+msgid "Arch:"
 msgstr ""
 
 msgid "Free Space: %s (/tmp: %s)"

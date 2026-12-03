@@ -327,7 +327,8 @@ return view.extend({
 				});
 				if (needsNftset) {
 					nodes.push(E('div', { 'class': 'alert-message warning' }, [
-						E('strong', {}, _('dnsmasq-full Required for Domain Bypass / Proxy: ')),
+						E('strong', {}, _('dnsmasq-full Required for Domain Bypass / Proxy:')),
+						' ',
 						E('span', {}, _('The installed dnsmasq binary was compiled without nftset support. Domain Block (NXDOMAIN) rules still work, but Domain Bypass and Domain Proxy rules require installing dnsmasq-full so resolved IPs can be dynamically populated into nftables sets.'))
 					]));
 				}

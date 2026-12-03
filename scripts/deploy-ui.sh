@@ -141,8 +141,13 @@ compile_po_python() {
     src_po="$1"
     dst_lmo="$2"
     python3 - "$src_po" "$dst_lmo" <<'PY'
+import re
 import struct
 import sys
+
+
+def canon_key(data: bytes) -> bytes:
+    return re.sub(rb'[ \t\r\n]+', b' ', data).strip(b' \t\r\n')
 
 
 def sfh_hash(data: bytes) -> int:
@@ -246,8 +251,8 @@ def po2lmo(src_path: str, dst_path: str) -> None:
                     key = msg.id + b'\x02' + str(i).encode()
                 else:
                     key = msg.id
-                key_id = sfh_hash(key)
-                val_id = sfh_hash(v)
+                key_id = sfh_hash(canon_key(key))
+                val_id = sfh_hash(canon_key(v))
                 if key_id != val_id:
                     entries.append((key_id, msg.plural_num + 1, offset, len(v)))
                     padded = pad4(v)

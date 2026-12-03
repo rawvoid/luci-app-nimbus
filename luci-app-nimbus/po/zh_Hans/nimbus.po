@@ -133,7 +133,7 @@ msgstr "例如：主路由配置"
 msgid "Configuration Name"
 msgstr "配置名称"
 
-msgid "File: "
+msgid "File:"
 msgstr "文件："
 
 msgid "Outbounds"
@@ -637,8 +637,8 @@ msgstr "DNS 模式: singbox（端口 %d）"
 msgid "DNS Mode: %s"
 msgstr "DNS 模式: %s"
 
-msgid "Managed Dataplane Inbounds (%s): "
-msgstr "托管数据面入站 (%s): "
+msgid "Managed Dataplane Inbounds (%s):"
+msgstr "托管数据面入站 (%s):"
 
 msgid "Redirect TCP port %d · TPROXY UDP port %d · %s. Nimbus automatically injects missing transparent proxy or DNS inbounds at runtime and reuses matching user-defined ones (conflicting tun inbounds are stripped)."
 msgstr "TCP Redirect 端口 %d · UDP TPROXY 端口 %d · %s。Nimbus 运行时会自动补齐缺失的透明代理或 DNS 入站，并优先复用匹配的用户自定义入站（冲突的 tun 入站将被剥离）。"
@@ -1039,7 +1039,7 @@ msgstr "访问控制全局策略已保存并在内核态实时生效。"
 msgid "Access control policy saved."
 msgstr "访问控制全局策略已保存。"
 
-msgid "dnsmasq-full Required for Domain Bypass / Proxy: "
+msgid "dnsmasq-full Required for Domain Bypass / Proxy:"
 msgstr "域名直连 / 代理规则需要 dnsmasq-full："
 
 msgid "The installed dnsmasq binary was compiled without nftset support. Domain Block (NXDOMAIN) rules still work, but Domain Bypass and Domain Proxy rules require installing dnsmasq-full so resolved IPs can be dynamically populated into nftables sets."
@@ -1600,13 +1600,13 @@ msgstr "当前已在“设置”中选为活动配置，无法删除。"
 msgid "Composer Configurations"
 msgstr "编排配置列表"
 
-msgid "Maintain multiple structured sing-box Composer blueprints under /etc/nimbus/composers/. Select the active configuration in: "
+msgid "Maintain multiple structured sing-box Composer blueprints under /etc/nimbus/composers/. Select the active configuration in:"
 msgstr "在 /etc/nimbus/composers/ 下维护多套结构化 sing-box 编排配置，当前生效配置请前往切换："
 
 msgid "File Status"
 msgstr "文件状态"
 
-msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Config\" in: "
+msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Config\" in:"
 msgstr "暂无允许直接生效的订阅或本地 JSON 配置，请前往勾选“允许作为活动配置”："
 
 msgid "%s (Composer)"
@@ -1618,7 +1618,7 @@ msgstr "导入为编排配置"
 msgid "Standalone Subscriptions & Local Files"
 msgstr "可独立生效的订阅与本地配置"
 
-msgid "Complete sing-box JSON files with \"Allow as Active Config\" enabled. Manage or activate in: "
+msgid "Complete sing-box JSON files with \"Allow as Active Config\" enabled. Manage or activate in:"
 msgstr "已启用“允许作为活动配置”的完整 sing-box JSON 文件，可直接启用或导入为编排配置，管理入口："
 
 msgid "Nimbus Configuration"
@@ -1822,37 +1822,37 @@ msgstr "sing-box 原生 API 连接凭据"
 msgid "Clash API Credentials"
 msgstr "Clash API 连接凭据"
 
-msgid "Fail-Closed Lockdown Active: "
-msgstr "Fail-Closed 安全锁定已触发: "
+msgid "Fail-Closed Lockdown Active:"
+msgstr "Fail-Closed 安全锁定已触发:"
 
 msgid "Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible."
 msgstr "非直连放行的局域网转发流量已被阻断以防止真实 IP 泄漏，路由器本机管理（SSH 与 LuCI）仍可正常访问。"
 
-msgid "Router DNS Notice: "
-msgstr "路由器本机 DNS 提示: "
+msgid "Router DNS Notice:"
+msgstr "路由器本机 DNS 提示:"
 
 msgid "DNS mode is set to \"singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
 msgstr "当前 DNS 模式为 \"singbox\"，为防止 DNS 泄漏，dnsmasq 仍指向 127.0.0.1。在锁定状态下路由器本机无法解析外部域名（无法从 GitHub 拉取内核或更新订阅），如需恢复网络解析请先点击“停止”以还原 dnsmasq。"
 
-msgid "Last Error: "
-msgstr "最近错误: "
+msgid "Last Error:"
+msgstr "最近错误:"
 
-msgid "Nimbus service is currently disabled in Settings. "
+msgid "Nimbus service is currently disabled in Settings."
 msgstr "Nimbus 服务当前在设置中处于禁用状态。"
 
 msgid "Go to Settings"
 msgstr "前往设置"
 
-msgid "sing-box core binary is not installed yet. "
+msgid "sing-box core binary is not installed yet."
 msgstr "尚未安装 sing-box 内核二进制文件。"
 
 msgid "Go to Core Management"
 msgstr "前往内核管理"
 
-msgid "No active sing-box configuration is selected. "
+msgid "No active sing-box configuration is selected."
 msgstr "尚未选择活动 sing-box 配置。"
 
-msgid "Selected Composer configuration file is missing or not initialized. "
+msgid "Selected Composer configuration file is missing or not initialized."
 msgstr "当前选中的编排配置文件缺失或尚未初始化。"
 
 msgid "Go to Config"
@@ -2227,13 +2227,13 @@ msgstr "等待上游 DNS"
 msgid "Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS."
 msgstr "服务正在等待上游 DNS 就绪，网络接口获取到 DNS 后将自动启动。"
 
-msgid "Waiting for Upstream DNS: "
+msgid "Waiting for Upstream DNS:"
 msgstr "正在等待上游 DNS："
 
 msgid "Active configuration uses \"local\" upstream DNS, but no upstream DNS has been obtained from OpenWrt network interfaces yet. Nimbus will start automatically via hotplug once upstream DNS is available."
 msgstr "当前配置使用了 \"local\" 上游 DNS，但 OpenWrt 网络接口尚未下发可用上游 DNS。待接口获取到 DNS 后，Nimbus 将通过 hotplug 自动拉起。"
 
-msgid "Fail-Closed Guard Active: "
+msgid "Fail-Closed Guard Active:"
 msgstr "Fail-Closed 防泄漏护栏已启用："
 
 msgid "Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
@@ -2476,8 +2476,8 @@ msgstr "版本通道"
 msgid "Installed Version"
 msgstr "已安装版本"
 
-msgid "Arch: "
-msgstr "架构: "
+msgid "Arch:"
+msgstr "架构:"
 
 msgid "Free Space: %s (/tmp: %s)"
 msgstr "可用空间: %s（/tmp: %s）"

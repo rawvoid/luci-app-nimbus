@@ -439,7 +439,8 @@ function renderWorkspace(opts) {
 			E('div', { 'class': 'cbi-value-field' }, [
 				nameInput,
 				E('div', { 'class': 'cbi-value-description' }, [
-					_('File: '),
+					_('File:'),
+					' ',
 					filenameCode
 				])
 			])
@@ -2654,7 +2655,8 @@ function renderWorkspace(opts) {
 			: _('DNS Mode: %s').format(autoInbounds.dns_mode || 'none');
 
 		var descrEl = E('div', { 'class': 'cbi-section-descr' }, [
-			E('strong', {}, _('Managed Dataplane Inbounds (%s): ').format(autoInbounds.proxy_mode || 'tproxy_redirect')),
+			E('strong', {}, _('Managed Dataplane Inbounds (%s):').format(autoInbounds.proxy_mode || 'tproxy_redirect')),
+			' ',
 			E('span', {},
 				_('Redirect TCP port %d · TPROXY UDP port %d · %s. Nimbus automatically injects missing transparent proxy or DNS inbounds at runtime and reuses matching user-defined ones (conflicting tun inbounds are stripped).')
 					.format(autoInbounds.redirect_port || 7891, autoInbounds.tproxy_port || 7892, dnsPortNote))

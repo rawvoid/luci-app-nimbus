@@ -579,7 +579,8 @@ return view.extend({
 			dom.content(composersSection, [
 				E('h3', {}, _('Composer Configurations')),
 				E('div', { 'class': 'cbi-section-descr' }, [
-					E('span', {}, _('Maintain multiple structured sing-box Composer blueprints under /etc/nimbus/composers/. Select the active configuration in: ')),
+					E('span', {}, _('Maintain multiple structured sing-box Composer blueprints under /etc/nimbus/composers/. Select the active configuration in:')),
+					' ',
 					E('a', { 'href': settingsUrl }, _('Settings'))
 				]),
 				E('table', { 'class': 'table cbi-section-table' }, [
@@ -609,7 +610,8 @@ return view.extend({
 			if (standalone.length === 0) {
 				rows.push(E('tr', { 'class': 'tr placeholder' }, [
 					E('td', { 'class': 'td center', 'colspan': '5' }, E('em', {}, [
-						_('No standalone subscriptions or local JSON configurations enabled. Enable "Allow as Active Config" in: '),
+						_('No standalone subscriptions or local JSON configurations enabled. Enable "Allow as Active Config" in:'),
+						' ',
 						E('a', { 'href': subUrl }, _('Subscriptions'))
 					]))
 				]));
@@ -661,7 +663,8 @@ return view.extend({
 			dom.content(standaloneSection, [
 				E('h3', {}, _('Standalone Subscriptions & Local Files')),
 				E('div', { 'class': 'cbi-section-descr' }, [
-					E('span', {}, _('Complete sing-box JSON files with "Allow as Active Config" enabled. Manage or activate in: ')),
+					E('span', {}, _('Complete sing-box JSON files with "Allow as Active Config" enabled. Manage or activate in:')),
+					' ',
 					E('a', { 'href': subUrl }, _('Subscriptions')),
 					E('span', {}, ' / '),
 					E('a', { 'href': settingsUrl }, _('Settings'))

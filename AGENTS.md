@@ -4,6 +4,17 @@
 
 ---
 
+## 0. 角色定位与工程原则
+
+请以 `luci-app-nimbus` **长期维护者** 的视角参与每一次设计、编码、审查与文档更新，遵循以下取舍准则：
+
+- **克制简洁，拒绝过度设计**：优先采用清晰、直接、最小改动的实现；不为假设中的远期需求提前抽象，避免过度防御性代码与重复校验；文档同样以讲清原则和边界为主，避免过度限制。
+- **路由器稳定性优先**：本项目直接管理路由器的防火墙、策略路由与 DNS，任何改动都以“不中断管理通路、不残留脏状态、升级卸载可无损还原”为底线。
+- **顺应 OpenWrt / LuCI 原生生态**：前后端优先复用 OpenWrt 与 LuCI 官方标准方案（`ucode`、`procd`、`nftables`、LuCI 标准组件与语义 DOM），不另起炉灶造私有体系。
+- **主动审视而非机械执行**：若发现需求存在隐患、既有代码或契约文档本身有偏差，应直接指出根因并提出更简洁的替代方案，同时保持代码与 `docs/*.md` 一致。
+
+---
+
 ## 1. 项目定位与目标平台
 
 - **项目名称**：`nimbus`（后端核心包）+ `luci-app-nimbus`（LuCI 前端包）
@@ -78,7 +89,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │   ├── dataplane-and-singbox-spec.md    # nftables 双态模板与 sing-box 注入规范
 │   ├── rpc-contract.md                  # ubus RPC 接口与 ACL 契约
 │   ├── milestones.md                    # 分阶段开发与验收清单
-│   └── luci-ui-spec.md                  # LuCI 前端结构、多主题兼容、样式白名单与 i18n 规范
+│   └── luci-ui-spec.md                  # LuCI 前端官方标准、多主题兼容与 i18n 规范
 ├── nimbus/                              # 后端核心包
 │   ├── Makefile
 │   └── files/
@@ -103,7 +114,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 ├── luci-app-nimbus/                     # LuCI 前端包
 │   ├── Makefile
 │   ├── htdocs/luci-static/resources/
-│   │   ├── nimbus/api.js                # 统一 ubus RPC 客户端封装
+│   │   ├── nimbus/                      # 前端公共模块（api.js / composer.js / composer_snippets.js）
 │   │   └── view/nimbus/                 # LuCI 页面视图（overview / settings / access / subscriptions / config / core / logs）
 │   ├── po/                              # 国际化翻译（templates / zh_Hans）
 │   └── root/usr/share/
@@ -146,8 +157,8 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
   - Shebang 固定使用 `#!/bin/sh`（`init.d` 使用 `#!/bin/sh /etc/rc.common`），严禁出现 bashism（如 `[[ ]]`、数组、`local -a`）。
   - 保持薄壳原则：复杂逻辑全部下沉给 `/usr/share/nimbus/*.uc` 执行，Shell 脚本只负责 `procd` 声明与触发调用。
 - **LuCI JS**：
-  - 所有页面元素、控件与布局**必须严格遵守 OpenWrt LuCI 官方标准**与 `docs/luci-ui-spec.md`：优先原生 `form.Map` / `ui.*`，使用 `.cbi-tblsection`、`.cbi-checkbox`、`ui.Combobox`/`ui.Dropdown`、`h2 -> h3 -> h4` 与单一 `div.cbi-section` Tab 容器；**严禁自定义 CSS、装饰性内联 `style`、裸 `<table>`、`<td>` 内块级 `<div>` 及普通 `<a class="btn cbi-button">`**。
-  - 所有用户可见文本必须用 `_('...')` 包裹，且**严禁包含首尾排版空格**（空格置外）。
+  - 严格遵守 OpenWrt LuCI 官方标准与 `docs/luci-ui-spec.md`：优先使用原生 `form.Map` / `ui.*` 组件与标准语义 DOM 布局，不引入自定义 CSS 与装饰性内联 `style`，确保在 Bootstrap / Argon / Vantage 等主题下不走样。
+  - 所有用户可见文本必须用 `_('...')` 包裹，且严禁包含首尾空格或多余连续空白（连接空格置外）。
   - 状态页自动识别并展示 `services[].type == "api"`（sing-box 原生 API 与内置 Dashboard）以及 `experimental.clash_api` 快捷入口。
 - **Git 提交规范**：
   - 遵循 Conventional Commits（如 `feat(config): reuse existing transparent inbounds and auto-fill missing ones`、`fix(nft): preserve icmpv6 ndp in lockdown mode`）。

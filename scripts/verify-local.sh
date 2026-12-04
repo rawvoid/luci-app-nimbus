@@ -223,6 +223,12 @@ run_host_checks() {
         js_count=$((js_count + 1))
     done < "$js_list"
     printf '[host] JS checks passed (%d file(s), eslint=%d)\n' "$js_count" "$has_eslint"
+
+    if [ -x "${SCRIPT_DIR}/check-i18n.sh" ]; then
+        printf '[host] running i18n catalog checks ...\n'
+        "${SCRIPT_DIR}/check-i18n.sh" "${REPO_ROOT}/luci-app-nimbus/po"
+        printf '[host] i18n checks passed\n'
+    fi
 }
 
 run_container_checks() {

@@ -21,7 +21,7 @@ jobs:
       - name: Install lint dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck jq
+          sudo apt-get install -y shellcheck jq gettext
 
       - name: Lint POSIX shell scripts
         run: |
@@ -70,6 +70,9 @@ jobs:
             done
           fi
 
+      - name: Validate LuCI i18n catalogs
+        run: ./scripts/check-i18n.sh ./luci-app-nimbus/po
+
       - name: Check for uc.out artifacts
         run: |
           set -eu
@@ -88,7 +91,7 @@ jobs:
       - name: Install host prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck jq
+          sudo apt-get install -y shellcheck jq gettext
 
       - name: Cache sing-box verification binary
         uses: actions/cache@v4

@@ -47,7 +47,7 @@ Options:
   -u, --user <user>      SSH username (default: root)
   -p, --port <port>      SSH port (default: 22)
   -i, --identity <file>  SSH private key file
-      --no-check         Skip local JS/JSON syntax validation
+      --no-check         Skip local JS/JSON/i18n validation
       --dry-run          Build staging bundle and list files without uploading
   -h, --help             Show this help message
 
@@ -124,6 +124,11 @@ run_local_checks() {
             jq empty "$f" || exit 1
         done
     fi
+
+    if [ -x "${SCRIPT_DIR}/check-i18n.sh" ]; then
+        printf '[check] validating i18n catalogs...\n'
+        "${SCRIPT_DIR}/check-i18n.sh" "${UI_DIR}/po"
+    fi
 }
 
 map_luci_lang() {
@@ -141,13 +146,8 @@ compile_po_python() {
     src_po="$1"
     dst_lmo="$2"
     python3 - "$src_po" "$dst_lmo" <<'PY'
-import re
 import struct
 import sys
-
-
-def canon_key(data: bytes) -> bytes:
-    return re.sub(rb'[ \t\r\n]+', b' ', data).strip(b' \t\r\n')
 
 
 def sfh_hash(data: bytes) -> int:
@@ -251,8 +251,8 @@ def po2lmo(src_path: str, dst_path: str) -> None:
                     key = msg.id + b'\x02' + str(i).encode()
                 else:
                     key = msg.id
-                key_id = sfh_hash(canon_key(key))
-                val_id = sfh_hash(canon_key(v))
+                key_id = sfh_hash(key)
+                val_id = sfh_hash(v)
                 if key_id != val_id:
                     entries.append((key_id, msg.plural_num + 1, offset, len(v)))
                     padded = pad4(v)

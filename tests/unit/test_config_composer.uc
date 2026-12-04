@@ -1039,7 +1039,7 @@ check(coll_q_disabled.ok === true &&
 
 // 14. Regression: import_from_singbox strips auto_tags inbound rules (including logical) & re-composes with dns.mode='none'
 let uci_dns_sb = make_composer_uci('main_comp');
-uci_dns_sb.dns.mode = 'singbox';
+uci_dns_sb.dns.mode = 'dnsmasq_singbox';
 let uci_dns_none = make_composer_uci('main_comp');
 uci_dns_none.dns.mode = 'none';
 

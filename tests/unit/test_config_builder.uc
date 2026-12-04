@@ -146,16 +146,16 @@ check(leg_cfg.route.rules[0].action == 'sniff' &&
 	index(leg_cfg.route.rules[0].inbound, 'mixed-in') >= 0,
 	'sniff rule injected for auto inbounds and migrated mixed-in');
 
-// 3. Fixture 2: v114_modern.json with dns.mode='singbox', block_quic='1', fakeip extraction
+// 3. Fixture 2: v114_modern.json with dns.mode='dnsmasq_singbox', block_quic='1', fakeip extraction
 let out_modern = work_dir + '/out_modern/config.json';
 let res_modern = cb.build_config({
-	uci: make_uci({ dns_mode: 'singbox', block_quic: '1', log_level: 'info' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox', block_quic: '1', log_level: 'info' }),
 	profile_path: fixtures_dir + '/v114_modern.json',
 	bin_path: singbox_bin,
 	output_path: out_modern,
 	check_dir: check_dir
 });
-check(res_modern.ok === true, 'v114_modern with dns.mode=singbox + block_quic=1 passes sing-box check');
+check(res_modern.ok === true, 'v114_modern with dns.mode=dnsmasq_singbox + block_quic=1 passes sing-box check');
 check(res_modern.context.effective_dns_port == 5353, 'effective_dns_port is 5353');
 check(length(res_modern.context.fakeip.ipv4) == 1 && res_modern.context.fakeip.ipv4[0] == '198.18.0.0/15',
 	'extracts fakeip IPv4 range');
@@ -179,7 +179,7 @@ check(res_modern.config.route.rules[2].protocol == 'quic' && res_modern.config.r
 // 4. Fixture 3: user_custom_inbounds.json (reuse custom redirect/tproxy/dns + keep mixed + block_quic)
 let out_custom = work_dir + '/out_custom/config.json';
 let res_custom = cb.build_config({
-	uci: make_uci({ dns_mode: 'singbox', block_quic: '1' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox', block_quic: '1' }),
 	profile_path: fixtures_dir + '/user_custom_inbounds.json',
 	bin_path: singbox_bin,
 	output_path: out_custom,
@@ -315,7 +315,7 @@ let fake_dump_main = {
 	]
 };
 let local_dns_wan = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'singbox'
+	dns_mode: 'dnsmasq_singbox'
 }), {
 	resolv_auto_path: fake_resolv,
 	ubus_dump: fake_dump_main,
@@ -344,7 +344,7 @@ let fake_dump_main_down = {
 };
 let local_dns_pending = cb.transform_config(local_dns_cfg, make_uci({
 	topology: 'main',
-	dns_mode: 'singbox'
+	dns_mode: 'dnsmasq_singbox'
 }), {
 	resolv_auto_path: work_dir + '/nonexistent.auto',
 	ubus_dump: fake_dump_main_down,
@@ -361,7 +361,7 @@ check(local_dns_pending.ok === true &&
 
 // build_config: validate_only=true succeeds offline when WAN DNS is unavailable; runtime build returns ERR_WAIT_UPSTREAM after sing-box check
 let pending_validate_ok = cb.build_config({
-	uci: make_uci({ topology: 'main', dns_mode: 'singbox' }),
+	uci: make_uci({ topology: 'main', dns_mode: 'dnsmasq_singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		route: { default_domain_resolver: 'dns-remote' }
@@ -378,7 +378,7 @@ check(pending_validate_ok.ok === true && pending_validate_ok.context.waiting_ups
 	'validate_only=true passes real sing-box check offline when upstream DNS is unavailable');
 
 let pending_runtime_wait = cb.build_config({
-	uci: make_uci({ topology: 'main', dns_mode: 'singbox' }),
+	uci: make_uci({ topology: 'main', dns_mode: 'dnsmasq_singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		route: { default_domain_resolver: 'dns-remote' }
@@ -399,7 +399,7 @@ check(pending_runtime_wait.ok === false &&
 	'runtime build_config returns ERR_WAIT_UPSTREAM after sing-box check without publishing unrewritten config');
 
 let pending_broken_cfg = cb.build_config({
-	uci: make_uci({ topology: 'main', dns_mode: 'singbox' }),
+	uci: make_uci({ topology: 'main', dns_mode: 'dnsmasq_singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		outbounds: [ { type: 'nonexistent_proto_xyz', tag: 'bad' } ]
@@ -420,7 +420,7 @@ check(pending_broken_cfg.ok === false &&
 
 let side_dns_res = cb.transform_config(local_dns_cfg, make_uci({
 	topology: 'side',
-	dns_mode: 'singbox'
+	dns_mode: 'dnsmasq_singbox'
 }), {
 	resolv_auto_path: work_dir + '/nonexistent.auto',
 	ubus_dump: {
@@ -438,7 +438,7 @@ check(side_dns_res.ok === true &&
 	'side-router mode detects lan upstream DNS and emits cross-device loop warning when inside LAN subnet');
 
 let local_dns_build_chk = cb.build_config({
-	uci: make_uci({ dns_mode: 'singbox' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		route: { default_domain_resolver: 'dns-remote' }
@@ -453,7 +453,7 @@ let local_dns_build_chk = cb.build_config({
 check(local_dns_build_chk.ok === true && local_dns_build_chk.config.dns.servers[0].server == '223.5.5.5',
 	'rewritten local DNS passes real sing-box check');
 
-// dns.mode=none and dns.mode=custom also resolve type=local consistently
+// dns.mode=none and dns.mode=dnsmasq_custom also resolve type=local consistently
 let local_dns_none = cb.transform_config(local_dns_cfg, make_uci({ dns_mode: 'none' }), {
 	resolv_auto_path: fake_resolv,
 	ubus_dump: fake_dump_main,
@@ -468,7 +468,7 @@ check(local_dns_none.ok === true &&
 	'dns.mode=none with proxy_local=0 also resolves type=local to detected WAN DNS without injecting direct DNS inbound');
 
 let local_dns_proxy_local = cb.transform_config(local_dns_cfg, make_uci({
-	dns_mode: 'custom',
+	dns_mode: 'dnsmasq_custom',
 	proxy_local: '1'
 }), {
 	resolv_auto_path: fake_resolv,
@@ -481,7 +481,7 @@ check(local_dns_proxy_local.ok === true &&
 	local_dns_proxy_local.config.dns.servers[0].server == '223.6.6.6' &&
 	local_dns_proxy_local.context.local_dns_source == 'wan' &&
 	local_dns_proxy_local.context.effective_dns_port == null,
-	'dns.mode=custom + proxy_local=1 resolves type=local to safe WAN DNS without injecting direct DNS inbound');
+	'dns.mode=dnsmasq_custom + proxy_local=1 resolves type=local to safe WAN DNS without injecting direct DNS inbound');
 
 let no_dns_proxy_local = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
@@ -496,7 +496,7 @@ let fakeip_zero_prefix = cb.transform_config({
 check(fakeip_zero_prefix.ok === false && fakeip_zero_prefix.code == common.ERR_VALIDATE_FAILED,
 	'extract_fakeip rejects /0 Fake-IP range');
 
-let fakeip_warn_uci = make_uci({ dns_mode: 'singbox' });
+let fakeip_warn_uci = make_uci({ dns_mode: 'dnsmasq_singbox' });
 fakeip_warn_uci.access = {
 	'.type': 'access',
 	enabled: '1',
@@ -537,9 +537,9 @@ check(hijack_none_res.ok === true &&
 let empty_dns_err = cb.transform_config({
 	dns: { servers: [] },
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ dns_mode: 'singbox' }));
+}, make_uci({ dns_mode: 'dnsmasq_singbox' }));
 check(empty_dns_err.ok === false && empty_dns_err.code == common.ERR_VALIDATE_FAILED,
-	'dns.mode=singbox rejects empty dns.servers');
+	'dns.mode=dnsmasq_singbox rejects empty dns.servers');
 
 // 9. Loopback listen rewrite, 0.0.0.0 IPv6 warning, ipv6_enable='0', non-UDP tproxy, port collision
 let loop_inb_res = cb.transform_config({
@@ -670,7 +670,7 @@ let dns_coll = cb.transform_config({
 	dns: { servers: [ { type: 'udp', tag: 'd', server: '8.8.8.8' } ] },
 	inbounds: [ { type: 'mixed', tag: 'm', listen: '127.0.0.1', listen_port: 5353 } ],
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ dns_mode: 'singbox', singbox_dns_port: '5353' }));
+}, make_uci({ dns_mode: 'dnsmasq_singbox', singbox_dns_port: '5353' }));
 check(dns_coll.ok === false && dns_coll.code == common.ERR_VALIDATE_FAILED,
 	'rejects singbox_dns_port colliding with existing inbound');
 
@@ -803,11 +803,11 @@ let fakeip_local_off = cb.transform_config({
 		]
 	},
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ dns_mode: 'singbox', proxy_local: '0' }));
+}, make_uci({ dns_mode: 'dnsmasq_singbox', proxy_local: '0' }));
 check(fakeip_local_off.ok === true &&
 	fakeip_local_off.context.proxy_local === false &&
 	length(filter(fakeip_local_off.context.warnings, (w) => index(w, 'while global.proxy_local="0"') >= 0)) == 1,
-	'emits diagnostic warning when Fake-IP + dns.mode=singbox coexists with proxy_local=0');
+	'emits diagnostic warning when Fake-IP + dns.mode=dnsmasq_singbox coexists with proxy_local=0');
 
 let fakeip_local_on = cb.transform_config({
 	dns: {
@@ -817,7 +817,7 @@ let fakeip_local_on = cb.transform_config({
 		]
 	},
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ dns_mode: 'singbox', proxy_local: '1' }));
+}, make_uci({ dns_mode: 'dnsmasq_singbox', proxy_local: '1' }));
 check(fakeip_local_on.ok === true &&
 	fakeip_local_on.context.proxy_local === true &&
 	length(filter(fakeip_local_on.context.warnings, (w) => index(w, 'while global.proxy_local="0"') >= 0)) == 0,
@@ -876,7 +876,7 @@ let v6_only_dns = cb.transform_config({
 	dns: { servers: [ { type: 'local', tag: 'loc' } ] },
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({
-	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'singbox'
+	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'dnsmasq_singbox'
 }), { wan_dns_servers: [ '223.5.5.5', '2400:3200:baba::1' ], skip_ubus: true, skip_network_uci: true });
 check(v6_only_dns.ok === true && v6_only_dns.context.local_dns_server == '2400:3200:baba::1',
 	'ipv4_enable=0 rejects IPv4 WAN DNS candidates and selects IPv6 upstream DNS');
@@ -885,7 +885,7 @@ let v6_only_v4_only_wan = cb.transform_config({
 	dns: { servers: [ { type: 'local', tag: 'loc' } ] },
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({
-	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'singbox'
+	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'dnsmasq_singbox'
 }), { wan_dns_servers: [ '223.5.5.5' ], skip_ubus: true, skip_network_uci: true });
 check(v6_only_v4_only_wan.ok === true && v6_only_v4_only_wan.context.waiting_upstream === true,
 	'ipv4_enable=0 marks waiting_upstream when only IPv4 WAN DNS exists');

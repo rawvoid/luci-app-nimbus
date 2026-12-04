@@ -626,7 +626,10 @@ msgstr ""
 msgid "Delete Outbound"
 msgstr ""
 
-msgid "DNS Mode: singbox (port %d)"
+msgid "DNS Mode: dnsmasq -> sing-box (port %d)"
+msgstr ""
+
+msgid "dnsmasq -> sing-box (127.0.0.1:%d)"
 msgstr ""
 
 msgid "DNS Mode: %s"
@@ -1826,7 +1829,7 @@ msgstr ""
 msgid "Router DNS Notice:"
 msgstr ""
 
-msgid "DNS mode is set to \"singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
+msgid "DNS mode is set to \"dnsmasq_singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
 msgstr ""
 
 msgid "Last Error:"
@@ -2186,16 +2189,16 @@ msgstr ""
 msgid "Do Not Manage (Keep Existing dnsmasq)"
 msgstr ""
 
-msgid "Forward to Local sing-box DNS"
+msgid "dnsmasq -> Local sing-box DNS"
 msgstr ""
 
-msgid "Forward to Custom Upstreams"
+msgid "dnsmasq -> Custom Upstreams"
 msgstr ""
 
 msgid "sing-box DNS Listen Port"
 msgstr ""
 
-msgid "Used when mode is \"singbox\" and the active configuration lacks a local direct DNS inbound."
+msgid "Used when mode is \"dnsmasq_singbox\" and the active configuration lacks a local direct DNS inbound."
 msgstr ""
 
 msgid "DNS listen port is required."

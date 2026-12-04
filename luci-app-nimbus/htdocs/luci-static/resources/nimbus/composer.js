@@ -2650,9 +2650,14 @@ function renderWorkspace(opts) {
 	}
 
 	function renderInboundsTab() {
-		var dnsPortNote = (autoInbounds.dns_mode === 'singbox')
-			? _('DNS Mode: singbox (port %d)').format(autoInbounds.singbox_dns_port || 5353)
-			: _('DNS Mode: %s').format(autoInbounds.dns_mode || 'none');
+		var dnsPortNote;
+		if (autoInbounds.dns_mode === 'dnsmasq_singbox') {
+			dnsPortNote = _('DNS Mode: dnsmasq -> sing-box (port %d)').format(autoInbounds.singbox_dns_port || 5353);
+		} else if (autoInbounds.dns_mode === 'dnsmasq_custom') {
+			dnsPortNote = _('DNS Mode: %s').format(_('dnsmasq -> Custom Upstreams'));
+		} else {
+			dnsPortNote = _('DNS Mode: %s').format(autoInbounds.dns_mode || 'none');
+		}
 
 		var descrEl = E('div', { 'class': 'cbi-section-descr' }, [
 			E('strong', {}, _('Managed Dataplane Inbounds (%s):').format(autoInbounds.proxy_mode || 'tproxy_redirect')),

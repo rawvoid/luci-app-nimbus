@@ -1424,7 +1424,7 @@ function generate_rules(opts) {
 		let raw_direct_dns = options.acl_direct_dns ?? ctx.acl_direct_dns ?? null;
 		if (raw_direct_dns == null) {
 			let dns_mode = trim('' + (options.dns_mode ?? d.mode ?? 'none'));
-			if (dns_mode == 'singbox') {
+			if (dns_mode == 'dnsmasq_singbox') {
 				let has_dom_bypass = false;
 				for (let r in acl_rules) {
 					if (r.policy == 'bypass' && (r.match_type == 'domain' || r.match_type == 'domain_list')) {

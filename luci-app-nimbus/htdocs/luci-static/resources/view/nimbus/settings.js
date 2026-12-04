@@ -265,17 +265,17 @@ return view.extend({
 
 		var oDnsMode = sDns.option(form.ListValue, 'mode', _('DNS Mode'));
 		oDnsMode.value('none', _('Do Not Manage (Keep Existing dnsmasq)'));
-		oDnsMode.value('singbox', _('Forward to Local sing-box DNS'));
-		oDnsMode.value('custom', _('Forward to Custom Upstreams'));
+		oDnsMode.value('dnsmasq_singbox', _('dnsmasq -> Local sing-box DNS'));
+		oDnsMode.value('dnsmasq_custom', _('dnsmasq -> Custom Upstreams'));
 		oDnsMode.default = 'none';
 
 		var oDnsPort = sDns.option(form.Value, 'singbox_dns_port', _('sing-box DNS Listen Port'),
-			_('Used when mode is "singbox" and the active configuration lacks a local direct DNS inbound.'));
+			_('Used when mode is "dnsmasq_singbox" and the active configuration lacks a local direct DNS inbound.'));
 		oDnsPort.datatype = 'range(1024,65535)';
 		oDnsPort.default = '5353';
-		oDnsPort.depends('mode', 'singbox');
+		oDnsPort.depends('mode', 'dnsmasq_singbox');
 		oDnsPort.validate = function(section_id, value) {
-			if (oDnsMode.formvalue(section_id) !== 'singbox')
+			if (oDnsMode.formvalue(section_id) !== 'dnsmasq_singbox')
 				return true;
 			var p = String(value || '').trim();
 			if (!p)
@@ -290,9 +290,9 @@ return view.extend({
 
 		o = sDns.option(form.DynamicList, 'custom_servers', _('Custom Upstream Servers'),
 			_('dnsmasq upstream format, e.g. 127.0.0.1#5335 or 192.168.1.2#5353.'));
-		o.depends('mode', 'custom');
+		o.depends('mode', 'dnsmasq_custom');
 		o.validate = function(section_id, value) {
-			if (oDnsMode.formvalue(section_id) !== 'custom')
+			if (oDnsMode.formvalue(section_id) !== 'dnsmasq_custom')
 				return true;
 			var items = Array.isArray(value)
 				? value

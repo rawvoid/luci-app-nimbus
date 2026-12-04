@@ -709,7 +709,7 @@ function compile_acl_dns(uci_cfg, opts) {
 
 			if (r.policy != 'block')
 				want_nftset = true;
-			if (r.policy == 'bypass' && dns_mode == 'singbox')
+			if (r.policy == 'bypass' && dns_mode == 'dnsmasq_singbox')
 				want_direct_dns = true;
 		}
 		if (capped)
@@ -751,7 +751,7 @@ function compile_acl_dns(uci_cfg, opts) {
 		direct_dns = resolve_direct_dns_for_acl(uci_data, options);
 		if (!direct_dns) {
 			push(warnings,
-				'dns.mode="singbox" is active with domain bypass rules, but no valid non-loopback upstream DNS server was found; domain bypass rules may receive Fake-IPs'
+				'dns.mode="dnsmasq_singbox" is active with domain bypass rules, but no valid non-loopback upstream DNS server was found; domain bypass rules may receive Fake-IPs'
 			);
 		}
 	}
@@ -800,12 +800,12 @@ function compile_acl_dns(uci_cfg, opts) {
 		append_batched_lines(lines, 'nftset=', r.effective_domains, nftset_suffix);
 		emitted_domains += length(r.effective_domains);
 
-		if (r.policy == 'bypass' && dns_mode == 'singbox' && direct_dns) {
+		if (r.policy == 'bypass' && dns_mode == 'dnsmasq_singbox' && direct_dns) {
 			append_batched_lines(lines, 'server=', r.effective_domains, direct_dns);
 		} else {
 			// Check if any subdomain needs server=/sub/# to override a lower-priority parent block/direct rule
 			let blk_map = has_block_parent[r_idx];
-			let byp_map = (dns_mode == 'singbox' && direct_dns) ? has_bypass_parent[r_idx] : null;
+			let byp_map = (dns_mode == 'dnsmasq_singbox' && direct_dns) ? has_bypass_parent[r_idx] : null;
 			if (blk_map || byp_map) {
 				let need_default_srv = [];
 				for (let dm in r.effective_domains) {
@@ -1068,7 +1068,7 @@ function apply_dns(arg1, arg2) {
 	if (mode == '')
 		mode = 'none';
 
-	if (mode != 'none' && mode != 'singbox' && mode != 'custom') {
+	if (mode != 'none' && mode != 'dnsmasq_singbox' && mode != 'dnsmasq_custom') {
 		return {
 			ok: false,
 			code: common.ERR_INVALID_ARG,
@@ -1089,11 +1089,11 @@ function apply_dns(arg1, arg2) {
 	}
 
 	let custom_servers = to_server_list(options.custom_servers ?? d.custom_servers);
-	if (mode == 'custom' && length(custom_servers) == 0) {
+	if (mode == 'dnsmasq_custom' && length(custom_servers) == 0) {
 		return {
 			ok: false,
 			code: common.ERR_VALIDATE_FAILED,
-			error: 'dns.custom_servers must contain at least one server when dns.mode is "custom"'
+			error: 'dns.custom_servers must contain at least one server when dns.mode is "dnsmasq_custom"'
 		};
 	}
 
@@ -1222,7 +1222,7 @@ function apply_dns(arg1, arg2) {
 
 	let disable_rebind = false;
 	let uci_changed = false;
-	if (mode == 'singbox') {
+	if (mode == 'dnsmasq_singbox') {
 		let upstream = sprintf('127.0.0.1#%d', dns_port);
 		if (set_field_if_changed(cur, sec_name, 'noresolv', '1'))
 			uci_changed = true;

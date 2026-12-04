@@ -179,7 +179,7 @@ return view.extend({
 			var nodes = [];
 			var eff = st.effective || {};
 			var core = st.core || {};
-			var isLockdownDns = (st.state === 'lockdown' && eff.dns_mode === 'singbox');
+			var isLockdownDns = (st.state === 'lockdown' && eff.dns_mode === 'dnsmasq_singbox');
 			var isWaiting = (st.state === 'waiting');
 
 			if (isWaiting) {
@@ -196,11 +196,11 @@ return view.extend({
 						' ',
 						E('span', {}, _('Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible.'))
 					]));
-					if (eff.dns_mode === 'singbox') {
+					if (eff.dns_mode === 'dnsmasq_singbox') {
 						waitChildren.push(E('p', {}, [
 							E('strong', {}, _('Router DNS Notice:')),
 							' ',
-							E('span', {}, _('DNS mode is set to "singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
+							E('span', {}, _('DNS mode is set to "dnsmasq_singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
 						]));
 					}
 				}
@@ -219,7 +219,7 @@ return view.extend({
 					lockChildren.push(E('p', {}, [
 						E('strong', {}, _('Router DNS Notice:')),
 						' ',
-						E('span', {}, _('DNS mode is set to "singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
+						E('span', {}, _('DNS mode is set to "dnsmasq_singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
 					]));
 				}
 				nodes.push(E('div', { 'class': 'alert-message error' }, lockChildren));
@@ -264,7 +264,7 @@ return view.extend({
 			}
 
 			var extraWarnings = (st.warnings || []).filter(function(w) {
-				if (isLockdownDns && String(w).indexOf('LOCKDOWN active while dns.mode="singbox"') >= 0)
+				if (isLockdownDns && String(w).indexOf('LOCKDOWN active while dns.mode="dnsmasq_singbox"') >= 0)
 					return false;
 				if (isWaiting && String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
 					return false;
@@ -405,9 +405,18 @@ return view.extend({
 			if (fk.ipv6 && fk.ipv6.length)
 				fakeipParts.push('IPv6: ' + fk.ipv6.join(', '));
 
-			var dnsText = eff.dns_mode || 'none';
-			if (eff.dns_mode === 'singbox' && eff.dns_port)
-				dnsText = '%s (127.0.0.1:%d)'.format(eff.dns_mode, eff.dns_port);
+			var dnsText;
+			if (eff.dns_mode === 'dnsmasq_singbox') {
+				dnsText = eff.dns_port
+					? _('dnsmasq -> sing-box (127.0.0.1:%d)').format(eff.dns_port)
+					: _('dnsmasq -> Local sing-box DNS');
+			} else if (eff.dns_mode === 'dnsmasq_custom') {
+				dnsText = _('dnsmasq -> Custom Upstreams');
+			} else if (eff.dns_mode && eff.dns_mode !== 'none') {
+				dnsText = eff.dns_mode;
+			} else {
+				dnsText = _('Do Not Manage (Keep Existing dnsmasq)');
+			}
 
 			var proxyLocalText = _('Disabled');
 			if (eff.proxy_local === true) {

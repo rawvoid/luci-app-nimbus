@@ -752,14 +752,14 @@ check(upd_empty_304.ok === false &&
 // 14. Dynamic Fake-IP + bypass lan_device warnings added & cleared on reload_access_control
 let fip_uci_with_dev =
 	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
-	"config dns 'dns'\n\toption mode 'singbox'\n\n" +
+	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
 	"config lan_device 'dev_tv'\n\toption name 'Apple TV'\n\toption enabled '1'\n\toption ip '192.168.1.88'\n\toption policy 'bypass'\n";
 check(common.atomic_write(conf_dir + '/nimbus', fip_uci_with_dev, 0644), 'seed fip_uci_with_dev');
 check(common.write_state({
 	state: 'running',
 	effective: {
-		dns_mode: 'singbox',
+		dns_mode: 'dnsmasq_singbox',
 		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] }
 	},
 	warnings: [ 'keep-existing-core-warning' ],
@@ -886,7 +886,7 @@ check(sv_up2.ok === true && sv_up2.changed === false && st_custom_2.inode == st_
 // 16.3 update_lists all-failed batch ok:false + code/error, deleted/local list_meta non-resurrection, family drift on 304, & warnings propagation
 let batch_fail_uci =
 	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
-	"config dns 'dns'\n\toption mode 'singbox'\n\n" +
+	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
 	"config lan_device 'dev_tv'\n\toption name 'TV'\n\toption enabled '1'\n\toption ip '192.168.1.99'\n\toption policy 'bypass'\n\n" +
 	"config list_source 'u1'\n\toption name 'U1'\n\toption type 'url'\n\toption format 'ip'\n\toption enabled '1'\n\toption family 'ipv4'\n\toption url 'https://example.com/u1.txt'\n\n" +
@@ -897,7 +897,7 @@ check(common.atomic_write(conf_dir + '/nimbus', batch_fail_uci, 0644), 'seed bat
 check(common.write_state({
 	state: 'running',
 	effective: {
-		dns_mode: 'singbox',
+		dns_mode: 'dnsmasq_singbox',
 		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] }
 	},
 	list_meta: {
@@ -1027,7 +1027,7 @@ check(ip_only_model.source_entries.u_dom.trusted === false &&
 check(common.write_state({
 	state: 'running',
 	warnings: [
-		'dns.mode="singbox" has domain bypass rules, but no valid non-loopback upstream DNS server was found; those bypass domains will remain on default sing-box DNS',
+		'dns.mode="dnsmasq_singbox" is active with domain bypass rules, but no valid non-loopback upstream DNS server was found; domain bypass rules may receive Fake-IPs',
 		'unrelated-warning'
 	],
 	last_error: null

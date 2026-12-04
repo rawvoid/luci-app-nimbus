@@ -152,7 +152,7 @@
 | **转换场景** | **`sing-box` 进程（经 `supervisor.uc`）** | **`table inet nimbus`** | **策略路由** | **`dnsmasq`** |
 | :--- | :--- | :--- | :--- | :--- |
 | **`STOPPED -> PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`，保留未过期动态域名 IP） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 按需备份原 UCI、生成 `tmpfs` 访问控制域名片段（`dnsmasq --test` 预检）并同步接管配置 |
-| **`PREPARING -> WAITING`（配置合法且含 `type="local"` DNS，但 OpenWrt 尚无上游 DNS）** | 不启动 `sing-box`（`--prepare-start`/`--prepare-reload` 返回退出码 `12`，`init.d` 立即正常退出不阻塞开机） | `fail_open='0'` 时原子加载 `lockdown` forward 护栏防 WAN 刚通瞬间泄漏（始终放行路由器管理）；`fail_open='1'` 时清表不阻断 | 清理代理策略路由 | `fail_open='0'` 且 `dns.mode='singbox'` 时维持防泄漏隔离；`fail_open='1'` 时无损还原 |
+| **`PREPARING -> WAITING`（配置合法且含 `type="local"` DNS，但 OpenWrt 尚无上游 DNS）** | 不启动 `sing-box`（`--prepare-start`/`--prepare-reload` 返回退出码 `12`，`init.d` 立即正常退出不阻塞开机） | `fail_open='0'` 时原子加载 `lockdown` forward 护栏防 WAN 刚通瞬间泄漏（始终放行路由器管理）；`fail_open='1'` 时清表不阻断 | 清理代理策略路由 | `fail_open='0'` 且 `dns.mode='dnsmasq_singbox'` 时维持防泄漏隔离；`fail_open='1'` 时无损还原 |
 | **`WAITING -> RUNNING`（`hotplug` 检测到上游 DNS 就绪）** | `90-nimbus` 触发 `supervisor.uc --hotplug` 以 `NIMBUS_HOTPLUG_WAKEUP=1 /etc/init.d/nimbus reload` 原子校验并拉起服务（若期间已被并发唤醒或手动停止则跳过） | 原子切换为 `running` 规则表 | 加载表 `100` 双栈 `local` 路由 | 同步接管配置与直连域名规则 |
 | **`RUNNING` 访问控制与列表源更新** | **不重启、零感知** | IP 列表源变更走单事务 `nft -f` 刷新 `@src_<id>_v4/v6`；规则结构变更原子重建规则表并自动保留存量动态域名 Set | 不变 | `99-nimbus-acl.conf` 文本内容直接比对未变时不触碰；变化时经 `--test` 预检后重启生效 |
 | **`RUNNING` 期间内核瞬时崩溃（`supervisor.uc` 重试窗口内）** | `supervisor.uc` 按退避策略自动重新拉起并更新 `sing-box.pid` | 维持 `running` 规则不撤除（流量指向无监听本机端口，零泄漏窗口） | 维持 | 维持 |
@@ -160,7 +160,7 @@
 | **故障回落直连（`fail_open=1`）** | 已退出或停止，`sing-box.pid` 已清理 | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
 | **用户手动停止（含 `WAITING` 态停止）** | `procd` 向 `supervisor.uc` 发送 `SIGTERM`；`supervisor.uc` 标记主动停机并转发 `SIGTERM` 给 `sing-box`，不触发 Fail Handler | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
 
-> **关于 `LOCKDOWN` + `dns.mode='singbox'` 的本机 DNS 说明**：`LOCKDOWN` 期间保持 `dnsmasq` 指向本机 `sing-box`（`noresolv='1'`）可彻底防止 LAN 侧 DNS 泄漏至运营商。其副作用是路由器本机 `/etc/resolv.conf` 同样指向 `127.0.0.1` (`dnsmasq`)，因此在 `LOCKDOWN` 状态下路由器自身无法解析外部域名（无法直接从 GitHub 拉取新内核或订阅）。前端 `overview` 页的 `LOCKDOWN` 告警横幅必须明确提示：如需通过网络修复或切换直连，请先点击“停止服务”还原 `dnsmasq`。
+> **关于 `LOCKDOWN` + `dns.mode='dnsmasq_singbox'` 的本机 DNS 说明**：`LOCKDOWN` 期间保持 `dnsmasq` 指向本机 `sing-box`（`noresolv='1'`）可彻底防止 LAN 侧 DNS 泄漏至运营商。其副作用是路由器本机 `/etc/resolv.conf` 同样指向 `127.0.0.1` (`dnsmasq`)，因此在 `LOCKDOWN` 状态下路由器自身无法解析外部域名（无法直接从 GitHub 拉取新内核或订阅）。前端 `overview` 页的 `LOCKDOWN` 告警横幅必须明确提示：如需通过网络修复或切换直连，请先点击“停止服务”还原 `dnsmasq`。
 
 ---
 

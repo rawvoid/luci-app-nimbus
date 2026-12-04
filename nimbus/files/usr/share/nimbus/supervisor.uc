@@ -390,7 +390,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			let force_nftset = has_dom_sets ? paths.dnsmasq_has_nftset : false;
 			let precomp = has_dom_sets ? pre_lock_dns : null;
 			let dres = null;
-			if (uci_cfg?.dns?.mode == 'singbox') {
+			if (uci_cfg?.dns?.mode == 'dnsmasq_singbox') {
 				dres = dns.apply_dns(uci_cfg, {
 					effective_dns_port: eff_dns_port,
 					fakeip: eff_fakeip,
@@ -485,8 +485,8 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			});
 		}
 
-		if (lockdown_ok && !is_waiting && uci_cfg?.dns?.mode == 'singbox') {
-			let dns_warn = 'LOCKDOWN active while dns.mode="singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq';
+		if (lockdown_ok && !is_waiting && uci_cfg?.dns?.mode == 'dnsmasq_singbox') {
+			let dns_warn = 'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq';
 			if (index(warnings, dns_warn) < 0)
 				push(warnings, dns_warn);
 		}
@@ -733,7 +733,7 @@ function cmd_prepare_start(paths, is_reload) {
 		old_state?.dom_rule_sigs,
 		pre_dns_comp.ok ? pre_dns_comp.dom_rule_sigs : {}
 	);
-	let pre_acl_direct_dns = (uci_cfg?.dns?.mode == 'singbox')
+	let pre_acl_direct_dns = (uci_cfg?.dns?.mode == 'dnsmasq_singbox')
 		? (pre_dns_comp.direct_dns || dns.resolve_direct_dns_for_acl(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,

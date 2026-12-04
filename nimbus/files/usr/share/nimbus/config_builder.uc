@@ -935,7 +935,7 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 	}
 
 	let dns_mode = trim('' + (options.dns_mode ?? d.mode ?? 'none'));
-	if (dns_mode == 'singbox') {
+	if (dns_mode == 'dnsmasq_singbox') {
 		let raw_lm = lc(trim('' + (acc.lan_device_mode || 'default_proxy')));
 		let has_bypass_dev = (raw_lm == 'default_bypass');
 		if (!has_bypass_dev && type(uci_cfg) == 'object') {
@@ -953,7 +953,7 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 		}
 		if (has_bypass_dev) {
 			push(out,
-				'Fake-IP is active with dns.mode="singbox" and direct-bypass LAN device policy: bypassed devices querying router DNS will receive non-routable Fake-IPs unless assigned a real upstream DNS or excluded via sing-box dns.rules'
+				'Fake-IP is active with dns.mode="dnsmasq_singbox" and direct-bypass LAN device policy: bypassed devices querying router DNS will receive non-routable Fake-IPs unless assigned a real upstream DNS or excluded via sing-box dns.rules'
 			);
 		}
 	}
@@ -1229,8 +1229,8 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		);
 	}
 	let dns_servers = cfg?.dns?.servers;
-	if (dns_mode == 'singbox' && (type(dns_servers) != 'array' || length(dns_servers) == 0))
-		return fail(common.ERR_VALIDATE_FAILED, 'dns.servers must be non-empty when dns.mode is "singbox"', warnings);
+	if (dns_mode == 'dnsmasq_singbox' && (type(dns_servers) != 'array' || length(dns_servers) == 0))
+		return fail(common.ERR_VALIDATE_FAILED, 'dns.servers must be non-empty when dns.mode is "dnsmasq_singbox"', warnings);
 
 	if (proxy_local && (type(dns_servers) != 'array' || length(dns_servers) == 0) && has_domain_server_target(cfg)) {
 		push(warnings,
@@ -1273,7 +1273,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		}
 	}
 
-	if (dns_mode == 'singbox') {
+	if (dns_mode == 'dnsmasq_singbox') {
 		let reused_dns = null;
 		for (let inb in cfg.inbounds) {
 			if (inb.type != 'direct')
@@ -1396,9 +1396,9 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	let has_active_fakeip = (ipv4_enable && length(fakeip_res.ipv4) > 0) ||
 		(ipv6_enable && length(fakeip_res.ipv6) > 0);
 	if (has_active_fakeip) {
-		if (dns_mode == 'singbox' && !proxy_local) {
+		if (dns_mode == 'dnsmasq_singbox' && !proxy_local) {
 			push(warnings,
-				'Fake-IP is active with dns.mode="singbox" while global.proxy_local="0": direct router connections to Fake-IP domains will blackhole unless routed through a local mixed/http/socks inbound or enabling proxy_local'
+				'Fake-IP is active with dns.mode="dnsmasq_singbox" while global.proxy_local="0": direct router connections to Fake-IP domains will blackhole unless routed through a local mixed/http/socks inbound or enabling proxy_local'
 			);
 		}
 		for (let w in compute_fakeip_acl_warnings(uci_cfg, fakeip_res, {

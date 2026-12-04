@@ -253,7 +253,7 @@ check(common.write_state({
 		skgid: 450,
 		redirect_port: 7891,
 		tproxy_port: 7892,
-		dns_mode: 'singbox',
+		dns_mode: 'dnsmasq_singbox',
 		dns_port: 5353,
 		inbound_sources: { redirect: 'auto', tproxy: 'user', tun: null },
 		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [ 'fc00::/18' ] }
@@ -1916,7 +1916,7 @@ check(common.write_state({
 	state: 'waiting',
 	fail_open: false,
 	effective: {
-		dns_mode: 'singbox',
+		dns_mode: 'dnsmasq_singbox',
 		local_dns_source: 'pending',
 		local_dns_server: null,
 		local_dns_interface: null

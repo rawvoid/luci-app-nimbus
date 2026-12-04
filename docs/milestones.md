@@ -58,7 +58,7 @@
 
 ### 验收标准
 - [ ] `tproxy_redirect` 模式：已有 `redirect`/`tproxy` 时准确复用端口（纯回环 `listen` 自动修正为 `::`/`0.0.0.0`，`ipv6_enable='1'` 时仅绑定 `0.0.0.0` 记录 warning），缺失时按 UCI 与 `ipv6_enable` 选用 `::` 或 `0.0.0.0` 补齐（校验端口不与已有入站碰撞）；原有 `tun` 被剥离且 `route.rules` / `dns.rules`（含递归嵌套 `type: "logical"` 子规则）中的 `inbound` 引用正确重映射
-- [ ] 自动生成的入站不写入入站级 `sniff`；正确按需向 `route.rules` 头部注入 `{ "action": "sniff" }`（含仅开启 `block_quic='1'` 而未自动注入入站的场景）、`hijack-dns`（`dns.mode='singbox'`，复用 IPv4 可达本地 `direct` 入站并拦截 `local` 上游死循环）与 `protocol: quic -> action: reject`（`block_quic='1'`）
+- [ ] 自动生成的入站不写入入站级 `sniff`；正确按需向 `route.rules` 头部注入 `{ "action": "sniff" }`（含仅开启 `block_quic='1'` 而未自动注入入站的场景）、`hijack-dns`（`dns.mode='dnsmasq_singbox'`，复用 IPv4 可达本地 `direct` 入站并拦截 `local` 上游死循环）与 `protocol: quic -> action: reject`（`block_quic='1'`）
 - [ ] 拦截 `default_mark == proxy_mark` 碰撞；Fake-IP IPv4/IPv6 网段自动探测准确（现代 `dns.servers[type=fakeip]`）
 - [ ] `services[].type == "api"`（三种 `dashboard` 形态且对象默认 `enabled: false` + `loopback_only`/`no_secret` 标志）与 `experimental.clash_api`（含 `:port`/`[::]:port` 与 `loopback_only`/`no_secret`）探测准确；写入 `state.json` 时不含明文 `secret`
 - [ ] 原始 `/etc/nimbus/profiles/*.json` 在任何测试中字节级未修改，`/var/run/nimbus/config.json` 权限为 `0600`
@@ -96,7 +96,7 @@
 **目标**：实现 `dnsmasq` 无损备份接管与域名访问控制编译还原、多源 IP/域名列表与订阅配置清洗校验热更新、无系统依赖的 `sing-box` 内核自动拉取校验安装。
 
 ### 交付物
-- `nimbus/files/usr/share/nimbus/dns_manager.uc`（`/etc/nimbus/dns_backup.json` 幂等备份、`'singbox'` `127.0.0.1#<port>` 接管、`'custom'` 接管、`99-nimbus-acl.conf` 自顶向下子域遮蔽编译与 `dnsmasq --test` 预检、`'none'`/停机/卸载还原）
+- `nimbus/files/usr/share/nimbus/dns_manager.uc`（`/etc/nimbus/dns_backup.json` 幂等备份、`'dnsmasq_singbox'` `127.0.0.1#<port>` 接管、`'dnsmasq_custom'` 接管、`99-nimbus-acl.conf` 自顶向下子域遮蔽编译与 `dnsmasq --test` 预检、`'none'`/停机/卸载还原）
 - `nimbus/files/usr/share/nimbus/list_updater.uc`（统一 `ip`/`domain` 列表解析器、`curl -z` 增量拉取、`SHA256` 变化写盘、按类型触发 `nft -f` 集合快路径或全量访问控制热刷新与 `state.json` 计数同步、`# nimbus-list-sync` `crond` 定时任务同步）
 - `nimbus/files/usr/share/nimbus/profile_updater.uc`（订阅配置拉取、隔离 `-D /tmp/nimbus-check-dir` `sing-box check` 预校验、`SHA256` 差异写盘、激活配置平滑重载、`# nimbus-profile` 每小时 `crond` 分发器）
 - `nimbus/files/usr/share/nimbus/core_manager.uc`（`DISTRIB_ARCH` + `musl` 软/硬浮点 ABI 前置选包、GitHub Release API 查询与 `mirror_prefix`/`download_via_proxy`、下载前与解压后两阶段空间检查、SHA256 校验、`<tmp_bin> version` 可执行验证、原子替换、本地上传安装与异步任务状态 `/var/run/nimbus/core_task.json` 写入）
@@ -138,7 +138,7 @@
 ### 交付物
 - `luci-app-nimbus/htdocs/luci-static/resources/nimbus/api.js`（统一 `rpc.declare` 封装与错误处理）
 - 7 个 LuCI 页面视图（`luci-app-nimbus/htdocs/luci-static/resources/view/nimbus/`）：
-  - `overview.js`：运行状态卡片（含 `lockdown` 醒目告警与 `dns.mode='singbox'` 本机解析恢复提示）、启停/重载按钮、真实进程 PID/运行时长/RSS 内存、生效模式与入站来源、访问控制概览与实时流量计数器、**原生 `sing-box API` Dashboard/Remote Control 卡片与 `clash_api` 快捷入口**（点击复制配置时按需调用 `api_secret`）、诊断警告区
+  - `overview.js`：运行状态卡片（含 `lockdown` 醒目告警与 `dns.mode='dnsmasq_singbox'` 本机解析恢复提示）、启停/重载按钮、真实进程 PID/运行时长/RSS 内存、生效模式与入站来源、访问控制概览与实时流量计数器、**原生 `sing-box API` Dashboard/Remote Control 卡片与 `clash_api` 快捷入口**（点击复制配置时按需调用 `api_secret`）、诊断警告区
   - `settings.js`：全局设置、数据面与策略路由参数、DNS 托管
   - `access.js`：纯内核态三分栏访问控制视图（有序流量规则 `IP / 端口 / IP+端口 / 域名 / 列表源` + `直连 / 代理 / 阻断`、局域网设备分流与禁网控制带 `getHostHints` 在线主机填充、支持 `ip` 与 `domain` 双格式的本地/远程 `.txt` 列表源热更新）
   - `subscriptions.js`：纯 RPC 驱动的订阅与本地 JSON 文件管理、在线编辑器、上传导入与立即拉取

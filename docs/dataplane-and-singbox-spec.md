@@ -420,7 +420,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
     - 若任意对象设置 `routing_mark == proxy_mark`（即使开启 `meta skgid` 仍会命中内核 `ip rule fwmark $PROXY_MARK lookup $ROUTE_TABLE` 触发策略路由硬自环），立即中止合成并返回 `E_VALIDATE_FAILED`；
     - 当 `global.proxy_local == '1'` 且任意对象设置非零且不等于 `effective_outbound_mark` 的 `routing_mark` 时，写入诊断 `warning`。
   - 当 `global.proxy_local == '1'` 且 `cfg.dns.servers` 为空，同时存在以域名作为 `server` 的非直连出站或 `endpoint` 时，写入诊断 `warning`（提示 Go 退回系统解析器查 `dnsmasq` 存在冷启动互锁风险）。
-  - 当检测到 Fake-IP 与 `dns.mode == 'singbox'` 共存且 `global.proxy_local == '0'` 时，写入诊断 `warning`（提示路由器本机直接访问 Fake-IP 域名会进入不可路由黑洞，如需本机访问请使用本地代理入站或开启 `proxy_local`）。
+  - 当检测到 Fake-IP 与 `dns.mode == 'dnsmasq_singbox'` 共存且 `global.proxy_local == '0'` 时，写入诊断 `warning`（提示路由器本机直接访问 Fake-IP 域名会进入不可路由黑洞，如需本机访问请使用本地代理入站或开启 `proxy_local`）。
 
 #### Step 3：透明代理入站复用、补齐与冲突隔离（`tproxy_redirect`）
 确保 `cfg.inbounds` 为数组。定义当前协议族通配监听地址 `default_listen = (uci.global.ipv6_enable == '1') ? "::" : "0.0.0.0"`（防止关闭 IPv6 或无 IPv6 内核模块时绑定 `::` 失败）。
@@ -437,7 +437,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 4. **Tag 重映射**：若 `stripped_tags` 非空，**递归遍历** `cfg.route.rules` 与 `cfg.dns.rules`（包含嵌套在 `type == "logical"` 规则 `rules` 子数组内的规则），将 `inbound` 字段（支持字符串或字符串数组）内命中的旧 `tun` tag 替换为当前生效的 `[redirect_tag, tproxy_tag]` 并去重。
 
 #### Step 4：本地 DNS 入站与上游 DNS 自动识别（全 `dns.mode` 统一处理 `type: "local"`）
-1. **仅当 `dns.mode == 'singbox'` 时**：校验 `cfg.dns.servers` 非空，并查找是否已有可通过 IPv4 回环访问（`listen` 为 `127.0.0.1` / `0.0.0.0` / `::`）、支持 UDP（未设 `network`、`network == "udp"` 或含 `"udp"`）且在 `route.rules` 中被 `action: "hijack-dns"` 引用的 `type == "direct"` 入站：
+1. **仅当 `dns.mode == 'dnsmasq_singbox'` 时**：校验 `cfg.dns.servers` 非空，并查找是否已有可通过 IPv4 回环访问（`listen` 为 `127.0.0.1` / `0.0.0.0` / `::`）、支持 UDP（未设 `network`、`network == "udp"` 或含 `"udp"`）且在 `route.rules` 中被 `action: "hijack-dns"` 引用的 `type == "direct"` 入站：
    - 若存在：复用其 `listen_port` 作为 `effective_dns_port`。
    - 若不存在：校验 `uci.dns.singbox_dns_port` 未与已有入站端口冲突后，追加 `{ "type": "direct", "tag": "nimbus-dns-in", "listen": "127.0.0.1", "listen_port": <uci.dns.singbox_dns_port> }`，并在 `cfg.route.rules` 最前端插入 `{ "inbound": ["nimbus-dns-in"], "action": "hijack-dns" }`。
 2. **`type: "local"` 上游 DNS 自动识别与防环路（所有 `dns.mode` 统一生效）**：
@@ -513,14 +513,14 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 ## 6. `dnsmasq` 托管与访问控制域名编译规范 (`dns_manager.uc`)
 
 1. **UCI 上游接管与快照（`/etc/nimbus/dns_backup.json`）**：
-   - 首次接管（`dns.mode` 为 `'singbox'` 或 `'custom'`）时备份 `dhcp.@dnsmasq[0]` 原始字段（`noresolv`、`resolvfile`、`server`、`cachesize`、`dnssec`、`rebind_protection`），已有快照绝不覆写。
-   - `'singbox'` 模式写入 `127.0.0.1#<port>`、`noresolv='1'`、`cachesize='0'`、`dnssec='0'`，按需关闭 `rebind_protection`；`'custom'` 模式写入 `custom_servers`。
+   - 首次接管（`dns.mode` 为 `'dnsmasq_singbox'` 或 `'dnsmasq_custom'`）时备份 `dhcp.@dnsmasq[0]` 原始字段（`noresolv`、`resolvfile`、`server`、`cachesize`、`dnssec`、`rebind_protection`），已有快照绝不覆写。
+   - `'dnsmasq_singbox'` 模式写入 `127.0.0.1#<port>`、`noresolv='1'`、`cachesize='0'`、`dnssec='0'`，按需关闭 `rebind_protection`；`'dnsmasq_custom'` 模式写入 `custom_servers`。
 2. **访问控制动态域名规则编译（`99-nimbus-acl.conf` 位于 `dnsmasq` 受管 `tmpfs` `confdir`）**：
    - **能力探测**：执行 `dnsmasq --version` 精确检测编译特性是否包含独立词 `nftset`（排除 `no-nftset`）。若不支持 `nftset`，跳过全部 `nftset=` 与关联直连 `server=` 输出，仅保留 `block` 规则的 `local=/.../`，并在 `warnings` 中提示安装 `dnsmasq-full`。
    - **自上而下后缀遮蔽编译（Top-Down Suffix Shadowing）**：
      - 按 `access_rule` 顺序自上而下遍历所有域名条目（去重并执行父子后缀遮蔽：若父域已被前排规则认领，后排子域自动剔除；总有效域名上限 `50,000` 条）。
      - **`policy == 'block'`**：生成 `local=/d1/d2/.../`（直接返回 `NXDOMAIN`，不写入 IP 黑名单以杜绝共享 CDN IP 连坐误伤）。
-     - **`policy == 'bypass'`**：生成 `nftset=/d1/.../4#inet#nimbus#dom_<id>_v4,6#inet#nimbus#dom_<id>_v6`；当 `dns.mode == 'singbox'` 时同步生成 `server=/d1/.../<direct_dns_ip>`（复用 OpenWrt 探测到的安全上游 DNS），防止 `sing-box` 返回 Fake-IP 导致直连黑洞。
+     - **`policy == 'bypass'`**：生成 `nftset=/d1/.../4#inet#nimbus#dom_<id>_v4,6#inet#nimbus#dom_<id>_v6`；当 `dns.mode == 'dnsmasq_singbox'` 时同步生成 `server=/d1/.../<direct_dns_ip>`（复用 OpenWrt 探测到的安全上游 DNS），防止 `sing-box` 返回 Fake-IP 导致直连黑洞。
      - **`policy == 'proxy'`**：生成 `nftset=/d1/.../4#inet#nimbus#dom_<id>_v4,6#inet#nimbus#dom_<id>_v6`；若某子域名存在排在后排的父域名 `bypass`/`block` 规则，同步补发 `server=/sub.domain/#` 强制该子域回退走默认上游 DNS。
      - 单行严格控制在 `<= 512` 字节以内，杜绝触发 `dnsmasq` 1024 字节行缓冲截断。
    - **预检与按需重启（消除 `SIGHUP` 不重读 `confdir` 陷阱）**：
@@ -620,7 +620,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 2. **`prerouting_udp` 必须在 `fw4::dstnat`（`-100`）之后**：放在 `mangle`（`-150`）会导致 `fw4` UDP DNAT/回流的第 1 包在 `ct status dnat` 尚未置位时即被 TPROXY 抢走（首包脑裂）；放在 `dstnat + 2`（`-98`）仍早于路由表判决，同时自动兼容 `fw4::dstnat` 与 `prerouting_dns`（`-99`）。
 3. **`fib daddr type ... return` 必须严格位于 `ct mark` 快速路径之前**：若将 `ct mark & 0x30 == 0x20` 提前至 `fib` 之前，当 PPPoE 重连期间 WAN IP 暂未就绪而 LAN 侧持久化 UDP 流（如 WireGuard 保活）率先缓存 `ct mark 0x20` 后，WAN IP 恢复后该 5 元组仍会被永久劫持黑洞；仅 `ct status dnat` 与 `ct direction reply` 可安全前置在 `fib` 之前。
 4. **启动/重载永远“先路由、后规则”**：若先装 `table inet nimbus` 再建 `ip rule`/`table 100`，或重载时先删正在生效的 `ip rule`，未命中 TPROXY 或 `output_udp` 打标包将沿 `main` 表直接漏出 WAN。
-5. **OpenWrt `dnsmasq` 默认 `rebind_protection='1'` 会 100% 吞掉 `fc00::/18`**：`dnsmasq` 将 RFC 4193 `fc00::/7` 视作私有重绑定空间且无 IP 前缀白名单选项；`dns.mode='singbox'` 仅当生效 Fake-IP 与私有/ULA 网段重叠时按需关闭 `rebind_protection` 并支持旧备份补录无损还原。
+5. **OpenWrt `dnsmasq` 默认 `rebind_protection='1'` 会 100% 吞掉 `fc00::/18`**：`dnsmasq` 将 RFC 4193 `fc00::/7` 视作私有重绑定空间且无 IP 前缀白名单选项；`dns.mode='dnsmasq_singbox'` 仅当生效 Fake-IP 与私有/ULA 网段重叠时按需关闭 `rebind_protection` 并支持旧备份补录无损还原。
 6. **旁路由 IPv6 无 `send_redirects` sysctl 且 `all.rp_filter=0` 有副作用**：IPv6 必须靠 `nft` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` 防止客户端绕过旁路由；IPv4 严禁修改 `all.rp_filter`（会削弱 WAN 侧严格 RPF），利用 Linux `max(all, dev) = max(1, 2) = 2` 仅在开启严格 RPF 时为 LAN 设备设宽松值 `2`。
 7. **IP 列表源必须防超网折叠且严禁 `O(N²)` 去重**：`1.0.0.0/1 + 128.0.0.0/1` 经 `nftables auto-merge` 会折叠为 `0.0.0.0/0` 击穿代理与 Lockdown，必须执行双向重叠拦截 + 最小前缀限制（v4 `>= 8`、v6 `>= 16`）；`nft_manager.uc` 必须用 `O(1)` 哈希去重（8500 条列表 `O(N²)` 在嵌入式路由器可卡死 20–45s 并打爆 5s 锁超时）；保留 `auto-merge`（不在 `ucode` 手写易溢出的 128 位 IPv6 区间合并），仅对旧 5.15 内核 `reload_sets()` 失败做两步 `flush` 回退。
 8. **OpenWrt `rc.common` / BusyBox / `opkg` 生命周期铁律**：

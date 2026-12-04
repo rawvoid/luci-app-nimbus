@@ -84,7 +84,7 @@
     "redirect_port": 7891,
     "tproxy_port": 7892,
     "tun_iface": null,
-    "dns_mode": "singbox",
+    "dns_mode": "dnsmasq_singbox",
     "dns_port": 5353,
     "local_dns_source": "wan",
     "local_dns_server": "202.96.128.86",

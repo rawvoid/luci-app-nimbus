@@ -47,11 +47,11 @@ function get_dnsmasq_uci() {
 	return sec;
 }
 
-// 1. First takeover in mode='singbox' creates backup and modifies dhcp.@dnsmasq[0]
+// 1. First takeover in mode='dnsmasq_singbox' creates backup and modifies dhcp.@dnsmasq[0]
 let reload_calls = [];
 let res_sb = dns.apply_dns({
 	dns: {
-		mode: 'singbox',
+		mode: 'dnsmasq_singbox',
 		singbox_dns_port: '5353'
 	}
 }, {
@@ -65,8 +65,8 @@ let res_sb = dns.apply_dns({
 	}
 });
 
-check(res_sb.ok === true && res_sb.mode == 'singbox' && res_sb.reloaded === true,
-	'apply_dns in singbox mode succeeds and reloads dnsmasq');
+check(res_sb.ok === true && res_sb.mode == 'dnsmasq_singbox' && res_sb.reloaded === true,
+	'apply_dns in dnsmasq_singbox mode succeeds and reloads dnsmasq');
 check(length(reload_calls) == 1 && reload_calls[0] == '/etc/init.d/dnsmasq reload',
 	'dnsmasq reload invoked with array argv');
 
@@ -88,12 +88,12 @@ check(dm_sb.noresolv == '1' &&
 	dm_sb.cachesize == '0' &&
 	dm_sb.dnssec == '0' &&
 	type(dm_sb.server) == 'array' && length(dm_sb.server) == 1 && dm_sb.server[0] == '127.0.0.1#5353',
-	'singbox mode sets noresolv=1, cachesize=0, dnssec=0, server=[127.0.0.1#5353]');
+	'dnsmasq_singbox mode sets noresolv=1, cachesize=0, dnssec=0, server=[127.0.0.1#5353]');
 
 // 2. Second takeover / reload MUST NOT overwrite existing dns_backup.json
 let res_sb2 = dns.apply_dns({
 	dns: {
-		mode: 'singbox',
+		mode: 'dnsmasq_singbox',
 		singbox_dns_port: '6053'
 	}
 }, {
@@ -114,10 +114,10 @@ check(bkp2.noresolv === null &&
 let dm_sb2 = get_dnsmasq_uci();
 check(dm_sb2.server[0] == '127.0.0.1#6053', 'second reload updates server port to 127.0.0.1#6053');
 
-// 3. Switch to mode='custom' preserves backup and restores original cachesize/dnssec
+// 3. Switch to mode='dnsmasq_custom' preserves backup and restores original cachesize/dnssec
 let res_custom = dns.apply_dns({
 	dns: {
-		mode: 'custom',
+		mode: 'dnsmasq_custom',
 		custom_servers: [ '127.0.0.1#5335', '192.168.1.2#5353' ]
 	}
 }, {
@@ -126,7 +126,7 @@ let res_custom = dns.apply_dns({
 	backup_path: backup_path,
 	runner: () => 0
 });
-check(res_custom.ok === true && res_custom.mode == 'custom', 'apply_dns in custom mode succeeds');
+check(res_custom.ok === true && res_custom.mode == 'dnsmasq_custom', 'apply_dns in dnsmasq_custom mode succeeds');
 
 let dm_custom = get_dnsmasq_uci();
 check(dm_custom.noresolv == '1' &&
@@ -136,10 +136,10 @@ check(dm_custom.noresolv == '1' &&
 	length(dm_custom.server) == 2 &&
 	dm_custom.server[0] == '127.0.0.1#5335' &&
 	dm_custom.server[1] == '192.168.1.2#5353',
-	'custom mode sets custom_servers and restores original cachesize/dnssec from backup');
+	'dnsmasq_custom mode sets custom_servers and restores original cachesize/dnssec from backup');
 
 let res_upstream = dns.setup_dns({
-	mode: 'singbox',
+	mode: 'dnsmasq_singbox',
 	effective_dns_port: 5354,
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
@@ -147,7 +147,7 @@ let res_upstream = dns.setup_dns({
 	runner: () => 0
 });
 check(res_upstream.ok === true && get_dnsmasq_uci().server[0] == '127.0.0.1#5354',
-	'setup_dns in singbox mode forwards to 127.0.0.1#<port>');
+	'setup_dns in dnsmasq_singbox mode forwards to 127.0.0.1#<port>');
 
 // 4. Lossless restore_dns restores original state and deletes dns_backup.json
 let restore_calls = [];
@@ -185,10 +185,10 @@ let res_noop = dns.restore_dns({
 check(res_noop.ok === true && res_noop.restored === false,
 	'restore_dns is a safe no-op when dns_backup.json does not exist');
 
-// 6. Validation error when mode='custom' has empty custom_servers
+// 6. Validation error when mode='dnsmasq_custom' has empty custom_servers or unsupported mode
 let res_bad_custom = dns.apply_dns({
 	dns: {
-		mode: 'custom',
+		mode: 'dnsmasq_custom',
 		custom_servers: []
 	}
 }, {
@@ -198,7 +198,26 @@ let res_bad_custom = dns.apply_dns({
 	runner: () => 0
 });
 check(res_bad_custom.ok === false && res_bad_custom.code == common.ERR_VALIDATE_FAILED,
-	'custom mode rejects empty custom_servers');
+	'dnsmasq_custom mode rejects empty custom_servers');
+let res_bad_mode_sb = dns.apply_dns({
+	dns: { mode: 'singbox' }
+}, {
+	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
+	backup_path: backup_path,
+	runner: () => 0
+});
+let res_bad_mode_custom = dns.apply_dns({
+	dns: { mode: 'custom', custom_servers: [ '223.5.5.5' ] }
+}, {
+	uci_confdir: conf_dir,
+	uci_savedir: save_dir,
+	backup_path: backup_path,
+	runner: () => 0
+});
+check(res_bad_mode_sb.ok === false && res_bad_mode_sb.code == common.ERR_INVALID_ARG &&
+	res_bad_mode_custom.ok === false && res_bad_mode_custom.code == common.ERR_INVALID_ARG,
+	'legacy dns.mode="singbox" and "custom" are rejected as unsupported');
 
 // 7. End-to-end integration with supervisor.uc (--prepare-start, --prepare-reload, --stop, and fail_open=1 Fail Handler)
 let repo_root = getenv('NIMBUS_REPO_ROOT') || '/work';
@@ -224,9 +243,9 @@ let nimbus_uci_text =
 	"\toption proxy_mark '0x1'\n" +
 	"\toption route_table '100'\n\n" +
 	"config dns 'dns'\n" +
-	"\toption mode 'singbox'\n" +
+	"\toption mode 'dnsmasq_singbox'\n" +
 	"\toption singbox_dns_port '5353'\n";
-check(common.atomic_write(conf_dir + '/nimbus', nimbus_uci_text, 0644), 'write nimbus uci with dns.mode=singbox');
+check(common.atomic_write(conf_dir + '/nimbus', nimbus_uci_text, 0644), 'write nimbus uci with dns.mode=dnsmasq_singbox');
 
 function run_sup(arg) {
 	return system([
@@ -242,7 +261,7 @@ function run_sup(arg) {
 	]);
 }
 
-check(run_sup('--prepare-start') == 0, 'supervisor --prepare-start with dns.mode=singbox succeeds');
+check(run_sup('--prepare-start') == 0, 'supervisor --prepare-start with dns.mode=dnsmasq_singbox succeeds');
 check(fs.stat(backup_path) != null && get_dnsmasq_uci().server[0] == '127.0.0.1#5353',
 	'supervisor --prepare-start takes over dnsmasq and writes dns_backup.json');
 
@@ -273,16 +292,16 @@ let dhcp_rebind =
 check(common.atomic_write(conf_dir + '/dhcp', dhcp_rebind, 0644), 'seed dhcp with rebind_protection=1');
 
 // 198.18.0.0/15-only Fake-IP must keep rebind_protection='1' intact
-let res_198 = dns.apply_dns({ dns: { mode: 'singbox', singbox_dns_port: '5353' } }, {
+let res_198 = dns.apply_dns({ dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } }, {
 	uci_confdir: conf_dir, uci_savedir: save_dir, backup_path: backup_path,
 	effective_dns_port: 5353, fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] },
 	runner: () => 0
 });
 check(res_198.ok === true && res_198.rebind_disabled === false && get_dnsmasq_uci().rebind_protection == '1',
-	'singbox mode with 198.18.0.0/15-only Fake-IP preserves rebind_protection=1');
+	'dnsmasq_singbox mode with 198.18.0.0/15-only Fake-IP preserves rebind_protection=1');
 
 // IPv6 fc00::/18 Fake-IP disables rebind_protection='0' and records original '1' in backup
-let res_fc00 = dns.apply_dns({ dns: { mode: 'singbox', singbox_dns_port: '5353' } }, {
+let res_fc00 = dns.apply_dns({ dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } }, {
 	uci_confdir: conf_dir, uci_savedir: save_dir, backup_path: backup_path,
 	effective_dns_port: 5353, fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [ 'fc00::/18' ] },
 	runner: () => 0
@@ -290,10 +309,10 @@ let res_fc00 = dns.apply_dns({ dns: { mode: 'singbox', singbox_dns_port: '5353' 
 check(res_fc00.ok === true && res_fc00.rebind_disabled === true &&
 	get_dnsmasq_uci().rebind_protection == '0' &&
 	common.read_json(backup_path)?.rebind_protection == '1',
-	'singbox mode with IPv6 fc00::/18 Fake-IP sets rebind_protection=0 while preserving original 1 in backup');
+	'dnsmasq_singbox mode with IPv6 fc00::/18 Fake-IP sets rebind_protection=0 while preserving original 1 in backup');
 
 // Switching back to non-private Fake-IP restores rebind_protection='1' immediately
-let res_back = dns.apply_dns({ dns: { mode: 'singbox', singbox_dns_port: '5353' } }, {
+let res_back = dns.apply_dns({ dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } }, {
 	uci_confdir: conf_dir, uci_savedir: save_dir, backup_path: backup_path,
 	effective_dns_port: 5353, fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] },
 	runner: () => 0
@@ -306,7 +325,7 @@ check(common.write_json_atomic(backup_path, {
 	noresolv: null, resolvfile: '/tmp/resolv.conf.d/resolv.conf.auto',
 	server: [ '223.5.5.5' ], cachesize: '1000', dnssec: null
 }, 0600), 'write legacy dns_backup.json without rebind_protection key');
-let res_bf = dns.apply_dns({ dns: { mode: 'singbox', singbox_dns_port: '5353' } }, {
+let res_bf = dns.apply_dns({ dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } }, {
 	uci_confdir: conf_dir, uci_savedir: save_dir, backup_path: backup_path,
 	effective_dns_port: 5353, fakeip: { ipv4: [], ipv6: [ 'fc00::/18' ] },
 	runner: () => 0
@@ -319,7 +338,7 @@ check(dns.restore_dns({ uci_confdir: conf_dir, uci_savedir: save_dir, backup_pat
 	'restore_dns restores backfilled rebind_protection=1');
 
 // dnsmasq reload failure must propagate as ok=false instead of silent success
-let res_reload_fail = dns.apply_dns({ dns: { mode: 'singbox', singbox_dns_port: '5353' } }, {
+let res_reload_fail = dns.apply_dns({ dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } }, {
 	uci_confdir: conf_dir, uci_savedir: save_dir, backup_path: backup_path,
 	effective_dns_port: 5353, runner: () => 1
 });
@@ -333,7 +352,7 @@ check(dns.parse_dnsmasq_nftset_support('Dnsmasq version 2.90\nCompile time optio
 check(dns.parse_dnsmasq_nftset_support('Dnsmasq version 2.90\nCompile time options: IPv6 GNU-getopt no-DBus UBus no-i18n no-IDN DHCP no-DHCPv6 no-Lua TFTP no-conntrack no-ipset no-nftset no-auth\n') === false,
 	'parse_dnsmasq_nftset_support detects no-nftset build');
 
-// 9a. Top-Down Suffix Shadowing under dns.mode='singbox':
+// 9a. Top-Down Suffix Shadowing under dns.mode='dnsmasq_singbox':
 // Rule 1: api.cn.example.com -> proxy
 // Rule 2: cn.example.com -> bypass
 // Rule 3: sub.ads.org -> bypass
@@ -341,7 +360,7 @@ check(dns.parse_dnsmasq_nftset_support('Dnsmasq version 2.90\nCompile time optio
 // Rule 5: cn.example.com -> block (duplicate domain in lower priority rule must be ignored!)
 let shadow_uci = {
 	global: { ipv4_enable: '1', ipv6_enable: '1' },
-	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1', default_policy: 'proxy' },
 	r1: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'api.cn.example.com' ], policy: 'proxy' },
 	r2: { '.type': 'access_rule', '.index': 1, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'cn.example.com' ], policy: 'bypass' },
@@ -350,7 +369,7 @@ let shadow_uci = {
 	r5: { '.type': 'access_rule', '.index': 4, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'cn.example.com' ], policy: 'block' }
 };
 let shadow_sb = dns.compile_acl_dns(shadow_uci, {
-	mode: 'singbox',
+	mode: 'dnsmasq_singbox',
 	effective_dns_port: 5353,
 	wan_dns_servers: [ '223.5.5.5', '119.29.29.29' ],
 	dnsmasq_has_nftset: true
@@ -362,7 +381,7 @@ check(index(shadow_sb.content, 'nftset=/api.cn.example.com/4#inet#nimbus#dom_r1_
 check(index(shadow_sb.content, 'nftset=/cn.example.com/4#inet#nimbus#dom_r2_v4,6#inet#nimbus#dom_r2_v6\n') >= 0 &&
 	index(shadow_sb.content, 'server=/cn.example.com/223.5.5.5\n') >= 0 &&
 	index(shadow_sb.content, 'local=/cn.example.com/') < 0,
-	'bypass domain in singbox mode uses direct WAN DNS + nftset and ignores lower-priority block duplicate');
+	'bypass domain in dnsmasq_singbox mode uses direct WAN DNS + nftset and ignores lower-priority block duplicate');
 check(index(shadow_sb.content, 'nftset=/sub.ads.org/4#inet#nimbus#dom_r3_v4,6#inet#nimbus#dom_r3_v6\n') >= 0 &&
 	index(shadow_sb.content, 'server=/sub.ads.org/223.5.5.5\n') >= 0 &&
 	index(shadow_sb.content, 'local=/ads.org/\n') >= 0,
@@ -509,7 +528,7 @@ let multi_bkp = work_dir + '/multi_dns_backup.json';
 let multi_runs = [];
 let res_multi_1 = dns.apply_dns({
 	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
-	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1' },
 	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'bad.example' ], policy: 'block' }
 }, {
@@ -526,7 +545,7 @@ check(res_multi_1.ok === true && res_multi_1.uci_changed === true &&
 
 let res_multi_2 = dns.apply_dns({
 	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
-	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1' },
 	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'bad.example' ], policy: 'block' }
 }, {
@@ -554,7 +573,7 @@ check(res_multi_restore.ok === true &&
 // 10. Commit 3 hardening: reject missing source_entries when active domain list rule exists across compile_acl_dns, sync_acl_dns, and apply_dns
 let dom_list_uci = {
 	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
-	dns: { mode: 'singbox', singbox_dns_port: '5353' },
+	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1' },
 	ad_src: { '.type': 'list_source', format: 'domain', enabled: '1' },
 	r_ad_list: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'ad_src', proto: 'all', policy: 'block' }
@@ -589,7 +608,7 @@ let miss_apply_none = dns.apply_dns({ ...dom_list_uci, dns: { mode: 'none' } }, 
 check(miss_apply_sb.ok === false && miss_apply_sb.code == common.ERR_INVALID_ARG &&
 	miss_apply_none.ok === false && miss_apply_none.code == common.ERR_INVALID_ARG &&
 	fs.stat(miss_apply_bkp) == null,
-	'apply_dns (singbox & none) rejects missing source_entries atomically before writing dns_backup.json');
+	'apply_dns (dnsmasq_singbox & none) rejects missing source_entries atomically before writing dns_backup.json');
 
 // 11. Track 1 regressions: dom_rule_sigs skips policy=='block', changes on dns_mode flip, diff_dom_rule_sigs, precompiled in apply_dns, and fast large block list
 check(exists(shadow_sb.dom_rule_sigs, 'r1') &&
@@ -602,7 +621,7 @@ check(exists(shadow_sb.dom_rule_sigs, 'r1') &&
 check(shadow_sb.dom_rule_sigs.r1 != shadow_none.dom_rule_sigs.r1 &&
 	shadow_sb.dom_rule_sigs.r2 != shadow_none.dom_rule_sigs.r2 &&
 	shadow_sb.dom_rule_sigs.r3 != shadow_none.dom_rule_sigs.r3,
-	'dom_rule_sigs incorporate dns_mode so flipping singbox <-> none invalidates stale cached domain IPs');
+	'dom_rule_sigs incorporate dns_mode so flipping dnsmasq_singbox <-> none invalidates stale cached domain IPs');
 
 let diff_same = dns.diff_dom_rule_sigs(shadow_sb.dom_rule_sigs, { ...shadow_sb.dom_rule_sigs });
 check(length(diff_same) == 0, 'diff_dom_rule_sigs returns empty list when signatures are identical');
@@ -618,7 +637,7 @@ let shadow_r2_block = dns.compile_acl_dns({
 	...shadow_uci,
 	r2: { ...shadow_uci.r2, policy: 'block' }
 }, {
-	mode: 'singbox',
+	mode: 'dnsmasq_singbox',
 	wan_dns_servers: [ '223.5.5.5' ],
 	dnsmasq_has_nftset: true
 });
@@ -636,12 +655,12 @@ for (let i = 1; i <= 5000; i++)
 let t_blk_0 = clock(true);
 let big_blk_comp = dns.compile_acl_dns({
 	global: { ipv4_enable: '1', ipv6_enable: '1' },
-	dns: { mode: 'singbox' },
+	dns: { mode: 'dnsmasq_singbox' },
 	access: { enabled: '1' },
 	ad_src: { '.type': 'list_source', format: 'domain', enabled: '1' },
 	r_big_blk: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'ad_src', proto: 'all', policy: 'block' }
 }, {
-	mode: 'singbox',
+	mode: 'dnsmasq_singbox',
 	dnsmasq_has_nftset: true,
 	source_entries: { ad_src: { format: 'domain', enabled: true, domains: big_dom_list, v4: [], v6: [] } }
 });
@@ -692,6 +711,6 @@ check(apply_precomp_sb.ok === true && apply_precomp_sb.domain_count == 400 &&
 	apply_precomp_sb.dom_rule_sigs?.r_big_byp == big_byp_comp.dom_rule_sigs.r_big_byp &&
 	apply_precomp_none.ok === true && apply_precomp_none.domain_count == 5000 &&
 	fs.stat(precomp_bkp) == null,
-	'apply_dns (both singbox and none modes) reuses options.precompiled without recompiling ACL DNS');
+	'apply_dns (both dnsmasq_singbox and none modes) reuses options.precompiled without recompiling ACL DNS');
 
 printf('test_dns_manager.uc: %d assertions passed\n', passed);

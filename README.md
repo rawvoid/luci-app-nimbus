@@ -87,7 +87,7 @@ apk upgrade nimbus luci-app-nimbus luci-i18n-nimbus-zh-cn
 
 ### 关于 `LOCKDOWN` 状态下的本机 DNS
 
-当 `fail_open = 0`（默认）且 `dns.mode = singbox` 时，若服务因配置错误或内核故障进入 `LOCKDOWN` 阻断态，`nimbus` 会保持 `dnsmasq` 指向本机 `sing-box` 以防止局域网 DNS 泄漏至运营商。此时路由器本机也无法解析外部域名（无法联网下载新内核或拉取订阅）：**请先在 Overview 页面点击“停止服务”以还原 `dnsmasq`**，修复配置或内核后再重新启动。
+当 `fail_open = 0`（默认）且 `dns.mode = dnsmasq_singbox` 时，若服务因配置错误或内核故障进入 `LOCKDOWN` 阻断态，`nimbus` 会保持 `dnsmasq` 指向本机 `sing-box` 以防止局域网 DNS 泄漏至运营商。此时路由器本机也无法解析外部域名（无法联网下载新内核或拉取订阅）：**请先在 Overview 页面点击“停止服务”以还原 `dnsmasq`**，修复配置或内核后再重新启动。
 
 ### 卸载与无损还原
 

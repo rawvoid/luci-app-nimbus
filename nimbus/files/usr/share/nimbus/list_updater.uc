@@ -1037,7 +1037,7 @@ function merge_acl_warnings(existing_warnings, new_acl_warnings) {
 				index(w, 'Access control domain count exceeded safety limit') >= 0 ||
 				index(w, 'domain bypass rules, but no valid non-loopback ') >= 0 ||
 				index(w, 'Fake-IP is enabled alongside kernel port rules') >= 0 ||
-				index(w, 'Fake-IP is active with dns.mode="singbox" and direct-bypass') >= 0)
+				index(w, 'Fake-IP is active with dns.mode="dnsmasq_singbox" and direct-bypass') >= 0)
 				continue;
 			push(kept, w);
 		}
@@ -1183,7 +1183,7 @@ function reload_access_control(uci_cfg, opts) {
 			}
 
 			let mode = (st.state == 'lockdown' || st.state == 'waiting') ? 'lockdown' : 'tproxy_redirect';
-			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'singbox')
+			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'dnsmasq_singbox')
 				? dns.resolve_direct_dns_for_acl(uci_data, options)
 				: null;
 			let nres = nft.apply_rules({

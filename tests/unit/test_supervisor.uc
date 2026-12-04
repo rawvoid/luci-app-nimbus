@@ -126,7 +126,7 @@ check(common.atomic_write(mock_ok_bin, sprintf(
 	env_dump_file
 ), 0755), 'write mock_ok_bin');
 
-check(write_uci_nimbus('0', 'singbox'), 'write uci fail_open=0');
+check(write_uci_nimbus('0', 'dnsmasq_singbox'), 'write uci fail_open=0');
 check(common.write_state({ state: 'running', last_error: null, warnings: [] }, state_file), 'seed running state');
 
 // Seed log file > 512KB (560KB) to test supervisor log hysteresis timer
@@ -252,8 +252,8 @@ check(st_lockdown.state == 'lockdown' &&
 	type(st_lockdown.last_error) == 'string' && index(st_lockdown.last_error, '3 retries exhausted') >= 0,
 	'fail_open=0 switches state.json to lockdown with last_error');
 check(type(st_lockdown.warnings) == 'array' && length(st_lockdown.warnings) >= 1 &&
-	index(st_lockdown.warnings[0], 'dns.mode="singbox"') >= 0,
-	'fail_open=0 in dns.mode=singbox records DNS lockdown recovery warning');
+	index(st_lockdown.warnings[0], 'dns.mode="dnsmasq_singbox"') >= 0,
+	'fail_open=0 in dns.mode=dnsmasq_singbox records DNS lockdown recovery warning');
 let lockdown_nft = fs.readfile(rules_file) || '';
 check(index(lockdown_nft, 'chain forward_lockdown {') >= 0 &&
 	index(lockdown_nft, 'counter name "lockdown_dropped"') >= 0 &&
@@ -648,7 +648,7 @@ check(index(mk_v2, '/etc/init.d/nimbus stop') >= 0 &&
 	index(mk_v2, 'rm -rf /var/run/nimbus') >= 0,
 	'nimbus/Makefile prerm stops daemon first, restores side sysctls, and cleans /var/run/nimbus');
 
-// 11. Adversarial regressions: P0-1 hotplug no-loop when dns.mode=singbox + local_dns_server==null + domain rules, and P2-2 initial boot lockdown DNS leak protection
+// 11. Adversarial regressions: P0-1 hotplug no-loop when dns.mode=dnsmasq_singbox + local_dns_server==null + domain rules, and P2-2 initial boot lockdown DNS leak protection
 let hp_noloop_init = work_dir + '/mock-init-counter.sh';
 let hp_noloop_cnt = work_dir + '/hp_reload_cnt.txt';
 let hp_resolv = work_dir + '/resolv.conf.auto';
@@ -665,11 +665,11 @@ check(common.atomic_write(conf_dir + '/dhcp',
 	"config dnsmasq\n\toption resolvfile '" + hp_resolv + "'\n\toption cachesize '1000'\n\tlist server '202.96.128.86'\n",
 	0644), 'seed dhcp config for P0-1 & P2-2 tests');
 
-// Seed UCI with dns.mode='singbox' and a domain BLOCK rule (no type="local" DNS server in v114_modern.json -> local_dns_server=null)
+// Seed UCI with dns.mode='dnsmasq_singbox' and a domain BLOCK rule (no type="local" DNS server in v114_modern.json -> local_dns_server=null)
 let uci_sb_dom =
 	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
 	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
-	"config dns 'dns'\n\toption mode 'singbox'\n\toption singbox_dns_port '5353'\n\n" +
+	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\toption singbox_dns_port '5353'\n\n" +
 	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
 	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
@@ -686,14 +686,14 @@ let hp_dns_env = {
 	NIMBUS_SKIP_DNS_RELOAD: '1',
 	NIMBUS_DNSMASQ_HAS_NFTSET: '1'
 };
-check(run_sup_cmd('--prepare-start', hp_dns_env) == 0, '--prepare-start succeeds for singbox + domain block rule');
+check(run_sup_cmd('--prepare-start', hp_dns_env) == 0, '--prepare-start succeeds for dnsmasq_singbox + domain block rule');
 let st_hp_sb = common.read_state(state_file);
 check(st_hp_sb.effective?.local_dns_server == null && st_hp_sb.effective?.acl_uses_direct_dns === false,
 	'state.json records local_dns_server=null and acl_uses_direct_dns=false when no local DNS or bypass domain rule exists');
 check(run_sup_cmd('--hotplug', hp_dns_env) == 0 && trim(fs.readfile(hp_noloop_cnt) || '') == '0',
 	'cmd_hotplug does NOT trigger infinite init.d reload loop when local_dns_server is null');
 
-// P2-2: Initial boot failure (--prepare-start fails before running state) with dns.mode=singbox & fail_open=0 MUST lock dnsmasq (noresolv=1) to prevent ISP DNS leaks!
+// P2-2: Initial boot failure (--prepare-start fails before running state) with dns.mode=dnsmasq_singbox & fail_open=0 MUST lock dnsmasq (noresolv=1) to prevent ISP DNS leaks!
 check(run_sup_cmd('--stop', hp_dns_env) == 0, 'stop service and restore dhcp before boot-failure lockdown test');
 check(fs.stat(hp_dhcp_backup) == null, 'dns_backup.json cleaned on stop');
 check(run_sup_cmd('--prepare-start', { ...hp_dns_env, NIMBUS_BIN_PATH: '/nonexistent/sing-box' }) == 1, '--prepare-start fails with missing sing-box binary');
@@ -709,7 +709,7 @@ check(common.read_state(state_file)?.state == 'lockdown' &&
 	fs.stat(hp_dhcp_backup) != null &&
 	dm_locked?.noresolv == '1' &&
 	dm_locked?.server?.[0] == '127.0.0.1#5353',
-	'boot-time lockdown with dns.mode=singbox backs up dhcp and sets noresolv=1 -> 127.0.0.1#5353 to prevent ISP DNS leaks');
+	'boot-time lockdown with dns.mode=dnsmasq_singbox backs up dhcp and sets noresolv=1 -> 127.0.0.1#5353 to prevent ISP DNS leaks');
 
 // 12. Track 1 regressions: supervisor flushes modified/removed domain IPs on BOTH --fail-handler AND --prepare-start (recovering from lockdown) while preserving unchanged domain sets
 function write_dom_flush_uci(r_keep_dom, r_mut_doms, dns_mode_val) {

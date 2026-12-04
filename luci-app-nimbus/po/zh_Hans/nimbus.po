@@ -631,8 +631,11 @@ msgstr "尚未定义独立出站。"
 msgid "Delete Outbound"
 msgstr "删除出站"
 
-msgid "DNS Mode: singbox (port %d)"
-msgstr "DNS 模式: singbox（端口 %d）"
+msgid "DNS Mode: dnsmasq -> sing-box (port %d)"
+msgstr "DNS 模式: dnsmasq -> sing-box（端口 %d）"
+
+msgid "dnsmasq -> sing-box (127.0.0.1:%d)"
+msgstr "dnsmasq -> sing-box (127.0.0.1:%d)"
 
 msgid "DNS Mode: %s"
 msgstr "DNS 模式: %s"
@@ -1831,8 +1834,8 @@ msgstr "非直连放行的局域网转发流量已被阻断以防止真实 IP �
 msgid "Router DNS Notice:"
 msgstr "路由器本机 DNS 提示:"
 
-msgid "DNS mode is set to \"singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
-msgstr "当前 DNS 模式为 \"singbox\"，为防止 DNS 泄漏，dnsmasq 仍指向 127.0.0.1。在锁定状态下路由器本机无法解析外部域名（无法从 GitHub 拉取内核或更新订阅），如需恢复网络解析请先点击“停止”以还原 dnsmasq。"
+msgid "DNS mode is set to \"dnsmasq_singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
+msgstr "当前 DNS 模式为 \"dnsmasq_singbox\"，为防止 DNS 泄漏，dnsmasq 仍指向 127.0.0.1。在锁定状态下路由器本机无法解析外部域名（无法从 GitHub 拉取内核或更新订阅），如需恢复网络解析请先点击“停止”以还原 dnsmasq。"
 
 msgid "Last Error:"
 msgstr "最近错误:"
@@ -2191,17 +2194,17 @@ msgstr "DNS 模式"
 msgid "Do Not Manage (Keep Existing dnsmasq)"
 msgstr "不接管（保持现有 dnsmasq 配置）"
 
-msgid "Forward to Local sing-box DNS"
-msgstr "转发至本机 sing-box DNS 入站"
+msgid "dnsmasq -> Local sing-box DNS"
+msgstr "dnsmasq -> 本机 sing-box DNS"
 
-msgid "Forward to Custom Upstreams"
-msgstr "转发至自定义上游"
+msgid "dnsmasq -> Custom Upstreams"
+msgstr "dnsmasq -> 自定义上游"
 
 msgid "sing-box DNS Listen Port"
 msgstr "sing-box DNS 监听端口"
 
-msgid "Used when mode is \"singbox\" and the active configuration lacks a local direct DNS inbound."
-msgstr "当模式为 \"singbox\" 且当前生效配置缺少本地 direct DNS 入站时自动补齐的端口。"
+msgid "Used when mode is \"dnsmasq_singbox\" and the active configuration lacks a local direct DNS inbound."
+msgstr "当模式为 \"dnsmasq_singbox\" 且当前生效配置缺少本地 direct DNS 入站时自动补齐的端口。"
 
 msgid "DNS listen port is required."
 msgstr "必须填写 DNS 监听端口。"

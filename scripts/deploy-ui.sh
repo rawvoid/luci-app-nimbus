@@ -434,6 +434,9 @@ for f in /usr/lib/lua/luci/i18n/nimbus.*.lmo; do
 done
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 rm -rf /tmp/luci-modulecache
+# Bump LuCI pkgs_update_time (?v= cache-buster) so browsers reload updated JS without stale cache
+[ -f /lib/apk/db/installed ] && touch /lib/apk/db/installed || true
+[ -f /usr/lib/opkg/status ] && touch /usr/lib/opkg/status || true
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload || true
 [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart || true
 printf "[router] installed views:\n"

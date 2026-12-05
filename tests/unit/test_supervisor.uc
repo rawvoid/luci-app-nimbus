@@ -349,9 +349,9 @@ check(common.atomic_write(pid_file, self_pid + '\n', 0644), 'seed alive PID for 
 check(run_sup_cmd('--prepare-reload') == 10,
 	'--prepare-reload returns exit code 10 (skip sing-box restart) when config.json SHA256 is unchanged');
 
-// Change profile to v111_legacy.json so config.json SHA256 changes -> must return 0 (full reload)
+// Change profile to user_custom_inbounds.json so config.json SHA256 changes -> must return 0 (full reload)
 check(run_sup_cmd('--prepare-reload', {
-	NIMBUS_PROFILE_PATH: repo_root + '/tests/fixtures/v111_legacy.json'
+	NIMBUS_PROFILE_PATH: repo_root + '/tests/fixtures/user_custom_inbounds.json'
 }) == 0, '--prepare-reload returns exit code 0 (restart required) when config.json SHA256 changes');
 
 // Hotplug refresh in running state

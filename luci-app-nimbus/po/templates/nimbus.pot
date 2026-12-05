@@ -2153,18 +2153,6 @@ msgstr ""
 msgid "Policy Route Table ID"
 msgstr ""
 
-msgid "Inject Route Sniff Rule"
-msgstr ""
-
-msgid "Inject a route sniff rule for active transparent inbounds to detect target domains and protocols (TLS SNI, HTTP Host, QUIC)."
-msgstr ""
-
-msgid "Block QUIC (UDP 443)"
-msgstr ""
-
-msgid "Inject a route rule rejecting QUIC protocol traffic so browsers fall back to TCP."
-msgstr ""
-
 msgid "DNS Takeover (dnsmasq)"
 msgstr ""
 

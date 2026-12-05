@@ -58,8 +58,6 @@
 | `outbound_mark` | `hex_u32` | `'0xff'` | `0x1`–`0xffffffff`（不得与 `proxy_mark` 相同） | 防环路标记；原配置未设 `route.default_mark` 时注入此值 |
 | `proxy_mark` | `hex_u32` | `'0x1'` | `0x1`–`0xffffffff` | UDP TPROXY 策略路由 fwmark |
 | `route_table` | `uint` | `'100'` | `1`–`252` | IPv4/IPv6 策略路由表 ID |
-| `sniff` | `bool` | `'0'` | `'0'`, `'1'` | `'1'` 时在 `sing-box` 路由表头部为生效透明代理入站注入 `{ "action": "sniff" }` 规则 |
-| `block_quic` | `bool` | `'0'` | `'0'`, `'1'` | `'1'` 时在 `sing-box` 路由表注入 `protocol: quic -> action: reject` |
 
 ---
 
@@ -200,8 +198,6 @@ config proxy 'proxy'
 	option outbound_mark '0xff'
 	option proxy_mark '0x1'
 	option route_table '100'
-	option sniff '0'
-	option block_quic '0'
 
 config dns 'dns'
 	option mode 'none'

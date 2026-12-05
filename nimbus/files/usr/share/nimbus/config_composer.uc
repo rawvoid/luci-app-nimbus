@@ -250,6 +250,14 @@ function create_standard_preset() {
 			extra: {},
 			rules: [
 				{
+					id: 'rr_sniff',
+					enabled: true,
+					remark: 'Protocol Sniff',
+					action: 'sniff',
+					outbound: '',
+					config: {}
+				},
+				{
 					id: 'rr_private',
 					enabled: true,
 					remark: 'Private IP Direct',

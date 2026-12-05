@@ -18,8 +18,8 @@ function check(cond, msg) {
 let repo_root = getenv('NIMBUS_REPO_ROOT') || '/work';
 let singbox_bin = getenv('SINGBOX_BIN') || '/usr/local/bin/sing-box';
 let modern_fixture = fs.readfile(repo_root + '/tests/fixtures/v114_modern.json');
-let legacy_fixture = fs.readfile(repo_root + '/tests/fixtures/v111_legacy.json');
-check(type(modern_fixture) == 'string' && type(legacy_fixture) == 'string', 'load profile fixtures');
+let alt_fixture = fs.readfile(repo_root + '/tests/fixtures/user_custom_inbounds.json');
+check(type(modern_fixture) == 'string' && type(alt_fixture) == 'string', 'load profile fixtures');
 
 let tmp_root = getenv('TMPDIR') || '/tmp';
 let work_dir = sprintf('%s/prof_test_%d', tmp_root, time());
@@ -179,7 +179,7 @@ let res_due = pu.run_scheduled_updates({
 	now: now_ts + (25 * 3600),
 	runner: (argv) => {
 		let out_idx = index(argv, '-o');
-		common.atomic_write(argv[out_idx + 1], legacy_fixture, 0600);
+		common.atomic_write(argv[out_idx + 1], alt_fixture, 0600);
 		return 0;
 	}
 });
@@ -278,7 +278,7 @@ let res_lock_rel = pu.update_profiles('main_sub', {
 	},
 	runner: (argv) => {
 		let out_idx = index(argv, '-o');
-		common.atomic_write(argv[out_idx + 1], legacy_fixture, 0600);
+		common.atomic_write(argv[out_idx + 1], alt_fixture, 0600);
 		return 0;
 	}
 });

@@ -5,14 +5,6 @@ import * as ubus from 'ubus';
 import * as common from 'common';
 import * as cc from 'config_composer';
 
-const DEPRECATED_INBOUND_FIELDS = [
-	'sniff',
-	'sniff_override_destination',
-	'sniff_timeout',
-	'domain_strategy',
-	'udp_disable_domain_unmapping'
-];
-
 const VALID_LOG_LEVELS = [
 	'trace',
 	'debug',
@@ -760,18 +752,6 @@ function has_other_ipv6_inbound(inbounds, kind, skip_idx, expected_port) {
 	return false;
 }
 
-function has_quic_reject_rule(rules) {
-	for (let r in rules) {
-		if (type(r) != 'object' || r.action != 'reject')
-			continue;
-		if (r.protocol == 'quic')
-			return true;
-		if (type(r.protocol) == 'array' && index(r.protocol, 'quic') >= 0)
-			return true;
-	}
-	return false;
-}
-
 function is_unset_mark_val(raw) {
 	if (raw == null || raw === 0 || raw === '')
 		return true;
@@ -1043,7 +1023,6 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	let raw_inbounds = (type(cfg.inbounds) == 'array') ? cfg.inbounds : [];
 	let surviving_inbounds = [];
 	let stripped_tags = [];
-	let migrated_sniff_tags = [];
 	let used_ports = {};
 
 	for (let inb in raw_inbounds) {
@@ -1056,15 +1035,6 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			continue;
 		}
 
-		let had_sniff = (inb.sniff === true);
-		for (let df in DEPRECATED_INBOUND_FIELDS) {
-			if (exists(inb, df))
-				delete inb[df];
-		}
-
-		if (had_sniff && type(inb.tag) == 'string' && length(inb.tag) > 0)
-			push_unique(migrated_sniff_tags, inb.tag);
-
 		let lp = parse_port(inb.listen_port, null);
 		if (lp != null)
 			used_ports['' + lp] = inb.tag || inb.type;
@@ -1073,7 +1043,6 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	}
 	cfg.inbounds = surviving_inbounds;
 
-	let injected_tags = [];
 	let inbound_sources = { redirect: null, tproxy: null, tun: null };
 	let redirect_tag = null;
 	let effective_redirect_port = null;
@@ -1131,7 +1100,6 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		redirect_tag = common.TAG_REDIRECT_IN;
 		effective_redirect_port = cfg_redirect_port;
 		inbound_sources.redirect = 'auto';
-		push(injected_tags, redirect_tag);
 	}
 
 	// Find or inject UDP-capable tproxy inbound
@@ -1187,7 +1155,6 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		tproxy_tag = common.TAG_TPROXY_IN;
 		effective_tproxy_port = cfg_tproxy_port;
 		inbound_sources.tproxy = 'auto';
-		push(injected_tags, tproxy_tag);
 	}
 
 	if (length(stripped_tags) > 0) {
@@ -1297,80 +1264,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		}
 	}
 
-	// Step 5: modern route rule actions (sniff & block_quic)
-	let has_global_sniff = false;
-	let covered_sniff_tags = {};
-	for (let r in cfg.route.rules) {
-		if (type(r) != 'object' || r.action != 'sniff')
-			continue;
-		if (!exists(r, 'inbound') || r.inbound == null ||
-			(type(r.inbound) == 'array' && length(r.inbound) == 0)) {
-			has_global_sniff = true;
-			break;
-		}
-		if (type(r.inbound) == 'string' && length(r.inbound) > 0)
-			covered_sniff_tags[r.inbound] = true;
-		else if (type(r.inbound) == 'array') {
-			for (let t in r.inbound) {
-				if (type(t) == 'string' && length(t) > 0)
-					covered_sniff_tags[t] = true;
-			}
-		}
-	}
-
-	let want_sniff_tags = [];
-	for (let t in injected_tags)
-		push_unique(want_sniff_tags, t);
-	if (p.block_quic == '1' || p.sniff == '1') {
-		push_unique(want_sniff_tags, redirect_tag);
-		push_unique(want_sniff_tags, tproxy_tag);
-	}
-	for (let t in migrated_sniff_tags)
-		push_unique(want_sniff_tags, t);
-
-	let uncovered_sniff = [];
-	if (!has_global_sniff) {
-		for (let t in want_sniff_tags) {
-			if (!exists(covered_sniff_tags, t))
-				push_unique(uncovered_sniff, t);
-		}
-	}
-
-	let ins_idx = 0;
-	while (ins_idx < length(cfg.route.rules) &&
-		type(cfg.route.rules[ins_idx]) == 'object' &&
-		cfg.route.rules[ins_idx].action == 'hijack-dns') {
-		ins_idx++;
-	}
-
-	if (length(uncovered_sniff) > 0) {
-		splice(cfg.route.rules, ins_idx, 0, {
-			inbound: uncovered_sniff,
-			action: 'sniff'
-		});
-		ins_idx++;
-	} else if (ins_idx < length(cfg.route.rules) &&
-		type(cfg.route.rules[ins_idx]) == 'object' &&
-		cfg.route.rules[ins_idx].action == 'sniff') {
-		ins_idx++;
-	}
-
-	if (p.block_quic == '1' && !has_quic_reject_rule(cfg.route.rules)) {
-		let quic_idx = ins_idx;
-		for (let i = 0; i < length(cfg.route.rules); i++) {
-			let r = cfg.route.rules[i];
-			if (type(r) == 'object' && r.action == 'sniff') {
-				if (i + 1 > quic_idx)
-					quic_idx = i + 1;
-			}
-		}
-		splice(cfg.route.rules, quic_idx, 0, {
-			protocol: 'quic',
-			action: 'reject'
-		});
-	}
-
-	// Step 6: extract Fake-IP ranges & emit Fake-IP interaction warnings
+	// Step 5: extract Fake-IP ranges & emit Fake-IP interaction warnings
 	let fakeip_res = extract_fakeip(cfg);
 	if (!fakeip_res.ok)
 		return fail(common.ERR_VALIDATE_FAILED, fakeip_res.error, warnings);
@@ -1389,7 +1283,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		}
 	}
 
-	// Step 7: dual API & dashboard probe
+	// Step 6: dual API & dashboard probe
 	let apis = probe_apis(cfg);
 
 	return {

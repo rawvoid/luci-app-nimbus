@@ -151,7 +151,8 @@ check(all_uci?.global?.proxy_mode == 'tproxy_redirect', 'uci_get_all reads globa
 check(all_uci?.global?.fail_open == '0', 'uci_get_all reads global.fail_open');
 check(all_uci?.proxy?.outbound_mark == '0xff', 'uci_get_all reads proxy.outbound_mark');
 check(all_uci?.proxy?.route_table == '100', 'uci_get_all reads proxy.route_table');
-check(all_uci?.proxy?.sniff == '0', 'uci_get_all reads proxy.sniff');
+check(!exists(all_uci?.proxy || {}, 'sniff') && !exists(all_uci?.proxy || {}, 'block_quic'),
+	'default UCI omits removed proxy.sniff and proxy.block_quic options');
 check(all_uci?.access?.enabled == '1' && all_uci?.access?.default_policy == 'proxy' &&
 	all_uci?.access?.lan_device_mode == 'default_proxy', 'uci_get_all reads access global defaults');
 check(all_uci?.custom_direct?.filename == 'custom_direct.txt' &&

@@ -233,16 +233,6 @@ return view.extend({
 		o.default = '100';
 		o.rmempty = false;
 
-		o = sProxy.option(form.Flag, 'sniff', _('Inject Route Sniff Rule'),
-			_('Inject a route sniff rule for active transparent inbounds to detect target domains and protocols (TLS SNI, HTTP Host, QUIC).'));
-		o.default = '0';
-		o.rmempty = false;
-
-		o = sProxy.option(form.Flag, 'block_quic', _('Block QUIC (UDP 443)'),
-			_('Inject a route rule rejecting QUIC protocol traffic so browsers fall back to TCP.'));
-		o.default = '0';
-		o.rmempty = false;
-
 		// 3. DNS Takeover (dnsmasq)
 		var sDns = m.section(form.NamedSection, 'dns', 'dns', _('DNS Takeover (dnsmasq)'));
 		sDns.anonymous = true;

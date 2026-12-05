@@ -2158,18 +2158,6 @@ msgstr "UDP TPROXY 路由标记不可与出站防环路标记相同。"
 msgid "Policy Route Table ID"
 msgstr "策略路由表 ID"
 
-msgid "Inject Route Sniff Rule"
-msgstr "注入路由嗅探规则 (Sniff)"
-
-msgid "Inject a route sniff rule for active transparent inbounds to detect target domains and protocols (TLS SNI, HTTP Host, QUIC)."
-msgstr "为生效的透明代理入站注入路由嗅探规则，用于识别目标域名与协议（如 TLS SNI、HTTP Host、QUIC）。"
-
-msgid "Block QUIC (UDP 443)"
-msgstr "阻断 QUIC (UDP 443)"
-
-msgid "Inject a route rule rejecting QUIC protocol traffic so browsers fall back to TCP."
-msgstr "向 route.rules 注入拒绝 QUIC 协议的规则，促使客户端回退至 TCP。"
-
 msgid "DNS Takeover (dnsmasq)"
 msgstr "DNS 托管 (dnsmasq)"
 

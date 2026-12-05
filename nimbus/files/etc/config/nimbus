@@ -17,8 +17,6 @@ config proxy 'proxy'
 	option outbound_mark '0xff'
 	option proxy_mark '0x1'
 	option route_table '100'
-	option sniff '0'
-	option block_quic '0'
 
 config dns 'dns'
 	option mode 'none'

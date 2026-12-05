@@ -44,12 +44,12 @@
 
 ## M2：`sing-box` 运行期配置引擎 (`config_builder.uc`)
 
-**目标**：完整实现只读源配置解析、透明代理入站复用/补齐、冲突隔离、现代路由动作注入、Fake-IP 自动识别与双 API 探测。
+**目标**：完整实现只读源配置解析、透明代理入站复用/补齐、冲突隔离、本地 DNS 适配、Fake-IP 自动识别与双 API 探测。
 
 ### 交付物
 - `nimbus/files/usr/share/nimbus/config_builder.uc`
 - `tests/fixtures/` 配置样本集：
-  - `v114_modern.json` / `v111_legacy.json`（无透明入站、新版 `dns.servers[type=fakeip]` 及旧版配置迁移/兼容探测）
+  - `v114_modern.json`（无透明入站、新版 `dns.servers[type=fakeip]`）
   - `tun_conflict.json`（含 `tun` 入站及 `route.rules`/`dns.rules` 引用 `tun-in`）
   - `user_custom_inbounds.json`（已有用户自定义端口的 `redirect` 与 `tproxy`、自定义 `route.default_mark`）
   - `dual_api_v115.json`（含 `services[].type == "api"` 多种 `dashboard` 形态与 `experimental.clash_api`）
@@ -58,7 +58,7 @@
 
 ### 验收标准
 - [ ] `tproxy_redirect` 模式：已有 `redirect`/`tproxy` 时准确复用端口（纯回环 `listen` 自动修正为 `::`/`0.0.0.0`，内核启用 IPv6 时仅绑定 `0.0.0.0` 记录 warning），缺失时按 UCI 与内核 IPv6 探测选用 `::` 或 `0.0.0.0` 补齐（校验端口不与已有入站碰撞）；原有 `tun` 被剥离且 `route.rules` / `dns.rules`（含递归嵌套 `type: "logical"` 子规则）中的 `inbound` 引用正确重映射
-- [ ] 自动生成的入站不写入入站级 `sniff`；正确按需向 `route.rules` 头部注入 `{ "action": "sniff" }`（含仅开启 `block_quic='1'` 而未自动注入入站的场景）、`hijack-dns`（`dns.mode='dnsmasq_singbox'`，复用 IPv4 可达本地 `direct` 入站并拦截 `local` 上游死循环）与 `protocol: quic -> action: reject`（`block_quic='1'`）
+- [ ] 自动生成的入站不写入已废弃入站级 `sniff` 字段，不越界注入/篡改用户业务路由规则；仅在 `dns.mode='dnsmasq_singbox'` 缺失本地 DNS 入站时按需注入 `nimbus-dns-in` 与头部 `hijack-dns` 规则（复用 IPv4 可达本地 `direct` 入站并拦截 `local` 上游死循环）
 - [ ] 拦截 `default_mark == proxy_mark` 碰撞；Fake-IP IPv4/IPv6 网段自动探测准确（现代 `dns.servers[type=fakeip]`）
 - [ ] `services[].type == "api"`（三种 `dashboard` 形态且对象默认 `enabled: false` + `loopback_only`/`no_secret` 标志）与 `experimental.clash_api`（含 `:port`/`[::]:port` 与 `loopback_only`/`no_secret`）探测准确；写入 `state.json` 时不含明文 `secret`
 - [ ] 原始 `/etc/nimbus/profiles/*.json` 在任何测试中字节级未修改，`/var/run/nimbus/config.json` 权限为 `0600`

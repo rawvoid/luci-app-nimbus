@@ -428,11 +428,11 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 2. **处理 `redirect` 入站**：
    - 查找首个 `type == "redirect"` 入站：
      - 若存在：复用之，读取 `listen_port`；若 `listen` 仅绑定 `127.0.0.1` 或 `::1`，在运行期改为 `default_listen` 并记录 warning；若内核启用 IPv6 且用户仅配置 `"0.0.0.0"`（且无独立 IPv6 `redirect` 入站），写入明确 warning 提示而保留用户原意；标记来源为 `"user"`。
-     - 若不存在：校验 `uci.proxy.redirect_port` 未被已有入站占用后，追加 `{ "type": "redirect", "tag": "nimbus-redirect-in", "listen": default_listen, "listen_port": <uci.proxy.redirect_port> }`，标记来源为 `"auto"`，记入 `injected_tags`。
+     - 若不存在：校验 `uci.proxy.redirect_port` 未被已有入站占用后，追加 `{ "type": "redirect", "tag": "nimbus-redirect-in", "listen": default_listen, "listen_port": <uci.proxy.redirect_port> }`，标记来源为 `"auto"`。
 3. **处理 `tproxy` 入站**：
    - 查找首个 `type == "tproxy"` 且承载 UDP（未设 `network`，或 `network == "udp"`，或数组含 `"udp"`）的入站：
      - 若存在：复用之，读取 `listen_port`（同上检查回环绑定并记录 `0.0.0.0` 双栈 warning）；标记来源为 `"user"`。
-     - 若不存在：校验 `uci.proxy.tproxy_port` 未被已有入站占用后，追加 `{ "type": "tproxy", "tag": "nimbus-tproxy-in", "listen": default_listen, "listen_port": <uci.proxy.tproxy_port>, "network": "udp" }`，标记来源为 `"auto"`，记入 `injected_tags`。
+     - 若不存在：校验 `uci.proxy.tproxy_port` 未被已有入站占用后，追加 `{ "type": "tproxy", "tag": "nimbus-tproxy-in", "listen": default_listen, "listen_port": <uci.proxy.tproxy_port>, "network": "udp" }`，标记来源为 `"auto"`。
 4. **Tag 重映射**：若 `stripped_tags` 非空，**递归遍历** `cfg.route.rules` 与 `cfg.dns.rules`（包含嵌套在 `type == "logical"` 规则 `rules` 子数组内的规则），将 `inbound` 字段（支持字符串或字符串数组）内命中的旧 `tun` tag 替换为当前生效的 `[redirect_tag, tproxy_tag]` 并去重。
 
 #### Step 4：本地 DNS 入站与上游 DNS 自动识别（全 `dns.mode` 统一处理 `type: "local"`）
@@ -448,18 +448,10 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
        - **离线校验/预览（`validate_only == true`）**：保留原生 `type: "local"` 原样通过 `sing-box check`，记录 `local_dns_source = 'pending'`、`waiting_upstream = true` 并附加只读提示，不阻断离线编辑与保存；
        - **实际启动/重载（`validate_only != true`）**：先以保留 `type: "local"` 的配置执行 `sing-box check` 确认配置本身无语法或结构错误（若配置有误则立即报错进入 Fail Handler）；校验通过后返回 `code: "E_WAIT_UPSTREAM"`、`waiting_upstream: true`，由 `supervisor.uc` 切入事件驱动 `waiting` 状态（退出码 `12`），待 `hotplug` 检测到上游 DNS 就绪后自动拉起。
 
-#### Step 5：现代路由动作注入（嗅探与 QUIC 拒绝）
-- **嗅探（Sniff）**：严禁向任何自动生成的入站写入已移除的入站级 `sniff` 字段。检查 `cfg.route.rules` 是否已存在无 `inbound` 限制的全局 `{ "action": "sniff" }` 规则：
-  - 当 `injected_tags` 非空，或 `uci.proxy.sniff == '1'` / `uci.proxy.block_quic == '1'`（以及存在从旧版入站级 `sniff` 迁移而来的 tag）且目标生效透明代理入站尚无嗅探覆盖时，在 `cfg.route.rules` 头部（`hijack-dns` 之后）按需插入 `{ "inbound": ["<target_tags...>"], "action": "sniff" }`。
-- **QUIC 拒绝**：若 `uci.proxy.block_quic == '1'` 且现有规则中尚无 `protocol: "quic"` 的 `reject` 规则，紧跟在 `sniff` 规则之后插入：
-  ```json
-  { "protocol": "quic", "action": "reject" }
-  ```
-
-#### Step 6：Fake-IP 网段自动探测
+#### Step 5：Fake-IP 网段自动探测
 遍历 `cfg.dns.servers`（现代 `sing-box` 1.12+ 规范格式），筛选 `type == "fakeip"` 的条目，收集 `inet4_range` 与 `inet6_range`，校验格式合法后输出至 `fakeip.ipv4` / `fakeip.ipv6`，交由 `nft_manager.uc` 写入 `fakeip_v4` / `fakeip_v6` Set。
 
-#### Step 7：双 API 与 Dashboard 自动探测
+#### Step 6：双 API 与 Dashboard 自动探测
 1. **原生 sing-box API**：遍历顶层 `cfg.services`（数组），筛选 `type == "api"` 的条目：
    - 解析 `listen`、`listen_port`、`secret`、`tls`（`tls && tls.enabled === true` 则 `scheme = "https"`，否则 `"http"`）。
    - 解析 `dashboard` 三种官方合法形态：
@@ -474,7 +466,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - 若存在且 `external_controller` 非空，兼容解析 `:9090`、`0.0.0.0:9090`、`[::]:9090`、`127.0.0.1:9090`、`[::1]:9090` 等格式提取 `listen` 与 `port`，解析 `secret`、`external_ui` 是否配置，并同步标注 `loopback_only` 与 `no_secret`。
    - **密钥隔离**：返回上下文可携带 `has_secret` 及仅供校验的摘要；写入 `/var/run/nimbus/state.json` 时剥离明文 `secret`，前端仅在用户点击复制控制面板配置时通过写权限 `api_secret` RPC 按需从 `/var/run/nimbus/config.json`（`0600`）读取。
 
-#### Step 8：配置预校验与原子发布
+#### Step 7：配置预校验与原子发布
 1. 序列化写入 `/var/run/nimbus/config.json.tmp`（权限 `0600`）。
 2. 执行 `<bin_path> check -c /var/run/nimbus/config.json.tmp -D /tmp/nimbus-check-dir`（使用独立临时工作目录，避免触碰在线运行进程持锁的 `/var/run/nimbus/cache.db`）并捕获标准错误输出。
 3. 退出码为 `0` 时 `rename()` 原子替换 `/var/run/nimbus/config.json`（保持 `0600`）；非 `0` 时清理临时文件并保留错误文本供上层 Fail Handler 处理及记录至 `state.json`。

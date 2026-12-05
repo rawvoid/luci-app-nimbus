@@ -33,9 +33,7 @@ function make_uci(overrides) {
 			tproxy_port: o.tproxy_port ?? '7892',
 			outbound_mark: o.outbound_mark ?? '0xff',
 			proxy_mark: o.proxy_mark ?? '0x1',
-			route_table: '100',
-			block_quic: o.block_quic ?? '0',
-			sniff: o.sniff
+			route_table: '100'
 		},
 		dns: {
 			mode: o.dns_mode ?? 'none',
@@ -64,7 +62,6 @@ let check_dir = work_dir + '/nimbus-check-dir';
 
 // Record fixture SHA256 before tests to ensure read-only preservation
 let fixture_names = [
-	'v111_legacy.json',
 	'v114_modern.json',
 	'user_custom_inbounds.json',
 	'tun_conflict.json',
@@ -96,65 +93,83 @@ let missing_ver = cb.probe_core_version('/nonexistent/sing-box');
 check(missing_ver.ok === false && missing_ver.code == common.ERR_NOT_FOUND,
 	'probe_core_version rejects missing binary');
 
-// 2. Fixture 1: v111_legacy.json (fails raw check, passes after transform)
-let legacy_path = fixtures_dir + '/v111_legacy.json';
-let raw_legacy_chk = cb.run_singbox_check(singbox_bin, legacy_path, check_dir);
-check(raw_legacy_chk.ok === false, 'raw v111_legacy.json fails sing-box 1.14.4 check due to deprecated inbound fields');
+// 2. Deprecated inbound fields are NOT silently stripped/migrated; modern config auto-fills transparent inbounds without injecting route rules
+let deprecated_raw = {
+	inbounds: [ { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 1080, sniff: true } ],
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+};
+let deprecated_tr = cb.transform_config(deprecated_raw, make_uci());
+check(deprecated_tr.ok === true && deprecated_tr.config.inbounds[0].sniff === true &&
+	length(deprecated_tr.config.route.rules) == 0,
+	'transform_config leaves deprecated inbound.sniff untouched and does not migrate it to route.rules');
+let deprecated_res = cb.build_config({
+	uci: make_uci(),
+	raw_config: deprecated_raw,
+	bin_path: singbox_bin,
+	check_dir: check_dir,
+	validate_only: true
+});
+check(deprecated_res.ok === false && deprecated_res.code == common.ERR_VALIDATE_FAILED &&
+	index(deprecated_res.error || '', 'inbounds[0]') >= 0 &&
+	(index(deprecated_res.error || '', 'legacy inbound fields') >= 0 || index(deprecated_res.error || '', 'sniff') >= 0),
+	'deprecated inbound.sniff fails real sing-box check with explicit legacy/sniff inbound error');
 check(fs.stat(check_dir) == null, 'run_singbox_check cleans check_dir even on failure');
 
-let out_legacy = work_dir + '/out_legacy/config.json';
-let res_legacy = cb.build_config({
+let out_basic = work_dir + '/out_basic/config.json';
+let res_basic = cb.build_config({
 	uci: make_uci(),
-	profile_path: legacy_path,
+	raw_config: {
+		log: { level: 'info' },
+		dns: { servers: [ { type: 'udp', tag: 'dns-remote', server: '8.8.8.8' } ], final: 'dns-remote' },
+		inbounds: [ { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 1080 } ],
+		outbounds: [ { type: 'direct', tag: 'direct' } ],
+		route: { default_domain_resolver: 'dns-remote', rules: [ { ip_is_private: true, outbound: 'direct' } ] }
+	},
 	bin_path: singbox_bin,
-	output_path: out_legacy,
+	output_path: out_basic,
 	check_dir: check_dir,
 	kernel_ipv6: true
 });
-check(res_legacy.ok === true, 'v111_legacy builds and passes sing-box check');
+check(res_basic.ok === true, 'basic modern config builds and passes sing-box check');
 check(fs.stat(check_dir) == null, 'build_config cleans check_dir after success');
-let st_legacy = fs.stat(out_legacy);
-check(st_legacy != null && (st_legacy.mode & 0777) == 0600, 'output config.json has 0600 permissions');
-let leg_cfg = res_legacy.config;
-check(leg_cfg.log.disabled === false && leg_cfg.log.level == 'warn' &&
-	leg_cfg.log.output == '/var/log/nimbus.log' && leg_cfg.log.timestamp === true,
+let st_basic = fs.stat(out_basic);
+check(st_basic != null && (st_basic.mode & 0777) == 0600, 'output config.json has 0600 permissions');
+let basic_cfg = res_basic.config;
+check(basic_cfg.log.disabled === false && basic_cfg.log.level == 'warn' &&
+	basic_cfg.log.output == '/var/log/nimbus.log' && basic_cfg.log.timestamp === true,
 	'log overridden cleanly with /var/log/nimbus.log');
-check(leg_cfg.route.default_mark == 255 && res_legacy.context.effective_outbound_mark == 255,
+check(basic_cfg.route.default_mark == 255 && res_basic.context.effective_outbound_mark == 255,
 	'default_mark injected as 255 (0xff)');
-check(leg_cfg.route.final == 'direct', 'route.final defaults to first outbound tag');
+check(basic_cfg.route.final == 'direct', 'route.final defaults to first outbound tag');
 let mixed_in = null;
 let redir_in = null;
 let tp_in = null;
-for (let inb in leg_cfg.inbounds) {
+for (let inb in basic_cfg.inbounds) {
 	if (inb.tag == 'mixed-in') mixed_in = inb;
 	if (inb.tag == common.TAG_REDIRECT_IN) redir_in = inb;
 	if (inb.tag == common.TAG_TPROXY_IN) tp_in = inb;
 }
-check(mixed_in != null && !exists(mixed_in, 'sniff') && !exists(mixed_in, 'sniff_override_destination') &&
-	!exists(mixed_in, 'sniff_timeout') && !exists(mixed_in, 'domain_strategy'),
-	'deprecated inbound fields stripped from mixed-in');
+check(mixed_in != null && mixed_in.listen == '127.0.0.1' && mixed_in.listen_port == 1080,
+	'preserves existing mixed-in untouched');
 check(redir_in != null && redir_in.listen == '::' && redir_in.listen_port == 7891 && !exists(redir_in, 'sniff'),
 	'auto-filled redirect inbound without deprecated sniff');
 check(tp_in != null && tp_in.listen == '::' && tp_in.listen_port == 7892 && tp_in.network == 'udp' && !exists(tp_in, 'sniff'),
 	'auto-filled UDP tproxy inbound without deprecated sniff');
-check(res_legacy.context.inbound_sources.redirect == 'auto' && res_legacy.context.inbound_sources.tproxy == 'auto',
+check(res_basic.context.inbound_sources.redirect == 'auto' && res_basic.context.inbound_sources.tproxy == 'auto',
 	'inbound_sources tracks auto injection');
-check(leg_cfg.route.rules[0].action == 'sniff' &&
-	index(leg_cfg.route.rules[0].inbound, common.TAG_REDIRECT_IN) >= 0 &&
-	index(leg_cfg.route.rules[0].inbound, common.TAG_TPROXY_IN) >= 0 &&
-	index(leg_cfg.route.rules[0].inbound, 'mixed-in') >= 0,
-	'sniff rule injected for auto inbounds and migrated mixed-in');
+check(length(basic_cfg.route.rules) == 1 && basic_cfg.route.rules[0].ip_is_private === true,
+	'does not implicitly inject sniff or other business route rules');
 
-// 3. Fixture 2: v114_modern.json with dns.mode='dnsmasq_singbox', block_quic='1', fakeip extraction
+// 3. Fixture 1: v114_modern.json with dns.mode='dnsmasq_singbox', fakeip extraction
 let out_modern = work_dir + '/out_modern/config.json';
 let res_modern = cb.build_config({
-	uci: make_uci({ dns_mode: 'dnsmasq_singbox', block_quic: '1', log_level: 'info' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox', log_level: 'info' }),
 	profile_path: fixtures_dir + '/v114_modern.json',
 	bin_path: singbox_bin,
 	output_path: out_modern,
 	check_dir: check_dir
 });
-check(res_modern.ok === true, 'v114_modern with dns.mode=dnsmasq_singbox + block_quic=1 passes sing-box check');
+check(res_modern.ok === true, 'v114_modern with dns.mode=dnsmasq_singbox passes sing-box check');
 check(res_modern.context.effective_dns_port == 5353, 'effective_dns_port is 5353');
 check(length(res_modern.context.fakeip.ipv4) == 1 && res_modern.context.fakeip.ipv4[0] == '198.18.0.0/15',
 	'extracts fakeip IPv4 range');
@@ -167,18 +182,16 @@ for (let inb in res_modern.config.inbounds) {
 }
 check(dns_inb != null && dns_inb.type == 'direct' && dns_inb.listen == '127.0.0.1' && dns_inb.listen_port == 5353,
 	'injected IPv4 loopback direct DNS inbound');
-check(res_modern.config.route.rules[0].action == 'hijack-dns' &&
-	res_modern.config.route.rules[0].inbound[0] == common.TAG_DNS_IN,
-	'prepended hijack-dns rule at index 0');
-check(res_modern.config.route.rules[1].action == 'sniff',
-	'inserted sniff rule right after hijack-dns');
-check(res_modern.config.route.rules[2].protocol == 'quic' && res_modern.config.route.rules[2].action == 'reject',
-	'inserted quic reject rule right after sniff');
+check(length(res_modern.config.route.rules) == 2 &&
+	res_modern.config.route.rules[0].action == 'hijack-dns' &&
+	res_modern.config.route.rules[0].inbound[0] == common.TAG_DNS_IN &&
+	res_modern.config.route.rules[1].ip_is_private === true,
+	'prepended hijack-dns rule at index 0 without injecting extra route rules');
 
-// 4. Fixture 3: user_custom_inbounds.json (reuse custom redirect/tproxy/dns + keep mixed + block_quic)
+// 4. Fixture 2: user_custom_inbounds.json (reuse custom redirect/tproxy/dns + keep mixed)
 let out_custom = work_dir + '/out_custom/config.json';
 let res_custom = cb.build_config({
-	uci: make_uci({ dns_mode: 'dnsmasq_singbox', block_quic: '1' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox' }),
 	profile_path: fixtures_dir + '/user_custom_inbounds.json',
 	bin_path: singbox_bin,
 	output_path: out_custom,
@@ -194,15 +207,12 @@ check(res_custom.context.effective_outbound_mark == 510 && res_custom.config.rou
 	'preserves custom route.default_mark 510');
 check(res_custom.config.route.final == 'proxy', 'preserves explicit route.final');
 check(length(res_custom.config.inbounds) == 4, 'does not inject extra inbounds when user inbounds satisfy requirements');
-check(res_custom.config.route.rules[0].action == 'hijack-dns', 'existing hijack-dns remains first');
-check(res_custom.config.route.rules[1].action == 'sniff' &&
-	index(res_custom.config.route.rules[1].inbound, 'user-redir') >= 0 &&
-	index(res_custom.config.route.rules[1].inbound, 'user-tproxy') >= 0,
-	'injects sniff rule for user redirect/tproxy when block_quic=1');
-check(res_custom.config.route.rules[2].protocol == 'quic' && res_custom.config.route.rules[2].action == 'reject',
-	'injects quic reject after sniff when block_quic=1');
+check(length(res_custom.config.route.rules) == 2 &&
+	res_custom.config.route.rules[0].action == 'hijack-dns' &&
+	res_custom.config.route.rules[1].ip_is_private === true,
+	'preserves existing route.rules untouched when reusing user inbounds');
 
-// 5. Fixture 4: tun_conflict.json (strip tun, keep socks, recursive logical remapping in route.rules & dns.rules)
+// 5. Fixture 3: tun_conflict.json (strip tun, keep socks, recursive logical remapping in route.rules & dns.rules)
 let out_tun = work_dir + '/out_tun/config.json';
 let res_tun = cb.build_config({
 	uci: make_uci(),
@@ -222,8 +232,8 @@ check(!has_tun && has_socks, 'tun inbound stripped while socks-in kept untouched
 let rr = res_tun.config.route.rules;
 check(rr[0].action == 'sniff' && length(rr[0].inbound) == 2 &&
 	rr[0].inbound[0] == common.TAG_REDIRECT_IN && rr[0].inbound[1] == common.TAG_TPROXY_IN,
-	'remapped string inbound tun-in in top-level sniff rule without duplicating sniff');
-check(length(rr) == 2, 'no duplicate sniff rule inserted when remapped rule already covers both');
+	'remapped string inbound tun-in in top-level sniff rule to active transparent inbounds');
+check(length(rr) == 2, 'preserves exact route.rules count during tun remapping');
 let logical_r = rr[1];
 check(logical_r.type == 'logical' &&
 	length(logical_r.rules[0].inbound) == 3 &&
@@ -241,7 +251,7 @@ check(dr.type == 'logical' &&
 	dr.rules[0].inbound[1] == common.TAG_TPROXY_IN,
 	'remapped tun-in inside nested logical dns.rules');
 
-// 6. Fixture 5: dual_api_v115.json (services api + experimental.clash_api + secret isolation)
+// 6. Fixture 4: dual_api_v115.json (services api + experimental.clash_api + secret isolation)
 let out_api = work_dir + '/out_api/config.json';
 let res_api = cb.build_config({
 	uci: make_uci(),
@@ -611,7 +621,7 @@ check(api_bool_dash.singbox_api.dashboard_enabled === true && api_bool_dash.sing
 	api_bool_dash.singbox_api.loopback_only === true,
 	'services api handles dashboard: true and omitted listen defaulting to loopback');
 
-// 11. Empty inbound rule drop during tun remap + cfg.proxy.sniff='1'
+// 11. Empty inbound rule drop during tun remap
 let empty_rule_res = cb.transform_config({
 	inbounds: [
 		{ type: 'tun', tag: 'tun-in' },
@@ -625,10 +635,9 @@ let empty_rule_res = cb.transform_config({
 			{ type: 'logical', mode: 'and', rules: [ { inbound: [] } ], outbound: 'direct' }
 		]
 	}
-}, make_uci({ sniff: '1' }));
-check(empty_rule_res.ok === true && length(empty_rule_res.config.route.rules) == 1 &&
-	empty_rule_res.config.route.rules[0].action == 'sniff',
-	'drops empty-inbound rules during tun remap and injects sniff when proxy.sniff=1');
+}, make_uci());
+check(empty_rule_res.ok === true && length(empty_rule_res.config.route.rules) == 0,
+	'drops empty-inbound rules during tun remap without injecting sniff');
 
 // 12. validate_only=true leaves no output file and cleans temp files
 let val_out = work_dir + '/should_not_exist.json';
@@ -645,13 +654,13 @@ check(val_res.ok === true && fs.stat(val_out) == null && fs.stat(check_dir) == n
 
 // 13. Additional edge cases: immutability, default_mark=0, tproxy loopback, dns port collision, dashboard={}, [::]:9090, atomic non-overwrite
 let orig_raw = {
-	inbounds: [ { type: 'mixed', tag: 'm', listen: '127.0.0.1', listen_port: 1080, sniff: true } ],
+	inbounds: [ { type: 'mixed', tag: 'm', listen: '127.0.0.1', listen_port: 1080 } ],
 	outbounds: [ { type: 'direct', tag: 'direct' } ],
 	route: { default_mark: 0, rules: [] }
 };
 let imm_res = cb.transform_config(orig_raw, make_uci());
 check(imm_res.ok === true && imm_res.config.route.default_mark == 255 &&
-	orig_raw.inbounds[0].sniff === true && orig_raw.route.default_mark === 0,
+	length(orig_raw.inbounds) == 1 && orig_raw.route.default_mark === 0,
 	'transform_config treats default_mark=0 as unset and does not mutate caller object');
 
 let tp_loop_res = cb.transform_config({
@@ -724,7 +733,7 @@ let denied_prof_res = cb.build_config({
 });
 check(denied_prof_res.ok === false && denied_prof_res.code == common.ERR_VALIDATE_FAILED,
 	'rejects active profile when as_config=0');
-check(res_legacy.context.active_kind == 'profile',
+check(res_modern.context.active_kind == 'profile' && res_basic.context.active_kind == 'profile',
 	'build_config records context.active_kind=profile for profile builds');
 
 // 13b. Plan C static routing_mark audit & proxy_local diagnostics
@@ -829,7 +838,7 @@ let pl_override_res = cb.transform_config({
 check(pl_override_res.ok === true && pl_override_res.context.proxy_local === false,
 	'explicit global.proxy_local=0 disables router outbound proxy cleanly');
 
-// 13c. Round-2 hardening regressions: dual-inbound port mismatch, specific tproxy listen, block_quic after sniff, kernel IPv6 DNS fallback
+// 13c. Round-2 hardening regressions: dual-inbound port mismatch, specific tproxy listen, kernel IPv6 DNS fallback
 let dual_mismatch = cb.transform_config({
 	inbounds: [
 		{ type: 'tproxy', tag: 'tp4', listen: '0.0.0.0', listen_port: 7892, network: 'udp' },
@@ -850,26 +859,6 @@ let spec_tproxy = cb.transform_config({
 check(spec_tproxy.ok === true &&
 	length(filter(spec_tproxy.context.warnings, (w) => index(w, 'requires wildcard "::" or "0.0.0.0"') >= 0)) == 1,
 	'warns when reused tproxy inbound binds a specific non-wildcard address');
-
-let quic_after_sniff = cb.transform_config({
-	route: {
-		rules: [
-			{ ip_is_private: true, outbound: 'direct' },
-			{ action: 'sniff' }
-		]
-	},
-	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ dns_mode: 'none', block_quic: '1' }));
-let sniff_pos = -1, quic_pos = -1;
-for (let i = 0; i < length(quic_after_sniff.config?.route?.rules || []); i++) {
-	let r = quic_after_sniff.config.route.rules[i];
-	if (r?.action == 'sniff')
-		sniff_pos = i;
-	if (r?.protocol == 'quic' && r?.action == 'reject')
-		quic_pos = i;
-}
-check(quic_after_sniff.ok === true && sniff_pos >= 0 && quic_pos > sniff_pos,
-	'block_quic=1 inserts protocol:quic reject rule AFTER existing sniff rule');
 
 let v6_only_dns = cb.transform_config({
 	dns: { servers: [ { type: 'local', tag: 'loc' } ] },

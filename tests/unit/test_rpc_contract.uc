@@ -429,7 +429,7 @@ check(lc_ok.ok === true && st_log_after != null && st_log_after.size == 0 && st_
 
 // 6. Test profile CRUD, as_config, real sing-box check validation, profile_preview, conflict & atomic delete
 let modern_raw = fs.readfile(repo_root + '/tests/fixtures/v114_modern.json');
-let legacy_raw = fs.readfile(repo_root + '/tests/fixtures/v111_legacy.json');
+let alt_raw = fs.readfile(repo_root + '/tests/fixtures/user_custom_inbounds.json');
 
 let pm1 = call_rpc('profile_meta_save', {
 	section_id: '',
@@ -524,7 +524,7 @@ check(length(plist2.profiles) == 1 && plist2.profiles[0].id == 'main_sub',
 // 7. Test profile_update & list_update async workers via mock curl
 let mock_sub_src = work_dir + '/sub_src.json';
 let mock_list_src = work_dir + '/list_src.txt';
-check(common.atomic_write(mock_sub_src, legacy_raw, 0644), 'write mock sub source');
+check(common.atomic_write(mock_sub_src, alt_raw, 0644), 'write mock sub source');
 check(common.atomic_write(mock_list_src, '# mock list\n1.0.1.0/24\n2400:3200::/32\n', 0644), 'write mock list source');
 
 check(common.atomic_write(mock_curl, sprintf(
@@ -549,7 +549,7 @@ check(common.atomic_write(mock_curl, sprintf(
 
 let pu_res = call_rpc('profile_update', { section_id: 'main_sub' });
 check(pu_res.ok === true && length(pu_res.results) == 1 &&
-	pu_res.results[0].status == 'updated' && fs.readfile(profiles_dir + '/main_sub.json') == legacy_raw,
+	pu_res.results[0].status == 'updated' && fs.readfile(profiles_dir + '/main_sub.json') == alt_raw,
 	'profile_update asynchronously fetches, passes real sing-box check, and writes subscription file');
 
 // 8. Test all 12 Access Control & List Source RPCs
@@ -1323,7 +1323,7 @@ check(ps_lockdown_comp.ok === true && ps_lockdown_comp.reload_required === true,
 	'profile_save flags reload_required=true for active composer source in lockdown');
 
 set_active_profile('main_sub');
-let ps_lockdown_prof = call_rpc('profile_save', { filename: 'main_sub.json', content: legacy_raw, validate: true });
+let ps_lockdown_prof = call_rpc('profile_save', { filename: 'main_sub.json', content: alt_raw, validate: true });
 check(ps_lockdown_prof.ok === true && ps_lockdown_prof.reload_required === true,
 	'profile_save flags reload_required=true for active standalone profile in lockdown');
 

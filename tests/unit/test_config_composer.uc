@@ -141,8 +141,10 @@ let empty_build = cb.build_config({
 });
 check(empty_build.ok === true && empty_build.context.active_kind == 'composer' &&
 	type(empty_build.composed_config) == 'object' &&
-	empty_build.context.composer?.initialized === true,
-	'create_empty_composer compiles and passes real sing-box check');
+	empty_build.context.composer?.initialized === true &&
+	length(empty_comp.route.rules) == 0 &&
+	length(empty_build.config.route.rules) == 0,
+	'create_empty_composer keeps empty route.rules and passes real sing-box check');
 
 let preset_comp = cc.create_standard_preset();
 let preset_norm = cc.normalize_composer(preset_comp);
@@ -188,12 +190,48 @@ check(preset_build.ok === true &&
 	preset_build.context.apis?.singbox_api?.dashboard_enabled === true &&
 	length(preset_build.context.fakeip?.ipv4 || []) == 0 &&
 	length(preset_build.context.fakeip?.ipv6 || []) == 0 &&
-	preset_build.config.route.rules[0].action == 'sniff',
-	'create_standard_preset with enabled node compiles without Fake-IP, detects API, auto-injects sniff, and passes real sing-box check');
+	preset_build.composed_config.route.rules[0].action == 'sniff' &&
+	!exists(preset_build.composed_config.route.rules[0], 'inbound') &&
+	preset_build.config.route.rules[0].action == 'sniff' &&
+	length(preset_build.config.route.rules) == 3,
+	'create_standard_preset with enabled node compiles without Fake-IP, detects API, includes explicit sniff rule, and passes real sing-box check');
 check(length(preset_build.composed_config.inbounds) == 1 &&
 	preset_build.composed_config.inbounds[0].tag == 'mixed-in' &&
 	length(preset_build.config.inbounds) == 3,
 	'composed_config captures Stage A before Stage B injects transparent inbounds');
+
+let preset_dns_uci = make_composer_uci('main_comp');
+preset_dns_uci.dns.mode = 'dnsmasq_singbox';
+let preset_dns_build = cb.build_config({
+	uci: preset_dns_uci,
+	compose_from_composer: true,
+	composer: preset_with_sub,
+	profiles_dir: profiles_dir,
+	composers_dir: composers_dir,
+	override_profile_docs: {
+		sub_a: [
+			{ type: 'shadowsocks', tag: 'Sample-Node', server: '198.51.100.1', server_port: 8388, method: 'aes-128-gcm', password: 'pw' }
+		]
+	},
+	bin_path: singbox_bin,
+	check_dir: check_dir,
+	validate_only: true,
+	wan_dns_servers: [ '223.5.5.5' ],
+	skip_ubus: true,
+	skip_network_uci: true
+});
+check(preset_dns_build.ok === true &&
+	length(preset_dns_build.config.route.rules) == 4 &&
+	preset_dns_build.config.route.rules[0].action == 'hijack-dns' &&
+	preset_dns_build.config.route.rules[0].inbound[0] == common.TAG_DNS_IN &&
+	preset_dns_build.config.route.rules[1].action == 'sniff' &&
+	!exists(preset_dns_build.config.route.rules[1], 'inbound'),
+	'create_standard_preset with dnsmasq_singbox prepends hijack-dns ahead of explicit sniff rule and passes sing-box check');
+let preset_dns_imp = cc.import_from_singbox(preset_dns_build.config);
+check(preset_dns_imp.ok === true &&
+	length(preset_dns_imp.composer.route.rules) == 3 &&
+	preset_dns_imp.composer.route.rules[0].action == 'sniff',
+	'import_from_singbox strips auto-injected hijack-dns while preserving global sniff rule');
 
 // 3. compile_regex and normalize_composer validation
 check(cc.compile_regex(null, 'test') == null && cc.compile_regex('   ', 'test') == null,
@@ -400,11 +438,12 @@ check(custom_comp.outbound_groups[0].tag == '🚀 Proxy' &&
 	custom_comp.rule_sets[1].config?.http_client?.detour == '🚀 Proxy' &&
 	custom_comp.route.final == '🚀 Proxy' &&
 	custom_comp.route.default_domain_resolver == 'dns-direct' &&
-	length(custom_comp.route.rules) == 2 &&
-	custom_comp.route.rules[0].outbound == '🎯 Direct' &&
+	length(custom_comp.route.rules) == 3 &&
+	custom_comp.route.rules[0].action == 'sniff' &&
 	custom_comp.route.rules[1].outbound == '🎯 Direct' &&
+	custom_comp.route.rules[2].outbound == '🎯 Direct' &&
 	!exists(custom_comp.override?.experimental?.cache_file || {}, 'store_fakeip'),
-	'create_standard_preset uses emoji Proxy/Auto/Direct tags, minimal dns-direct + dns-proxy, no redundant selector default, and clean 2-rule route');
+	'create_standard_preset uses emoji Proxy/Auto/Direct tags, minimal dns-direct + dns-proxy, no redundant selector default, and explicit sniff + 2 direct route rules');
 custom_comp.node_sets = [
 	{ id: 'ns_a_all', enabled: true, name: 'Sub A All', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
 	{ id: 'ns_a_hk', enabled: true, name: 'Sub A HK', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: 'HK', exclude_regex: 'Expired' },
@@ -488,8 +527,9 @@ let full_build = cb.build_config({
 check(full_build.ok === true && full_build.context.active_kind == 'composer' &&
 	full_build.config.dns.servers[0].type == 'udp' &&
 	full_build.config.dns.servers[0].server == '223.5.5.5' &&
-	full_build.config.route.rules[0].action == 'sniff',
-	'active_profile pointing to composer section compiles, resolves local DNS, auto-injects sniff, and passes real sing-box 1.14 check');
+	length(full_build.config.route.rules) == 2 &&
+	full_build.config.route.rules[0].ip_is_private === true,
+	'active_profile pointing to composer section compiles, resolves local DNS, preserves user route.rules untouched, and passes real sing-box 1.14 check');
 let outb_list = full_build.composed_config.outbounds;
 check(outb_list[0].tag == '🚀 Proxy' && !exists(outb_list[0], 'default') &&
 	outb_list[1].tag == 'HK-Only' && length(outb_list[1].outbounds) == 1 && outb_list[1].outbounds[0] == '[A] HK-01' &&
@@ -1058,7 +1098,7 @@ let auto_rules_build = cb.build_config({
 	check_dir: check_dir,
 	validate_only: true
 });
-check(auto_rules_build.ok === true, 'build effective config with auto-injected dns & sniff inbound rules');
+check(auto_rules_build.ok === true, 'build effective config with auto-injected dns & transparent inbounds');
 
 let imp_auto = cc.import_from_singbox(auto_rules_build.config);
 let imp_auto_recompose = cb.build_config({
@@ -1073,8 +1113,8 @@ let imp_auto_recompose = cb.build_config({
 check(imp_auto.ok === true &&
 	imp_auto_recompose.ok === true &&
 	length(filter(imp_auto.warnings, (w) => index(w, 'nimbus-dns-in') >= 0)) >= 2 &&
-	length(filter(imp_auto.warnings, (w) => index(w, 'nimbus-redirect-in') >= 0)) >= 2,
-	'import_from_singbox strips auto-injected nimbus-dns-in/nimbus-redirect-in rules so re-compose with dns.mode=none passes sing-box check');
+	length(filter(imp_auto.warnings, (w) => index(w, 'nimbus-redirect-in') >= 0)) >= 1,
+	'import_from_singbox strips auto-injected nimbus-dns-in/nimbus-redirect-in inbounds and rules so re-compose with dns.mode=none passes sing-box check');
 
 let eff_with_mixed = cc.deep_clone(auto_rules_build.config);
 push(eff_with_mixed.dns.rules, { inbound: [ 'nimbus-dns-in' ], action: 'route', server: 'dns-direct' });

@@ -1835,7 +1835,7 @@ msgstr ""
 msgid "Memory (RSS)"
 msgstr ""
 
-msgid "Runtime Overview"
+msgid "View Logs"
 msgstr ""
 
 msgid "user inbound"
@@ -1856,10 +1856,10 @@ msgstr ""
 msgid "%s (SO_MARK only)"
 msgstr ""
 
-msgid "%s · Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)"
+msgid "Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)"
 msgstr ""
 
-msgid "Effective Data Plane & Access Control"
+msgid "Effective Data Plane"
 msgstr ""
 
 msgid "TCP Redirect Port"

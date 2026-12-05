@@ -761,11 +761,12 @@ return baseclass.extend({
 		var scheme = (apiInfo.scheme === 'https') ? 'https' : 'http';
 		var rawListen = String(apiInfo.listen || '').trim();
 		var host = window.location.hostname || '127.0.0.1';
-		if (rawListen && rawListen !== '0.0.0.0' && rawListen !== '::' && rawListen !== '*')
+		if (rawListen && rawListen !== '0.0.0.0' && rawListen !== '::' && rawListen !== '[::]' && rawListen !== '*')
 			host = rawListen;
 		if (host.indexOf(':') >= 0 && host.charAt(0) !== '[')
 			host = '[' + host + ']';
-		return '%s://%s:%d%s'.format(scheme, host, apiInfo.port, pathSuffix || '/');
+		var suffix = (pathSuffix != null) ? String(pathSuffix) : '/';
+		return '%s://%s:%d%s'.format(scheme, host, apiInfo.port, suffix);
 	},
 
 	copyWithFeedback: function(btn, text, onError) {

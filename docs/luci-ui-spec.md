@@ -66,8 +66,8 @@ E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 
 ### 2.3 表单行与标准控件
 
-- **弹窗与表单行**：模态框使用 `ui.showModal(title, children, 'cbi-modal')`，表单项采用标准 `.cbi-section-node > .cbi-value`（`label.cbi-value-title` + `.cbi-value-field` + 可选 `.cbi-value-description`）。
-- **输入框与按钮组**：单行输入 `.cbi-input-text`、下拉框 `.cbi-input-select`、多行输入 `.cbi-input-textarea`；输入框与紧邻动作按钮并排使用 `.control-group`。
+- **弹窗与表单行**：模态框使用 `ui.showModal(title, children, 'cbi-modal')`，表单项采用标准 `.cbi-section-node > .cbi-value`（`label.cbi-value-title` + `.cbi-value-field` + 可选 `.cbi-value-description`）。在 `.cbi-value-field` 内放置只读文本/行内元素（`<em>`、`<code>`、`<strong>` 等）或 `.control-group` 时，按 LuCI `form.js`/`ui.js` 惯例用一层无类 `<div>` 包裹，确保在各主题下与左侧标题垂直对齐。
+- **输入框与按钮组**：单行输入 `.cbi-input-text`、密钥/口令输入 `.cbi-input-password`、下拉框 `.cbi-input-select`、多行输入 `.cbi-input-textarea`；输入框与紧邻动作按钮并排使用 `.control-group`。
 - **复选框（`.cbi-checkbox`）**：`form.Map` 之外的复选框使用 LuCI 标准结构，配唯一 `id` 与空内容 `<label for="...">`（说明文字放外部 `.cbi-value-description` 或同级文本标签）：
 
 ```js
@@ -86,7 +86,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 ### 2.4 按钮、链接、提示框与状态元素
 
 - **按钮**：非表单提交按钮声明 `'type': 'button'`，按动作语义选用 LuCI 标准按钮类（`.btn.cbi-button` 及 `cbi-button-add` / `save` / `apply` / `action` / `edit` / `neutral` / `negative` / `reset`）；操作栏使用 `.cbi-section-create`、`.button-row` 或模态框底部 `.right`。
-- **导航链接**：页面间跳转放入 `.cbi-section-descr` 或 `.alert-message` 中作普通 `<a href>` 文本链接；独立外链动作按钮（如 Overview 中的 Dashboard 入口）使用 `.btn.cbi-button.cbi-button-apply`。
+- **导航链接**：页面间跳转放入 `.cbi-section-descr`、`.alert-message` 或状态表实体值中作普通 `<a href>` 文本链接；独立外链动作按钮（如 Overview 中的 Dashboard 入口）使用 `.btn.cbi-button.cbi-button-apply`。
 - **告警、状态徽标与进度条**：
   - 告警框使用 `div.alert-message`（`.error` / `.warning` / `.notice`）。
   - 状态标签使用 `.label`（正常/运行）、`.label.notice`（准备中/等待/信息）、`.label.warning`（`lockdown` / 警告）。
@@ -106,6 +106,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 | 裸 `<input type="checkbox">` 错位或移动端不可见 | 主题依赖 `.cbi-checkbox input + label::before` 自绘或对齐 | 使用 `.cbi-checkbox` + 唯一 `id`/`for` 空 `<label>` |
 | 工具栏内独立 `<select>` 被拉满整行 | Vantage `.vt-main select` 全局设为 `width: 100%` | 行内工具栏 `<select>` 可设 `width:auto;` |
 | 多行代码/JSON `<textarea>` 宽度受限 | Bootstrap 默认将通用 `<textarea>` 设为 `width: 210px`，Vantage 表单区域受 `--field-max`（`360px`）约束 | 代码/JSON/日志 `<textarea>` 使用 `.cbi-input-textarea` 并设 `width:100%;` |
+| `.cbi-value-field` 内纯文本/只读内容偏上不居中 | Vantage 仅对 `.cbi-value-field > div:not([class])` 启用 `min-height: var(--ctl-h); display: flex; align-items: center;` | 只读文本、行内元素组合及 `.control-group` 在 `.cbi-value-field` 内统一包一层无类 `<div>` |
 
 ---
 

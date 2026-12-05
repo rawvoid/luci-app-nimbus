@@ -1840,8 +1840,8 @@ msgstr "运行时长"
 msgid "Memory (RSS)"
 msgstr "内存占用 (RSS)"
 
-msgid "Runtime Overview"
-msgstr "运行期概览"
+msgid "View Logs"
+msgstr "查看日志"
 
 msgid "user inbound"
 msgstr "复用用户入站"
@@ -1861,11 +1861,11 @@ msgstr "%s（skgid %d）"
 msgid "%s (SO_MARK only)"
 msgstr "%s（仅 SO_MARK）"
 
-msgid "%s · Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)"
-msgstr "%s · 默认: %s · 规则: %d · 设备: %d（IPv4: %d, IPv6: %d, 域名: %d）"
+msgid "Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)"
+msgstr "默认: %s · 规则: %d · 设备: %d（IPv4: %d, IPv6: %d, 域名: %d）"
 
-msgid "Effective Data Plane & Access Control"
-msgstr "当前生效数据面与访问控制"
+msgid "Effective Data Plane"
+msgstr "当前生效数据面"
 
 msgid "TCP Redirect Port"
 msgstr "TCP Redirect 端口"

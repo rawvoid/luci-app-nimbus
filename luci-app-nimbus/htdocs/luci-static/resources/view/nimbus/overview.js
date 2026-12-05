@@ -20,6 +20,29 @@ function renderStateBadge(state) {
 	}
 }
 
+function formatProxyMode(mode) {
+	if (!mode || mode === 'tproxy_redirect')
+		return _('TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)');
+	return String(mode);
+}
+
+function formatListenAddress(listen, port) {
+	var host = listen ? String(listen).trim() : '';
+	if (!host)
+		return '-';
+	if (host.indexOf(':') >= 0 && host.charAt(0) !== '[')
+		host = '[' + host + ']';
+	return (port != null) ? '%s:%s'.format(host, port) : host;
+}
+
+function formatDefaultPolicy(policy) {
+	if (policy === 'bypass')
+		return _('Bypass');
+	if (policy === 'block')
+		return _('Block');
+	return _('Proxy');
+}
+
 function renderKeyValueRows(rows) {
 	return E('table', { 'class': 'table' }, [
 		E('tbody', {}, rows.map(function(row) {
@@ -31,29 +54,29 @@ function renderKeyValueRows(rows) {
 	]);
 }
 
-function showSecretModal(title, url, secretVal, hasSecret) {
+function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 	var masked = true;
 	var secretText = secretVal || '';
 	var errBox = nimbusApi.createErrBox();
 	var secretInput = E('input', {
 		'id': 'nimbus-api-secret',
 		'type': 'password',
-		'class': 'cbi-input-text',
+		'class': 'cbi-input-password',
 		'readonly': 'readonly',
 		'style': 'font-family:monospace;',
 		'value': secretText
 	});
 
 	var urlFieldChildren = [
-		E('code', { 'style': 'word-break:break-all;' }, url || '-')
+		E('code', { 'style': 'word-break:break-all;' }, apiUrl || '-')
 	];
-	if (url) {
+	if (apiUrl) {
 		urlFieldChildren.push(' ', E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-action',
 			'click': function(ev) {
 				errBox.hide();
-				nimbusApi.copyWithFeedback(ev.currentTarget, url, errBox.show);
+				nimbusApi.copyWithFeedback(ev.currentTarget, apiUrl, errBox.show);
 			}
 		}, _('Copy')));
 	}
@@ -61,14 +84,14 @@ function showSecretModal(title, url, secretVal, hasSecret) {
 	var rows = [
 		E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('Endpoint URL')),
-			E('div', { 'class': 'cbi-value-field' }, urlFieldChildren)
+			E('div', { 'class': 'cbi-value-field' }, E('div', {}, urlFieldChildren))
 		])
 	];
 
 	if (hasSecret && secretText) {
 		rows.push(E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-api-secret' }, _('API Secret')),
-			E('div', { 'class': 'cbi-value-field' }, [
+			E('div', { 'class': 'cbi-value-field' }, E('div', {}, [
 				E('div', { 'class': 'control-group' }, [
 					secretInput,
 					E('button', {
@@ -89,13 +112,13 @@ function showSecretModal(title, url, secretVal, hasSecret) {
 						}
 					}, _('Copy'))
 				])
-			])
+			]))
 		]));
 	} else {
 		rows.push(E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('API Secret')),
-			E('div', { 'class': 'cbi-value-field' }, E('em', {},
-				hasSecret ? _('Secret is not available in the current runtime configuration.') : _('No API secret is configured.')))
+			E('div', { 'class': 'cbi-value-field' }, E('div', {}, E('em', {},
+				hasSecret ? _('Secret is not available in the current runtime configuration.') : _('No API secret is configured.'))))
 		]));
 	}
 
@@ -128,11 +151,10 @@ return view.extend({
 		var showStartPrereqAlerts = false;
 
 		var alertsBox = E('div', { 'id': 'nimbus-alerts', 'style': 'display:none;' });
-		var controlBox = E('div', { 'class': 'cbi-section' });
-		var telemetryBox = E('div', { 'class': 'cbi-section' });
-		var dataplaneBox = E('div', { 'class': 'cbi-section' });
-		var countersBox = E('div', { 'class': 'cbi-section' });
-		var apisBox = E('div', { 'class': 'cbi-section' });
+		var statusBox = E('div', { 'class': 'cbi-section' });
+		var apisBox = E('div', { 'class': 'cbi-section', 'style': 'display:none;' });
+		var countersBox = E('div', { 'class': 'cbi-section', 'style': 'display:none;' });
+		var dataplaneBox = E('div', { 'class': 'cbi-section', 'style': 'display:none;' });
 
 		function getMissingPrereqs(st) {
 			var core = (st && st.core) || {};
@@ -208,7 +230,7 @@ return view.extend({
 			});
 		}
 
-		function openSecretCredentials(kind, apiInfo, url) {
+		function openSecretCredentials(kind, apiInfo, apiUrl) {
 			nimbusApi.apiSecret().then(function(res) {
 				if (!res || res.ok === false) {
 					nimbusApi.notifyError(res);
@@ -216,7 +238,7 @@ return view.extend({
 				}
 				var secret = kind === 'singbox' ? res.singbox_api_secret : res.clash_api_secret;
 				var title = kind === 'singbox' ? _('sing-box Native API Credentials') : _('Clash API Credentials');
-				showSecretModal(title, url, secret, apiInfo.has_secret);
+				showSecretModal(title, apiUrl, secret, apiInfo.has_secret);
 			}).catch(function(err) {
 				nimbusApi.notifyError(err);
 			});
@@ -227,6 +249,7 @@ return view.extend({
 			var eff = st.effective || {};
 			var isLockdownDns = (st.state === 'lockdown' && eff.dns_mode === 'dnsmasq_singbox');
 			var isWaiting = (st.state === 'waiting');
+			var logsUrl = L.url('admin', 'services', 'nimbus', 'logs');
 
 			if (isWaiting) {
 				var waitChildren = [
@@ -258,7 +281,9 @@ return view.extend({
 					E('p', {}, [
 						E('strong', {}, _('Fail-Closed Lockdown Active:')),
 						' ',
-						E('span', {}, _('Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.'))
+						E('span', {}, _('Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.')),
+						' ',
+						E('a', { 'href': logsUrl }, _('View Logs'))
 					])
 				];
 				if (isLockdownDns) {
@@ -275,7 +300,9 @@ return view.extend({
 				nodes.push(E('div', { 'class': 'alert-message error' }, [
 					E('strong', {}, _('Last Error:')),
 					' ',
-					E('span', {}, st.last_error)
+					E('span', {}, st.last_error),
+					' ',
+					E('a', { 'href': logsUrl }, _('View Logs'))
 				]));
 			}
 
@@ -309,17 +336,16 @@ return view.extend({
 			dom.content(alertsBox, nodes);
 		}
 
-		function renderControlAndTelemetry(st) {
+		function renderStatusAndOverview(st) {
 			var state = st.state || 'stopped';
 			var proc = st.process || {};
 			var core = st.core || {};
-			var activeLabel = _('None');
-			if (st.active_profile) {
-				var activeKindText = (st.active_kind === 'composer')
-					? _('Composer')
-					: (st.active_kind === 'profile' ? _('Standalone Profile') : _('Unavailable'));
-				activeLabel = '%s [%s]'.format(st.active_name || st.active_profile, activeKindText);
-			}
+			var acc = st.access || {};
+			var settingsUrl = L.url('admin', 'services', 'nimbus', 'settings');
+			var configUrl = L.url('admin', 'services', 'nimbus', 'config');
+			var subsUrl = L.url('admin', 'services', 'nimbus', 'subscriptions');
+			var coreUrl = L.url('admin', 'services', 'nimbus', 'core');
+			var accessUrl = L.url('admin', 'services', 'nimbus', 'access');
 
 			var btnStart = E('button', {
 				'type': 'button',
@@ -353,76 +379,135 @@ return view.extend({
 				? [ renderStateBadge(state), ' ', E('span', { 'class': 'spinning' }, _('Applying action...')) ]
 				: renderStateBadge(state);
 
-			dom.content(controlBox, [
-				E('h3', {}, _('Service Status')),
-				renderKeyValueRows([
-					[ _('Status'), statusContent ]
-				]),
-				E('div', { 'class': 'cbi-section-create' }, [
-					btnStart, btnStop, btnRestart, btnReload
-				])
-			]);
+			var enabledContent = st.enabled
+				? _('Enabled')
+				: [ E('em', {}, _('Disabled')), ' — ', E('a', { 'href': settingsUrl }, _('Go to Settings')) ];
+
+			var activeContent;
+			if (st.active_profile) {
+				var activeName = st.active_name || st.active_profile;
+				if (st.active_kind === 'composer') {
+					activeContent = [
+						E('a', { 'href': configUrl }, activeName),
+						' [%s]'.format(_('Composer'))
+					];
+				} else if (st.active_kind === 'profile') {
+					activeContent = [
+						E('a', { 'href': subsUrl }, activeName),
+						' [%s]'.format(_('Standalone Profile'))
+					];
+				} else {
+					activeContent = [
+						E('span', {}, '%s [%s]'.format(activeName, _('Unavailable'))),
+						' — ',
+						E('a', { 'href': settingsUrl }, _('Go to Settings'))
+					];
+				}
+			} else {
+				activeContent = [
+					E('em', {}, _('None')),
+					' — ',
+					E('a', { 'href': settingsUrl }, _('Go to Settings'))
+				];
+			}
 
 			var coreChannelLabel = (core.channel === 'prerelease') ? _('Prerelease') : _('Stable');
-			var coreText = core.installed
-				? '%s [%s] (%s)'.format(core.version || _('unknown'), coreChannelLabel, core.bin_path || '-')
-				: '%s [%s] (%s)'.format(_('Not installed'), coreChannelLabel, core.bin_path || '-');
+			var coreContent = core.installed
+				? [
+					E('a', { 'href': coreUrl }, '%s [%s]'.format(core.version || _('unknown'), coreChannelLabel)),
+					' ',
+					E('code', { 'style': 'word-break:break-all;' }, core.bin_path || '-')
+				]
+				: [
+					E('em', {}, _('Not installed')),
+					' — ',
+					E('a', { 'href': coreUrl }, _('Go to Core Management'))
+				];
 
-			var procText = proc.running
-				? _('Running (PID %d)').format(proc.pid)
-				: _('Not running');
+			var accessContent;
+			if (acc.enabled === false) {
+				accessContent = E('a', { 'href': accessUrl }, _('Disabled'));
+			} else {
+				var accDetail = _('Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)').format(
+					formatDefaultPolicy(acc.default_policy),
+					acc.rule_count || 0,
+					acc.device_count || 0,
+					acc.v4_count || 0,
+					acc.v6_count || 0,
+					acc.domain_count || 0
+				);
+				if (acc.lan_device_mode === 'default_bypass')
+					accDetail = '%s · %s'.format(accDetail, _('Bypass Unmatched Devices (Direct)'));
+				accessContent = [
+					E('a', { 'href': accessUrl }, _('Enabled')),
+					' · ',
+					E('span', {}, accDetail)
+				];
+			}
 
-			var isComposerActive = (st.active_kind === 'composer');
-			var comp = st.composer || {};
-			var compLabel = (comp && comp.initialized)
-				? _('%d node sets · %d nodes · %d groups').format(
-					comp.node_sets || 0,
-					comp.extracted_nodes || 0,
-					comp.groups || 0
-				)
-				: _('Not initialized');
-
-			var telemetryRows = [
-				[ _('Boot / UCI Enabled'), st.enabled ? _('Enabled') : _('Disabled') ],
-				[ _('Active Configuration'), activeLabel ]
+			var rows = [
+				[ _('Status'), statusContent ],
+				[ _('Actions'), [ btnStart, ' ', btnStop, ' ', btnRestart, ' ', btnReload ] ]
 			];
-			if (isComposerActive)
-				telemetryRows.push([ _('Composer Summary'), compLabel ]);
-			telemetryRows.push(
-				[ _('Network Topology'), st.topology === 'side' ? _('Side Router') : _('Main Router') ],
-				[ _('Proxy Mode'), st.proxy_mode || 'tproxy_redirect' ],
-				[ _('Failure Policy'), st.fail_open ? _('Fail-Open (Direct Fallback)') : _('Fail-Closed (Lockdown)') ],
-				[ _('sing-box Core'), coreText ],
-				[ _('Process'), procText ],
-				[ _('Uptime'), proc.running ? nimbusApi.formatUptime(proc.uptime) : '-' ],
-				[ _('Memory (RSS)'), proc.running ? nimbusApi.formatBytes((proc.rss_kb || 0) * 1024) : '-' ]
+
+			if (proc.running) {
+				rows.push(
+					[ _('Process'), _('Running (PID %d)').format(proc.pid) ],
+					[ _('Uptime'), nimbusApi.formatUptime(proc.uptime) ],
+					[ _('Memory (RSS)'), nimbusApi.formatBytes((proc.rss_kb || 0) * 1024) ]
+				);
+			} else if (state !== 'stopped') {
+				rows.push([ _('Process'), _('Not running') ]);
+			}
+
+			rows.push(
+				[ _('Boot / UCI Enabled'), enabledContent ],
+				[ _('Active Configuration'), activeContent ]
 			);
 
-			dom.content(telemetryBox, [
-				E('h3', {}, _('Runtime Overview')),
-				renderKeyValueRows(telemetryRows)
+			if (st.active_kind === 'composer') {
+				var comp = st.composer || {};
+				var compLabel = (comp && comp.initialized)
+					? _('%d node sets · %d nodes · %d groups').format(
+						comp.node_sets || 0,
+						comp.extracted_nodes || 0,
+						comp.groups || 0
+					)
+					: _('Not initialized');
+				rows.push([ _('Composer Summary'), compLabel ]);
+			}
+
+			rows.push(
+				[ _('Network Topology'), st.topology === 'side' ? _('Side Router') : _('Main Router') ],
+				[ _('Proxy Mode'), formatProxyMode(st.proxy_mode) ],
+				[ _('Failure Policy'), st.fail_open ? _('Fail-Open (Direct Fallback)') : _('Fail-Closed (Lockdown)') ],
+				[ _('sing-box Core'), coreContent ],
+				[ _('Access Control'), accessContent ]
+			);
+
+			dom.content(statusBox, [
+				E('h3', {}, _('Service Status')),
+				renderKeyValueRows(rows)
 			]);
 		}
 
 		function renderDataplane(st) {
+			var state = st.state || 'stopped';
+			if (state === 'stopped') {
+				dataplaneBox.style.display = 'none';
+				dom.content(dataplaneBox, []);
+				return;
+			}
+
 			var eff = st.effective || {};
 			var src = eff.inbound_sources || {};
 			var fk = eff.fakeip || {};
-			var acc = st.access || {};
 
 			function fmtPortSource(port, s) {
 				if (!port)
 					return '-';
 				var tag = s === 'user' ? _('user inbound') : (s === 'auto' ? _('auto-injected') : '');
 				return tag ? '%d (%s)'.format(port, tag) : String(port);
-			}
-
-			function fmtDefaultPolicy(p) {
-				if (p === 'bypass')
-					return _('Bypass');
-				if (p === 'block')
-					return _('Block');
-				return _('Proxy');
 			}
 
 			var fakeipParts = [];
@@ -451,22 +536,12 @@ return view.extend({
 					: _('%s (SO_MARK only)').format(_('Enabled'));
 			}
 
-			var accessText = _('%s · Default: %s · Rules: %d · Devices: %d (IPv4: %d, IPv6: %d, Domains: %d)').format(
-				acc.enabled !== false ? _('Enabled') : _('Disabled'),
-				fmtDefaultPolicy(acc.default_policy),
-				acc.rule_count || 0,
-				acc.device_count || 0,
-				acc.v4_count || 0,
-				acc.v6_count || 0,
-				acc.domain_count || 0
-			);
-
 			var upstreamDnsText = null;
-			if (st.state === 'running' && eff.local_dns_source === 'wan' && eff.local_dns_server) {
+			if (state === 'running' && eff.local_dns_source === 'wan' && eff.local_dns_server) {
 				upstreamDnsText = eff.local_dns_interface
 					? '%s (%s)'.format(eff.local_dns_server, eff.local_dns_interface)
 					: eff.local_dns_server;
-			} else if (st.state === 'waiting') {
+			} else if (state === 'waiting') {
 				upstreamDnsText = _('Waiting for OpenWrt interface DNS');
 			}
 
@@ -479,24 +554,28 @@ return view.extend({
 			];
 			if (upstreamDnsText)
 				dpRows.push([ _('Upstream Direct DNS'), upstreamDnsText ]);
-			dpRows.push(
-				[ _('Fake-IP Ranges'), fakeipParts.length ? fakeipParts.join(' | ') : _('None detected') ],
-				[ _('Access Control'), accessText ]
-			);
+			dpRows.push([ _('Fake-IP Ranges'), fakeipParts.length ? fakeipParts.join(' | ') : _('None detected') ]);
 
+			dataplaneBox.style.display = '';
 			dom.content(dataplaneBox, [
-				E('h3', {}, _('Effective Data Plane & Access Control')),
+				E('h3', {}, _('Effective Data Plane')),
 				renderKeyValueRows(dpRows)
 			]);
 		}
 
 		function renderCounters(st) {
+			var state = st.state || 'stopped';
+			if (state === 'stopped') {
+				countersBox.style.display = 'none';
+				dom.content(countersBox, []);
+				return;
+			}
+
 			var cnt = st.counters || {};
 			var rows = [
 				[ _('TCP Proxied'), _('%d packets (%s)').format(cnt.tcp_packets || 0, nimbusApi.formatBytes(cnt.tcp_bytes || 0)) ],
 				[ _('UDP Proxied'), _('%d packets (%s)').format(cnt.udp_packets || 0, nimbusApi.formatBytes(cnt.udp_bytes || 0)) ],
-				[ _('Access Control Blocked'), _('%d packets (%s)').format(cnt.acl_blocked_packets || 0, nimbusApi.formatBytes(cnt.acl_blocked_bytes || 0)) ],
-				[ _('Lockdown Rejected'), _('%d packets').format(cnt.lockdown_rejected_packets || 0) ]
+				[ _('Access Control Blocked'), _('%d packets (%s)').format(cnt.acl_blocked_packets || 0, nimbusApi.formatBytes(cnt.acl_blocked_bytes || 0)) ]
 			];
 			if ((cnt.tun_packets || 0) > 0 || (cnt.tun_bytes || 0) > 0) {
 				rows.splice(2, 0, [
@@ -504,22 +583,19 @@ return view.extend({
 					_('%d packets (%s)').format(cnt.tun_packets || 0, nimbusApi.formatBytes(cnt.tun_bytes || 0))
 				]);
 			}
+			if (state === 'lockdown' || (cnt.lockdown_rejected_packets || 0) > 0)
+				rows.push([ _('Lockdown Rejected'), _('%d packets').format(cnt.lockdown_rejected_packets || 0) ]);
 
+			countersBox.style.display = '';
 			dom.content(countersBox, [
 				E('h3', {}, _('nftables Traffic Counters')),
 				renderKeyValueRows(rows)
 			]);
 		}
 
-		function renderApiCard(title, kind, apiInfo, pathSuffix, openLabel) {
-			if (!apiInfo || !apiInfo.detected) {
-				return E('div', { 'class': 'cbi-section' }, [
-					E('h4', {}, title),
-					E('div', { 'class': 'cbi-section-descr' }, _('Not configured in the active configuration.'))
-				]);
-			}
-
-			var url = nimbusApi.buildApiUrl(apiInfo, pathSuffix);
+		function renderApiCard(title, kind, apiInfo, uiPathSuffix, openLabel) {
+			var apiUrl = nimbusApi.buildApiUrl(apiInfo, '');
+			var openUrl = nimbusApi.buildApiUrl(apiInfo, uiPathSuffix);
 			var flags = [];
 			if (apiInfo.loopback_only)
 				flags.push(E('span', { 'class': 'label notice' }, _('Loopback Only')));
@@ -530,13 +606,13 @@ return view.extend({
 
 			var buttons = [];
 			var canOpen = (kind === 'singbox')
-				? (apiInfo.dashboard_enabled && !apiInfo.loopback_only && url)
-				: (apiInfo.external_ui && !apiInfo.loopback_only && url);
+				? (apiInfo.dashboard_enabled && !apiInfo.loopback_only && openUrl)
+				: (apiInfo.external_ui && !apiInfo.loopback_only && openUrl);
 
 			if (canOpen) {
 				buttons.push(E('a', {
 					'class': 'btn cbi-button cbi-button-apply',
-					'href': url,
+					'href': openUrl,
 					'target': '_blank',
 					'rel': 'noopener noreferrer'
 				}, openLabel));
@@ -545,7 +621,7 @@ return view.extend({
 			buttons.push(E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-action',
-				'click': function() { openSecretCredentials(kind, apiInfo, url); }
+				'click': function() { openSecretCredentials(kind, apiInfo, apiUrl); }
 			}, _('Reveal / Copy Credentials')));
 
 			var flagNodes = [];
@@ -563,7 +639,7 @@ return view.extend({
 			});
 
 			var rows = [
-				[ _('Listen Address'), '%s:%s'.format(apiInfo.listen || '-', apiInfo.port != null ? apiInfo.port : '-') ],
+				[ _('Listen Address'), formatListenAddress(apiInfo.listen, apiInfo.port) ],
 				[ _('Status Flags'), flagNodes.length ? flagNodes : '-' ]
 			];
 			if (kind === 'singbox') {
@@ -580,24 +656,40 @@ return view.extend({
 		}
 
 		function renderApis(st) {
+			if ((st.state || 'stopped') !== 'running') {
+				apisBox.style.display = 'none';
+				dom.content(apisBox, []);
+				return;
+			}
+
 			var apis = st.apis || {};
 			var sb = apis.singbox_api || {};
 			var ca = apis.clash_api || {};
+			var cards = [];
 
-			dom.content(apisBox, [
-				E('h3', {}, _('Control APIs & Dashboards')),
-				renderApiCard(_('sing-box Native API'), 'singbox', sb, sb.dashboard_path || '/dashboard/', _('Open Dashboard')),
-				renderApiCard(_('Clash API'), 'clash', ca, '/ui/', _('Open External UI'))
-			]);
+			if (sb.detected)
+				cards.push(renderApiCard(_('sing-box Native API'), 'singbox', sb, sb.dashboard_path || '/dashboard/', _('Open Dashboard')));
+			if (ca.detected)
+				cards.push(renderApiCard(_('Clash API'), 'clash', ca, '/ui/', _('Open External UI')));
+
+			apisBox.style.display = '';
+			if (cards.length > 0) {
+				dom.content(apisBox, [ E('h3', {}, _('Control APIs & Dashboards')) ].concat(cards));
+			} else {
+				dom.content(apisBox, [
+					E('h3', {}, _('Control APIs & Dashboards')),
+					E('div', { 'class': 'cbi-section-descr' }, _('Not configured in the active configuration.'))
+				]);
+			}
 		}
 
 		function renderAll(st) {
 			status = st || {};
 			renderAlerts(status);
-			renderControlAndTelemetry(status);
-			renderDataplane(status);
-			renderCounters(status);
+			renderStatusAndOverview(status);
 			renderApis(status);
+			renderCounters(status);
+			renderDataplane(status);
 		}
 
 		function refreshStatus() {
@@ -625,11 +717,10 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Nimbus Overview')),
 			alertsBox,
-			controlBox,
-			telemetryBox,
+			statusBox,
+			apisBox,
 			countersBox,
-			dataplaneBox,
-			apisBox
+			dataplaneBox
 		]);
 	}
 });

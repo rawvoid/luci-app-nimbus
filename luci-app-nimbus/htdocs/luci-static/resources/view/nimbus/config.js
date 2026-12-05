@@ -418,7 +418,7 @@ return view.extend({
 			if (isClone) {
 				formRows.push(E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Clone Source')),
-					E('div', { 'class': 'cbi-value-field' }, E('strong', {}, opts.cloneSourceName || opts.cloneFrom))
+					E('div', { 'class': 'cbi-value-field' }, E('div', {}, E('strong', {}, opts.cloneSourceName || opts.cloneFrom)))
 				]));
 			} else {
 				formRows.push(E('div', { 'class': 'cbi-value' }, [

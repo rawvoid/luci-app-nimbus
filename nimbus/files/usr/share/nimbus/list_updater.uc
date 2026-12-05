@@ -1085,12 +1085,6 @@ function reload_access_control(uci_cfg, opts) {
 	let latest_acl_direct_dns = st?.effective?.acl_direct_dns ?? null;
 
 	if (service_active) {
-		let g = uci_data?.global || {};
-		let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-		let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
-		if (!ipv4_enable && !ipv6_enable)
-			ipv4_enable = true;
-
 		if (options.ip_sets_only === true) {
 			if (!model.access.enabled) {
 				if (options.nft_dry_run === true || options.nft_check_only === true ||
@@ -1107,10 +1101,8 @@ function reload_access_control(uci_cfg, opts) {
 					if (!se || !se.enabled || se.format != 'ip')
 						continue;
 					let sn = nft.make_src_set_names(r.list_id);
-					if (ipv4_enable)
-						sets_map[sn.v4] = se.v4;
-					if (ipv6_enable)
-						sets_map[sn.v6] = se.v6;
+					sets_map[sn.v4] = se.v4;
+					sets_map[sn.v6] = se.v6;
 				}
 
 				if (length(keys(sets_map)) > 0) {
@@ -1240,8 +1232,6 @@ function reload_access_control(uci_cfg, opts) {
 			}
 
 			for (let fw in cb.compute_fakeip_acl_warnings(uci_data, st?.effective?.fakeip, {
-				ipv4_enable: ipv4_enable,
-				ipv6_enable: ipv6_enable,
 				dns_mode: st?.effective?.dns_mode || uci_data?.dns?.mode
 			})) {
 				if (index(acl_warnings, fw) < 0)

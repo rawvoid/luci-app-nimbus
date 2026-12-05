@@ -754,13 +754,6 @@ function has_active_list_rules(uci_cfg, opts, want_fmt) {
 	return false;
 }
 
-function append_nfproto_guard(out, ipv4_enable, ipv6_enable) {
-	if (!ipv6_enable)
-		push(out, '\t\tmeta nfproto != ipv4 return');
-	else if (!ipv4_enable)
-		push(out, '\t\tmeta nfproto != ipv6 return');
-}
-
 function append_subchain(out, chain_name, body_lines) {
 	push(out, '');
 	push(out, sprintf('\tchain %s {', chain_name));
@@ -835,36 +828,34 @@ function port_l4_clauses(proto, set_ports) {
 	return out;
 }
 
-function emit_rule_matches(out, rule, ipv4_enable, ipv6_enable, verdict) {
+function emit_rule_matches(out, rule, verdict) {
 	let mt = rule.match_type;
 	if (mt == 'ip') {
 		for (let pfx in proto_prefixes(rule.proto)) {
-			if (ipv4_enable && length(rule.v4) > 0)
+			if (length(rule.v4) > 0)
 				push(out, sprintf('\t\t%sip daddr @%s %s', pfx, rule.set_v4, verdict));
-			if (ipv6_enable && length(rule.v6) > 0)
+			if (length(rule.v6) > 0)
 				push(out, sprintf('\t\t%sip6 daddr @%s %s', pfx, rule.set_v6, verdict));
 		}
 	} else if (mt == 'ip_list' || mt == 'domain' || mt == 'domain_list') {
 		for (let pfx in proto_prefixes(rule.proto)) {
-			if (ipv4_enable)
-				push(out, sprintf('\t\t%sip daddr @%s %s', pfx, rule.set_v4, verdict));
-			if (ipv6_enable)
-				push(out, sprintf('\t\t%sip6 daddr @%s %s', pfx, rule.set_v6, verdict));
+			push(out, sprintf('\t\t%sip daddr @%s %s', pfx, rule.set_v4, verdict));
+			push(out, sprintf('\t\t%sip6 daddr @%s %s', pfx, rule.set_v6, verdict));
 		}
 	} else if (mt == 'port') {
 		for (let pc in port_l4_clauses(rule.proto, rule.set_ports))
 			push(out, sprintf('\t\t%s %s', pc, verdict));
 	} else if (mt == 'ip_port') {
 		for (let pc in port_l4_clauses(rule.proto, rule.set_ports)) {
-			if (ipv4_enable && length(rule.v4) > 0)
+			if (length(rule.v4) > 0)
 				push(out, sprintf('\t\tip daddr @%s %s %s', rule.set_v4, pc, verdict));
-			if (ipv6_enable && length(rule.v6) > 0)
+			if (length(rule.v6) > 0)
 				push(out, sprintf('\t\tip6 daddr @%s %s %s', rule.set_v6, pc, verdict));
 		}
 	}
 }
 
-function emit_output_rule_matches(out, rule, l4_proto, ipv4_enable, ipv6_enable, verdict_v4, verdict_v6) {
+function emit_output_rule_matches(out, rule, l4_proto, verdict_v4, verdict_v6) {
 	// Router-local outbound traffic only honors destination IP/domain bypass & proxy rules (never block or LAN port filters)
 	if (rule.policy != 'bypass' && rule.policy != 'proxy')
 		return;
@@ -875,19 +866,17 @@ function emit_output_rule_matches(out, rule, l4_proto, ipv4_enable, ipv6_enable,
 		return;
 
 	if (rule.match_type == 'ip') {
-		if (ipv4_enable && length(rule.v4) > 0)
+		if (length(rule.v4) > 0)
 			push(out, sprintf('\t\tip daddr @%s %s', rule.set_v4, verdict_v4));
-		if (ipv6_enable && length(rule.v6) > 0)
+		if (length(rule.v6) > 0)
 			push(out, sprintf('\t\tip6 daddr @%s %s', rule.set_v6, verdict_v6));
 	} else {
-		if (ipv4_enable)
-			push(out, sprintf('\t\tip daddr @%s %s', rule.set_v4, verdict_v4));
-		if (ipv6_enable)
-			push(out, sprintf('\t\tip6 daddr @%s %s', rule.set_v6, verdict_v6));
+		push(out, sprintf('\t\tip daddr @%s %s', rule.set_v4, verdict_v4));
+		push(out, sprintf('\t\tip6 daddr @%s %s', rule.set_v6, verdict_v6));
 	}
 }
 
-function sanitize_host_ip(raw_val, ipv4_enable, ipv6_enable) {
+function sanitize_host_ip(raw_val) {
 	if (type(raw_val) != 'string')
 		return null;
 	let s = trim(raw_val);
@@ -899,8 +888,6 @@ function sanitize_host_ip(raw_val, ipv4_enable, ipv6_enable) {
 	if (!b)
 		return null;
 	if (length(b) == 4) {
-		if (!ipv4_enable)
-			return null;
 		if (b[0] == 0 || b[0] == 127 || b[0] >= 224)
 			return null;
 		if (b[0] == 198 && (b[1] == 18 || b[1] == 19))
@@ -908,8 +895,6 @@ function sanitize_host_ip(raw_val, ipv4_enable, ipv6_enable) {
 		return { family: 4, ip: arrtoip(b) };
 	}
 	if (length(b) == 16) {
-		if (!ipv6_enable)
-			return null;
 		let all_zero = true;
 		for (let i = 0; i < 15; i++) {
 			if (b[i] != 0) {
@@ -937,11 +922,6 @@ function generate_rules(opts) {
 
 	let raw_mode = lc(trim('' + (options.mode || options.state || g.proxy_mode || 'tproxy_redirect')));
 	let is_lockdown = (raw_mode == 'lockdown');
-
-	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
-	if (!ipv4_enable && !ipv6_enable)
-		ipv4_enable = true;
 
 	let proxy_local_raw = options.proxy_local ?? g.proxy_local ?? '0';
 	let proxy_local = (proxy_local_raw == '1' || proxy_local_raw === 1 || proxy_local_raw === true);
@@ -1005,14 +985,14 @@ function generate_rules(opts) {
 	for (let r in acl_rules) {
 		if (r.match_type == 'ip_list') {
 			let src_data = source_map[r.list_id] || {};
-			if (ipv4_enable && !exists(declared_sets, r.set_v4)) {
+			if (!exists(declared_sets, r.set_v4)) {
 				declared_sets[r.set_v4] = true;
 				let elems4 = (src_data.trusted === true)
 					? ((type(src_data.v4) == 'array') ? src_data.v4 : [])
 					: filter_source_ip_list(src_data.v4, 4);
 				push(out, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, elems4, false));
 			}
-			if (ipv6_enable && !exists(declared_sets, r.set_v6)) {
+			if (!exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
 				let elems6 = (src_data.trusted === true)
 					? ((type(src_data.v6) == 'array') ? src_data.v6 : [])
@@ -1020,11 +1000,11 @@ function generate_rules(opts) {
 				push(out, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, elems6, false));
 			}
 		} else if (r.match_type == 'ip') {
-			if (ipv4_enable && length(r.v4) > 0 && !exists(declared_sets, r.set_v4)) {
+			if (length(r.v4) > 0 && !exists(declared_sets, r.set_v4)) {
 				declared_sets[r.set_v4] = true;
 				push(out, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, r.v4, false));
 			}
-			if (ipv6_enable && length(r.v6) > 0 && !exists(declared_sets, r.set_v6)) {
+			if (length(r.v6) > 0 && !exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
 				push(out, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, r.v6, false));
 			}
@@ -1034,11 +1014,11 @@ function generate_rules(opts) {
 				push(out, format_set_block(r.set_ports, 'inet_service', interval_flags, r.ports, false));
 			}
 		} else if (r.match_type == 'ip_port') {
-			if (ipv4_enable && length(r.v4) > 0 && !exists(declared_sets, r.set_v4)) {
+			if (length(r.v4) > 0 && !exists(declared_sets, r.set_v4)) {
 				declared_sets[r.set_v4] = true;
 				push(out, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, r.v4, false));
 			}
-			if (ipv6_enable && length(r.v6) > 0 && !exists(declared_sets, r.set_v6)) {
+			if (length(r.v6) > 0 && !exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
 				push(out, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, r.v6, false));
 			}
@@ -1047,11 +1027,11 @@ function generate_rules(opts) {
 				push(out, format_set_block(r.set_ports, 'inet_service', interval_flags, r.ports, false));
 			}
 		} else if (r.match_type == 'domain' || r.match_type == 'domain_list') {
-			if (ipv4_enable && !exists(declared_sets, r.set_v4)) {
+			if (!exists(declared_sets, r.set_v4)) {
 				declared_sets[r.set_v4] = true;
 				push(out, format_set_block(r.set_v4, 'ipv4_addr', dom_flags, preserved_dom[r.set_v4] || [], false));
 			}
-			if (ipv6_enable && !exists(declared_sets, r.set_v6)) {
+			if (!exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
 				push(out, format_set_block(r.set_v6, 'ipv6_addr', dom_flags, preserved_dom[r.set_v6] || [], false));
 			}
@@ -1066,10 +1046,7 @@ function generate_rules(opts) {
 	let has_proxy_dev = false;
 	let has_block_dev = false;
 	for (let dr in dev_rules) {
-		let active_fam = (length(dr.macs) > 0) ||
-			(ipv4_enable && length(dr.v4) > 0) ||
-			(ipv6_enable && length(dr.v6) > 0);
-		if (!active_fam)
+		if (length(dr.macs) == 0 && length(dr.v4) == 0 && length(dr.v6) == 0)
 			continue;
 		if (dr.policy == 'proxy')
 			has_proxy_dev = true;
@@ -1082,16 +1059,13 @@ function generate_rules(opts) {
 
 	if (is_lockdown) {
 		if (need_traffic_eval) {
-			let lock_eval = [];
-			if (ipv4_enable)
-				push(lock_eval, '\t\tip daddr @fakeip_v4 counter name "lockdown_dropped" reject with icmpx type admin-prohibited');
-			if (ipv6_enable)
-				push(lock_eval, '\t\tip6 daddr @fakeip_v6 counter name "lockdown_dropped" reject with icmpx type admin-prohibited');
+			let lock_eval = [
+				'\t\tip daddr @fakeip_v4 counter name "lockdown_dropped" reject with icmpx type admin-prohibited',
+				'\t\tip6 daddr @fakeip_v6 counter name "lockdown_dropped" reject with icmpx type admin-prohibited'
+			];
 			for (let pfx in [ 'reserved', 'wan' ]) {
-				if (ipv4_enable)
-					push(lock_eval, sprintf('\t\tip daddr @%s_v4 return', pfx));
-				if (ipv6_enable)
-					push(lock_eval, sprintf('\t\tip6 daddr @%s_v6 return', pfx));
+				push(lock_eval, sprintf('\t\tip daddr @%s_v4 return', pfx));
+				push(lock_eval, sprintf('\t\tip6 daddr @%s_v6 return', pfx));
 			}
 
 			for (let r in acl_rules) {
@@ -1100,7 +1074,7 @@ function generate_rules(opts) {
 					l_verdict = 'return';
 				else if (r.policy == 'block')
 					l_verdict = 'counter name "acl_blocked" reject with icmpx type admin-prohibited';
-				emit_rule_matches(lock_eval, r, ipv4_enable, ipv6_enable, l_verdict);
+				emit_rule_matches(lock_eval, r, l_verdict);
 			}
 
 			if (default_policy == 'bypass')
@@ -1117,15 +1091,11 @@ function generate_rules(opts) {
 		push(out, '\tchain forward_lockdown {');
 		push(out, '\t\ttype filter hook forward priority filter - 1; policy accept;');
 		push(out, '\t\tiifname != @lan_ifaces return');
-		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 		push(out, '\t\tct status dnat return');
 		push(out, '\t\tct direction reply return');
-		if (ipv4_enable)
-			push(out, '\t\tip daddr @lan_v4 return');
-		if (ipv6_enable) {
-			push(out, '\t\tip6 daddr @lan_v6 return');
-			push(out, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
-		}
+		push(out, '\t\tip daddr @lan_v4 return');
+		push(out, '\t\tip6 daddr @lan_v6 return');
+		push(out, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
 
 		if (short_circuit_bypass) {
 			push(out, '\t\treturn');
@@ -1139,14 +1109,10 @@ function generate_rules(opts) {
 
 				for (let mac in dr.macs)
 					push(out, sprintf('\t\tether saddr %s %s', mac, d_verdict));
-				if (ipv4_enable) {
-					for (let ip4 in dr.v4)
-						push(out, sprintf('\t\tip saddr %s %s', ip4, d_verdict));
-				}
-				if (ipv6_enable) {
-					for (let ip6 in dr.v6)
-						push(out, sprintf('\t\tip6 saddr %s %s', ip6, d_verdict));
-				}
+				for (let ip4 in dr.v4)
+					push(out, sprintf('\t\tip saddr %s %s', ip4, d_verdict));
+				for (let ip6 in dr.v6)
+					push(out, sprintf('\t\tip6 saddr %s %s', ip6, d_verdict));
 			}
 
 			if (lan_mode == 'default_bypass')
@@ -1156,7 +1122,7 @@ function generate_rules(opts) {
 		}
 		push(out, '\t}');
 
-		if (net_ctx.topology == 'side' && ipv6_enable) {
+		if (net_ctx.topology == 'side') {
 			push(out, '');
 			push(out, '\tchain output_side_v6 {');
 			push(out, '\t\ttype filter hook output priority filter; policy accept;');
@@ -1171,8 +1137,8 @@ function generate_rules(opts) {
 	// === Running state: tproxy_redirect ===
 	let has_any_proxy = proxy_local || (need_traffic_eval && (
 		default_policy == 'proxy' ||
-		(ipv4_enable && length(fakeip_v4) > 0) ||
-		(ipv6_enable && length(fakeip_v6) > 0)
+		length(fakeip_v4) > 0 ||
+		length(fakeip_v6) > 0
 	));
 	let has_any_block = has_block_dev || (need_traffic_eval && default_policy == 'block');
 	if (need_traffic_eval) {
@@ -1185,28 +1151,21 @@ function generate_rules(opts) {
 	}
 
 	if (has_any_proxy) {
-		if (ipv4_enable) {
-			append_subchain(out, 'tproxy_udp_v4', [
-				sprintf('\t\tmeta nfproto ipv4 meta l4proto udp tproxy ip to :%d meta mark set %s counter name "udp_proxied" accept', tproxy_port, proxy_mark_hex),
-				'\t\tdrop'
-			]);
-		}
-		if (ipv6_enable) {
-			append_subchain(out, 'tproxy_udp_v6', [
-				sprintf('\t\tmeta nfproto ipv6 meta l4proto udp tproxy ip6 to :%d meta mark set %s counter name "udp_proxied" accept', tproxy_port, proxy_mark_hex),
-				'\t\tdrop'
-			]);
-		}
+		append_subchain(out, 'tproxy_udp_v4', [
+			sprintf('\t\tmeta nfproto ipv4 meta l4proto udp tproxy ip to :%d meta mark set %s counter name "udp_proxied" accept', tproxy_port, proxy_mark_hex),
+			'\t\tdrop'
+		]);
+		append_subchain(out, 'tproxy_udp_v6', [
+			sprintf('\t\tmeta nfproto ipv6 meta l4proto udp tproxy ip6 to :%d meta mark set %s counter name "udp_proxied" accept', tproxy_port, proxy_mark_hex),
+			'\t\tdrop'
+		]);
 
-		let mark_proxy_lines = [
-			'\t\tct mark set ct mark & 0xffffffcf | 0x20'
-		];
-		if (ipv4_enable)
-			push(mark_proxy_lines, '\t\tmeta l4proto udp meta nfproto ipv4 goto tproxy_udp_v4');
-		if (ipv6_enable)
-			push(mark_proxy_lines, '\t\tmeta l4proto udp meta nfproto ipv6 goto tproxy_udp_v6');
-		push(mark_proxy_lines, '\t\treturn');
-		append_subchain(out, 'acl_mark_proxy', mark_proxy_lines);
+		append_subchain(out, 'acl_mark_proxy', [
+			'\t\tct mark set ct mark & 0xffffffcf | 0x20',
+			'\t\tmeta l4proto udp meta nfproto ipv4 goto tproxy_udp_v4',
+			'\t\tmeta l4proto udp meta nfproto ipv6 goto tproxy_udp_v6',
+			'\t\treturn'
+		]);
 	}
 
 	let verdict_bypass = 'ct mark set ct mark & 0xffffffcf | 0x10 return';
@@ -1216,17 +1175,13 @@ function generate_rules(opts) {
 	if (need_traffic_eval) {
 		let eval_lines = [];
 		if (has_any_proxy) {
-			if (ipv4_enable)
-				push(eval_lines, sprintf('\t\tip daddr @fakeip_v4 %s', verdict_proxy));
-			if (ipv6_enable)
-				push(eval_lines, sprintf('\t\tip6 daddr @fakeip_v6 %s', verdict_proxy));
+			push(eval_lines, sprintf('\t\tip daddr @fakeip_v4 %s', verdict_proxy));
+			push(eval_lines, sprintf('\t\tip6 daddr @fakeip_v6 %s', verdict_proxy));
 		}
 
 		for (let pfx in [ 'reserved', 'wan' ]) {
-			if (ipv4_enable)
-				push(eval_lines, sprintf('\t\tip daddr @%s_v4 %s', pfx, verdict_bypass));
-			if (ipv6_enable)
-				push(eval_lines, sprintf('\t\tip6 daddr @%s_v6 %s', pfx, verdict_bypass));
+			push(eval_lines, sprintf('\t\tip daddr @%s_v4 %s', pfx, verdict_bypass));
+			push(eval_lines, sprintf('\t\tip6 daddr @%s_v6 %s', pfx, verdict_bypass));
 		}
 
 		for (let r in acl_rules) {
@@ -1235,7 +1190,7 @@ function generate_rules(opts) {
 				v = verdict_proxy;
 			else if (r.policy == 'block')
 				v = verdict_block;
-			emit_rule_matches(eval_lines, r, ipv4_enable, ipv6_enable, v);
+			emit_rule_matches(eval_lines, r, v);
 		}
 
 		if (default_policy == 'bypass')
@@ -1260,20 +1215,15 @@ function generate_rules(opts) {
 		push(out, '\tchain prerouting_dns {');
 		push(out, '\t\ttype nat hook prerouting priority dstnat + 1; policy accept;');
 		push(out, '\t\tiifname != @lan_ifaces return');
-		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 		push(out, '\t\tmeta l4proto != { tcp, udp } return');
 		push(out, '\t\tth dport != 53 return');
 		push(out, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
 		push(out, '\t\tct status dnat return');
 		push(out, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-		if (ipv4_enable) {
-			push(out, '\t\tip daddr @lan_v4 return');
-			push(out, '\t\tip daddr @reserved_v4 return');
-		}
-		if (ipv6_enable) {
-			push(out, '\t\tip6 daddr @lan_v6 return');
-			push(out, '\t\tip6 daddr @reserved_v6 return');
-		}
+		push(out, '\t\tip daddr @lan_v4 return');
+		push(out, '\t\tip daddr @reserved_v4 return');
+		push(out, '\t\tip6 daddr @lan_v6 return');
+		push(out, '\t\tip6 daddr @reserved_v6 return');
 
 		if (!need_traffic_eval) {
 			push(out, '\t\treturn');
@@ -1282,14 +1232,10 @@ function generate_rules(opts) {
 				let d_act = (dr.policy == 'proxy') ? 'goto prerouting_dns_hijack' : 'return';
 				for (let mac in dr.macs)
 					push(out, sprintf('\t\tether saddr %s %s', mac, d_act));
-				if (ipv4_enable) {
-					for (let ip4 in dr.v4)
-						push(out, sprintf('\t\tip saddr %s %s', ip4, d_act));
-				}
-				if (ipv6_enable) {
-					for (let ip6 in dr.v6)
-						push(out, sprintf('\t\tip6 saddr %s %s', ip6, d_act));
-				}
+				for (let ip4 in dr.v4)
+					push(out, sprintf('\t\tip saddr %s %s', ip4, d_act));
+				for (let ip6 in dr.v6)
+					push(out, sprintf('\t\tip6 saddr %s %s', ip6, d_act));
 			}
 			if (lan_mode == 'default_bypass') {
 				push(out, '\t\treturn');
@@ -1310,10 +1256,8 @@ function generate_rules(opts) {
 		if (has_any_block)
 			push(lan_proxy_lines, '\t\tct mark & 0x30 == 0x30 return');
 		if (has_any_proxy) {
-			if (ipv4_enable)
-				push(lan_proxy_lines, '\t\tct mark & 0x30 == 0x20 meta l4proto udp meta nfproto ipv4 goto tproxy_udp_v4');
-			if (ipv6_enable)
-				push(lan_proxy_lines, '\t\tct mark & 0x30 == 0x20 meta l4proto udp meta nfproto ipv6 goto tproxy_udp_v6');
+			push(lan_proxy_lines, '\t\tct mark & 0x30 == 0x20 meta l4proto udp meta nfproto ipv4 goto tproxy_udp_v4');
+			push(lan_proxy_lines, '\t\tct mark & 0x30 == 0x20 meta l4proto udp meta nfproto ipv6 goto tproxy_udp_v6');
 			push(lan_proxy_lines, '\t\tct mark & 0x30 == 0x20 return');
 		}
 		push(lan_proxy_lines, '\t\tgoto acl_traffic_eval');
@@ -1324,13 +1268,10 @@ function generate_rules(opts) {
 	push(out, '');
 	push(out, '\tchain prerouting_acl {');
 	push(out, '\t\ttype filter hook prerouting priority dstnat + 2; policy accept;');
-	append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 
 	if (proxy_local) {
-		if (ipv4_enable)
-			push(out, sprintf('\t\tiifname "lo" meta l4proto udp meta mark %s meta nfproto ipv4 goto tproxy_udp_v4', proxy_mark_hex));
-		if (ipv6_enable)
-			push(out, sprintf('\t\tiifname "lo" meta l4proto udp meta mark %s meta nfproto ipv6 goto tproxy_udp_v6', proxy_mark_hex));
+		push(out, sprintf('\t\tiifname "lo" meta l4proto udp meta mark %s meta nfproto ipv4 goto tproxy_udp_v4', proxy_mark_hex));
+		push(out, sprintf('\t\tiifname "lo" meta l4proto udp meta mark %s meta nfproto ipv6 goto tproxy_udp_v6', proxy_mark_hex));
 	}
 
 	push(out, '\t\tiifname != @lan_ifaces return');
@@ -1338,14 +1279,10 @@ function generate_rules(opts) {
 	push(out, '\t\tct status dnat return');
 	push(out, '\t\tct direction reply return');
 	push(out, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-	if (ipv4_enable) {
-		push(out, '\t\tip daddr @lan_v4 return');
-		push(out, '\t\tmeta l4proto icmp icmp type { 3, 11, 12 } return');
-	}
-	if (ipv6_enable) {
-		push(out, '\t\tip6 daddr @lan_v6 return');
-		push(out, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
-	}
+	push(out, '\t\tip daddr @lan_v4 return');
+	push(out, '\t\tmeta l4proto icmp icmp type { 3, 11, 12 } return');
+	push(out, '\t\tip6 daddr @lan_v6 return');
+	push(out, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
 
 	if (short_circuit_bypass) {
 		push(out, '\t\t' + verdict_bypass);
@@ -1359,14 +1296,10 @@ function generate_rules(opts) {
 
 			for (let mac in dr.macs)
 				push(out, sprintf('\t\tether saddr %s %s', mac, d_act));
-			if (ipv4_enable) {
-				for (let ip4 in dr.v4)
-					push(out, sprintf('\t\tip saddr %s %s', ip4, d_act));
-			}
-			if (ipv6_enable) {
-				for (let ip6 in dr.v6)
-					push(out, sprintf('\t\tip6 saddr %s %s', ip6, d_act));
-			}
+			for (let ip4 in dr.v4)
+				push(out, sprintf('\t\tip saddr %s %s', ip4, d_act));
+			for (let ip6 in dr.v6)
+				push(out, sprintf('\t\tip6 saddr %s %s', ip6, d_act));
 		}
 
 		if (lan_mode == 'default_bypass')
@@ -1384,14 +1317,11 @@ function generate_rules(opts) {
 		push(out, '\t\treturn');
 	} else {
 		push(out, '\t\tiifname != @lan_ifaces return');
-		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 		push(out, '\t\tmeta l4proto != tcp return');
 		push(out, '\t\tct status dnat return');
 		push(out, '\t\tct mark & 0x30 != 0x20 return');
-		if (ipv4_enable)
-			push(out, sprintf('\t\tmeta nfproto ipv4 meta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port));
-		if (ipv6_enable)
-			push(out, sprintf('\t\tmeta nfproto ipv6 meta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port));
+		push(out, sprintf('\t\tmeta nfproto ipv4 meta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port));
+		push(out, sprintf('\t\tmeta nfproto ipv6 meta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port));
 	}
 	push(out, '\t}');
 
@@ -1400,12 +1330,11 @@ function generate_rules(opts) {
 		push(out, '');
 		push(out, '\tchain forward_acl {');
 		push(out, '\t\ttype filter hook forward priority filter - 1; policy accept;');
-		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 		if (need_traffic_eval && has_any_proxy) {
 			push(out, '\t\tct mark & 0x30 == 0x20 ct direction original ct state related drop');
-			if (ipv4_enable && length(fakeip_v4) > 0)
+			if (length(fakeip_v4) > 0)
 				push(out, '\t\tct mark & 0x30 == 0x20 ip daddr @fakeip_v4 reject with icmpx type admin-prohibited');
-			if (ipv6_enable && length(fakeip_v6) > 0)
+			if (length(fakeip_v6) > 0)
 				push(out, '\t\tct mark & 0x30 == 0x20 ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited');
 			push(out, '\t\tct mark & 0x30 == 0x20 meta l4proto tcp reject with tcp reset');
 			push(out, '\t\tct mark & 0x30 == 0x20 meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
@@ -1437,7 +1366,7 @@ function generate_rules(opts) {
 			}
 		}
 		if (type(raw_direct_dns) == 'string')
-			acl_direct_dns = sanitize_host_ip(raw_direct_dns, ipv4_enable, ipv6_enable);
+			acl_direct_dns = sanitize_host_ip(raw_direct_dns);
 
 		let out_tcp_redir = sprintf('meta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port);
 		push(out, '');
@@ -1448,18 +1377,13 @@ function generate_rules(opts) {
 		if (skgid != null)
 			push(out, sprintf('\t\tmeta skgid %d return', skgid));
 		push(out, '\t\toifname "lo" return');
-		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 		push(out, '\t\tct status dnat return');
 		push(out, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-		if (ipv4_enable)
-			push(out, sprintf('\t\tip daddr @fakeip_v4 %s', out_tcp_redir));
-		if (ipv6_enable)
-			push(out, sprintf('\t\tip6 daddr @fakeip_v6 %s', out_tcp_redir));
+		push(out, sprintf('\t\tip daddr @fakeip_v4 %s', out_tcp_redir));
+		push(out, sprintf('\t\tip6 daddr @fakeip_v6 %s', out_tcp_redir));
 		for (let pfx in [ 'reserved', 'lan', 'wan' ]) {
-			if (ipv4_enable)
-				push(out, sprintf('\t\tip daddr @%s_v4 return', pfx));
-			if (ipv6_enable)
-				push(out, sprintf('\t\tip6 daddr @%s_v6 return', pfx));
+			push(out, sprintf('\t\tip daddr @%s_v4 return', pfx));
+			push(out, sprintf('\t\tip6 daddr @%s_v6 return', pfx));
 		}
 		if (acl_direct_dns) {
 			if (acl_direct_dns.family == 4)
@@ -1469,15 +1393,13 @@ function generate_rules(opts) {
 		}
 		for (let r in acl_rules) {
 			let v = (r.policy == 'bypass') ? 'return' : out_tcp_redir;
-			emit_output_rule_matches(out, r, 'tcp', ipv4_enable, ipv6_enable, v, v);
+			emit_output_rule_matches(out, r, 'tcp', v, v);
 		}
 		if (default_policy == 'bypass') {
 			push(out, '\t\treturn');
 		} else {
-			if (ipv4_enable)
-				push(out, sprintf('\t\tmeta nfproto ipv4 %s', out_tcp_redir));
-			if (ipv6_enable)
-				push(out, sprintf('\t\tmeta nfproto ipv6 %s', out_tcp_redir));
+			push(out, sprintf('\t\tmeta nfproto ipv4 %s', out_tcp_redir));
+			push(out, sprintf('\t\tmeta nfproto ipv6 %s', out_tcp_redir));
 		}
 		push(out, '\t}');
 
@@ -1490,27 +1412,20 @@ function generate_rules(opts) {
 		if (skgid != null)
 			push(out, sprintf('\t\tmeta skgid %d return', skgid));
 		push(out, '\t\toifname "lo" return');
-		append_nfproto_guard(out, ipv4_enable, ipv6_enable);
 		push(out, '\t\tct status dnat return');
 		push(out, '\t\tct direction reply return');
 		push(out, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-		if (ipv4_enable)
-			push(out, '\t\tmeta nfproto ipv4 udp sport 68 udp dport 67 return');
-		if (ipv6_enable)
-			push(out, '\t\tmeta nfproto ipv6 udp sport 546 udp dport 547 return');
+		push(out, '\t\tmeta nfproto ipv4 udp sport 68 udp dport 67 return');
+		push(out, '\t\tmeta nfproto ipv6 udp sport 546 udp dport 547 return');
 		push(out, '\t\tudp dport 123 return');
 		push(out, '\t\tct mark & 0x30 == 0x10 return');
 		if (default_policy != 'bypass' || length(acl_rules) > 0)
 			push(out, sprintf('\t\tct mark & 0x30 == 0x20 meta mark set %s accept', proxy_mark_hex));
-		if (ipv4_enable)
-			push(out, sprintf('\t\tip daddr @fakeip_v4 %s', out_udp_proxy));
-		if (ipv6_enable)
-			push(out, sprintf('\t\tip6 daddr @fakeip_v6 %s', out_udp_proxy));
+		push(out, sprintf('\t\tip daddr @fakeip_v4 %s', out_udp_proxy));
+		push(out, sprintf('\t\tip6 daddr @fakeip_v6 %s', out_udp_proxy));
 		for (let pfx in [ 'reserved', 'lan', 'wan' ]) {
-			if (ipv4_enable)
-				push(out, sprintf('\t\tip daddr @%s_v4 %s', pfx, verdict_bypass));
-			if (ipv6_enable)
-				push(out, sprintf('\t\tip6 daddr @%s_v6 %s', pfx, verdict_bypass));
+			push(out, sprintf('\t\tip daddr @%s_v4 %s', pfx, verdict_bypass));
+			push(out, sprintf('\t\tip6 daddr @%s_v6 %s', pfx, verdict_bypass));
 		}
 		if (acl_direct_dns) {
 			if (acl_direct_dns.family == 4)
@@ -1520,20 +1435,18 @@ function generate_rules(opts) {
 		}
 		for (let r in acl_rules) {
 			let v = (r.policy == 'bypass') ? verdict_bypass : out_udp_proxy;
-			emit_output_rule_matches(out, r, 'udp', ipv4_enable, ipv6_enable, v, v);
+			emit_output_rule_matches(out, r, 'udp', v, v);
 		}
 		if (default_policy == 'bypass') {
 			push(out, '\t\t' + verdict_bypass);
 		} else {
-			if (ipv4_enable)
-				push(out, sprintf('\t\tmeta nfproto ipv4 %s', out_udp_proxy));
-			if (ipv6_enable)
-				push(out, sprintf('\t\tmeta nfproto ipv6 %s', out_udp_proxy));
+			push(out, sprintf('\t\tmeta nfproto ipv4 %s', out_udp_proxy));
+			push(out, sprintf('\t\tmeta nfproto ipv6 %s', out_udp_proxy));
 		}
 		push(out, '\t}');
 	}
 
-	if (net_ctx.topology == 'side' && ipv6_enable) {
+	if (net_ctx.topology == 'side') {
 		push(out, '');
 		push(out, '\tchain output_side_v6 {');
 		push(out, '\t\ttype filter hook output priority filter; policy accept;');
@@ -1776,19 +1689,14 @@ function replay_rules_file(file_path, opts) {
 
 function collect_target_dom_sets(options) {
 	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let g = uci_cfg?.global || {};
-	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
-	if (!ipv4_enable && !ipv6_enable)
-		ipv4_enable = true;
 
 	let acl_rules = parse_access_rules(uci_cfg, options);
 	let needed = [];
 	for (let r in acl_rules) {
 		if (r.match_type == 'domain' || r.match_type == 'domain_list') {
-			if (ipv4_enable && r.set_v4)
+			if (r.set_v4)
 				push_unique(needed, r.set_v4);
-			if (ipv6_enable && r.set_v6)
+			if (r.set_v6)
 				push_unique(needed, r.set_v6);
 		}
 	}
@@ -2471,7 +2379,6 @@ function check_fw4_lan_input(uci_cfg, opts) {
 	let g = nimbus_uci?.global || {};
 	let d = nimbus_uci?.dns || {};
 	let topology = (g.topology == 'side') ? 'side' : 'main';
-	let ipv6_enable = (g.ipv6_enable != '0');
 	let lan_names = to_list(g.lan_interfaces, [ 'lan' ]);
 	let net_ctx = resolve_network_context(nimbus_uci, options);
 	let fw_uci = options.firewall_uci || common.uci_get_all('firewall', options.uci_confdir, options.uci_savedir);
@@ -2582,7 +2489,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 	}
 
 	let hijack_lan_dns = (d.hijack_lan_dns == '1' || d.hijack_lan_dns === 1 || d.hijack_lan_dns === true);
-	if (hijack_lan_dns && ipv6_enable && length(net_ctx.lan_v6) == 0) {
+	if (hijack_lan_dns && common.has_kernel_ipv6(options) && length(net_ctx.lan_v6) == 0) {
 		let dhcp_uci = options.dhcp_uci || common.uci_get_all('dhcp', options.uci_confdir, options.uci_savedir);
 		if (type(dhcp_uci) == 'object') {
 			for (let k, sec in dhcp_uci) {
@@ -2591,7 +2498,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 						continue;
 					if (sec.localservice != '0') {
 						push(warnings,
-							'dns.hijack_lan_dns="1" with ipv6_enable="1" while LAN has no IPv6 prefix and dnsmasq localservice="1": hijacked IPv6 GUA DNS queries may be dropped by dnsmasq unless LAN has an IPv6 prefix or localservice is set to 0'
+							'dns.hijack_lan_dns="1" while LAN has no IPv6 prefix and dnsmasq localservice="1": hijacked IPv6 GUA DNS queries may be dropped by dnsmasq unless LAN has an IPv6 prefix or localservice is set to 0'
 						);
 					}
 					break;

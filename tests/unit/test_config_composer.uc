@@ -54,8 +54,6 @@ function make_composer_uci(active_id) {
 			fail_open: '0',
 			lan_interfaces: [ 'lan' ],
 			wan_interfaces: [ 'wan', 'wan6' ],
-			ipv4_enable: '1',
-			ipv6_enable: '1',
 			proxy_local: '0',
 			log_level: 'warn',
 			active_profile: active_id ?? 'main_comp'

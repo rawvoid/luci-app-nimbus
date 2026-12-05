@@ -86,10 +86,7 @@ function parse_route_params(uci_cfg, opts) {
 	let route_table = '' + route_table_int;
 	let rule_prio = '' + (options.rule_prio ?? common.RULE_PRIO_PROXY);
 
-	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
-	if (!ipv4_enable && !ipv6_enable)
-		ipv4_enable = true;
+	let kernel_ipv6 = common.has_kernel_ipv6(options);
 
 	let topology = ((options.topology ?? g.topology ?? 'main') == 'side') ? 'side' : 'main';
 	let lan_ifaces = [];
@@ -100,8 +97,7 @@ function parse_route_params(uci_cfg, opts) {
 		proxy_mark: proxy_mark,
 		route_table: route_table,
 		rule_prio: rule_prio,
-		ipv4_enable: ipv4_enable,
-		ipv6_enable: ipv6_enable,
+		kernel_ipv6: kernel_ipv6,
 		topology: topology,
 		lan_ifaces: lan_ifaces
 	};
@@ -281,18 +277,11 @@ function setup_routes(opts) {
 	let prev_table = read_saved_route_table(state_path);
 	let commands = [];
 
-	// Configure active table first (route BEFORE rule, avoiding deleting already-matching rules on reload)
-	for (let fam in [ '-4', '-6' ]) {
-		let enabled = (fam == '-4') ? params.ipv4_enable : params.ipv6_enable;
-		let default_cidr = (fam == '-4') ? '0.0.0.0/0' : '::/0';
+	let fams = params.kernel_ipv6 ? [ '-4', '-6' ] : [ '-4' ];
 
-		if (!enabled) {
-			delete_table_rules_loop(ip_bin, fam, params.route_table, options);
-			push(commands, [ ip_bin, fam, 'rule', 'del', 'lookup', params.route_table ]);
-			run_ip_cmd([ ip_bin, fam, 'route', 'flush', 'table', params.route_table ], options);
-			push(commands, [ ip_bin, fam, 'route', 'flush', 'table', params.route_table ]);
-			continue;
-		}
+	// Configure active table first (route BEFORE rule, avoiding deleting already-matching rules on reload)
+	for (let fam in fams) {
+		let default_cidr = (fam == '-4') ? '0.0.0.0/0' : '::/0';
 
 		let route_cmd = [
 			ip_bin, fam, 'route', 'replace',
@@ -344,7 +333,7 @@ function setup_routes(opts) {
 
 	// Clean up previous route_table AFTER new table is active so table switches have zero leak window
 	if (prev_table != null && prev_table != params.route_table) {
-		for (let fam in [ '-4', '-6' ]) {
+		for (let fam in fams) {
 			delete_table_rules_loop(ip_bin, fam, prev_table, options);
 			push(commands, [ ip_bin, fam, 'rule', 'del', 'lookup', prev_table ]);
 			let fl_cmd = [ ip_bin, fam, 'route', 'flush', 'table', prev_table ];
@@ -384,12 +373,13 @@ function cleanup_routes(opts) {
 	let prev_table = read_saved_route_table(state_path);
 	let commands = [];
 
+	let fams = params.kernel_ipv6 ? [ '-4', '-6' ] : [ '-4' ];
 	let tables = [ params.route_table ];
 	if (prev_table != null && prev_table != params.route_table)
 		push(tables, prev_table);
 
 	for (let tbl in tables) {
-		for (let fam in [ '-4', '-6' ]) {
+		for (let fam in fams) {
 			delete_table_rules_loop(ip_bin, fam, tbl, options);
 			push(commands, [ ip_bin, fam, 'rule', 'del', 'lookup', tbl ]);
 
@@ -419,16 +409,14 @@ function ensure_routes(opts) {
 	let needs_repair = false;
 	let exact_re = build_rule_match_re(params.proxy_mark, params.route_table);
 
-	if (params.ipv4_enable) {
-		let r_rule4 = run_ip_cmd([ ip_bin, '-4', 'rule', 'show' ], options);
-		let r_rt4 = run_ip_cmd([ ip_bin, '-4', 'route', 'show', 'table', params.route_table ], options);
-		if (r_rule4.rc != 0 || !match(r_rule4.output, exact_re) ||
-			r_rt4.rc != 0 || index(r_rt4.output, 'local') < 0) {
-			needs_repair = true;
-		}
+	let r_rule4 = run_ip_cmd([ ip_bin, '-4', 'rule', 'show' ], options);
+	let r_rt4 = run_ip_cmd([ ip_bin, '-4', 'route', 'show', 'table', params.route_table ], options);
+	if (r_rule4.rc != 0 || !match(r_rule4.output, exact_re) ||
+		r_rt4.rc != 0 || index(r_rt4.output, 'local') < 0) {
+		needs_repair = true;
 	}
 
-	if (!needs_repair && params.ipv6_enable) {
+	if (!needs_repair && params.kernel_ipv6) {
 		let r_rule6 = run_ip_cmd([ ip_bin, '-6', 'rule', 'show' ], options);
 		let r_rt6 = run_ip_cmd([ ip_bin, '-6', 'route', 'show', 'table', params.route_table ], options);
 		let rt6_ok = (r_rt6.rc == 0 && index(r_rt6.output, 'local') >= 0);

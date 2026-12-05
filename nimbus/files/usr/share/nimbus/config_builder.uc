@@ -154,7 +154,7 @@ function is_ipv4_loopback_reachable(addr) {
 	return (addr == '127.0.0.1' || addr == '0.0.0.0' || addr == '::');
 }
 
-function validate_upstream_ip(raw_ip, own_ips, ipv6_enable, ipv4_enable) {
+function validate_upstream_ip(raw_ip, own_ips, kernel_ipv6) {
 	if (type(raw_ip) != 'string')
 		return null;
 	let s = trim(raw_ip);
@@ -166,8 +166,6 @@ function validate_upstream_ip(raw_ip, own_ips, ipv6_enable, ipv4_enable) {
 		return null;
 
 	if (length(bytes) == 4) {
-		if (ipv4_enable === false)
-			return null;
 		if (bytes[0] == 0 || bytes[0] == 127 || bytes[0] >= 224)
 			return null;
 		if (bytes[0] == 169 && bytes[1] == 254)
@@ -179,7 +177,7 @@ function validate_upstream_ip(raw_ip, own_ips, ipv6_enable, ipv4_enable) {
 	}
 
 	if (length(bytes) == 16) {
-		if (!ipv6_enable)
+		if (kernel_ipv6 === false)
 			return null;
 		let all_zero = true;
 		for (let i = 0; i < 15; i++) {
@@ -258,8 +256,7 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	let options = opts || {};
 	let g = uci_cfg?.global || {};
 	let topology = (g.topology == 'side') ? 'side' : 'main';
-	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
+	let kernel_ipv6 = common.has_kernel_ipv6(options);
 	let lan_names = to_name_list(g.lan_interfaces, [ 'lan' ]);
 	let wan_names = to_name_list(g.wan_interfaces, [ 'wan', 'wan6' ]);
 
@@ -406,7 +403,7 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	let safe_v6 = [];
 	let iface_by_ip = {};
 	for (let cand in candidates) {
-		let v = validate_upstream_ip(cand.ip, own_ips, ipv6_enable, ipv4_enable);
+		let v = validate_upstream_ip(cand.ip, own_ips, kernel_ipv6);
 		if (!v)
 			continue;
 		if (!exists(iface_by_ip, v.ip) && cand.iface)
@@ -898,18 +895,12 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 	if (type(fakeip) != 'object')
 		return out;
 
-	let g = uci_cfg?.global || {};
 	let d = uci_cfg?.dns || {};
 	let acc = uci_cfg?.access || {};
 
-	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
-	if (!ipv4_enable && !ipv6_enable)
-		ipv4_enable = true;
-
 	let fip4 = (type(fakeip.ipv4) == 'array') ? fakeip.ipv4 : [];
 	let fip6 = (type(fakeip.ipv6) == 'array') ? fakeip.ipv6 : [];
-	let has_active_fakeip = (ipv4_enable && length(fip4) > 0) || (ipv6_enable && length(fip6) > 0);
+	let has_active_fakeip = (length(fip4) > 0) || (length(fip6) > 0);
 	if (!has_active_fakeip)
 		return out;
 
@@ -976,10 +967,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	if (proxy_mode != 'tproxy_redirect')
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('unsupported proxy_mode "%s" in v1.0', '' + proxy_mode));
 
-	let ipv4_enable = (g.ipv4_enable != '0');
-	let ipv6_enable = (g.ipv6_enable != '0');
-	if (!ipv4_enable && !ipv6_enable)
-		return fail(common.ERR_VALIDATE_FAILED, 'global.ipv4_enable and global.ipv6_enable cannot both be 0');
+	let kernel_ipv6 = common.has_kernel_ipv6(options);
 
 	let outbound_mark = common.hex_u32_parse(p.outbound_mark ?? common.DEFAULT_OUTBOUND_MARK);
 	if (outbound_mark == null)
@@ -1051,7 +1039,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	}
 
 	// Step 3: transparent inbound reuse / auto-fill & tun conflict isolation
-	let default_listen = ipv6_enable ? '::' : '0.0.0.0';
+	let default_listen = kernel_ipv6 ? '::' : '0.0.0.0';
 	let raw_inbounds = (type(cfg.inbounds) == 'array') ? cfg.inbounds : [];
 	let surviving_inbounds = [];
 	let stripped_tags = [];
@@ -1117,14 +1105,11 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			push(warnings, sprintf('redirect inbound "%s" loopback listen "%s" rewritten to "%s"',
 				redirect_tag, r_inb.listen, default_listen));
 			r_inb.listen = default_listen;
-		} else if (!ipv6_enable && is_ipv6_listen(r_inb.listen)) {
-			push(warnings, sprintf('redirect inbound "%s" listens on IPv6 "%s" while ipv6_enable=0; binding may fail on IPv6-disabled kernels',
+		} else if (!kernel_ipv6 && is_ipv6_listen(r_inb.listen)) {
+			push(warnings, sprintf('redirect inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
 				redirect_tag, r_inb.listen));
-		} else if (!ipv4_enable && r_inb.listen == '0.0.0.0') {
-			push(warnings, sprintf('redirect inbound "%s" listens on "0.0.0.0" while ipv4_enable=0; IPv6 TCP redirect is not covered',
-				redirect_tag));
-		} else if (ipv6_enable && r_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'redirect', redir_idx, r_port)) {
-			push(warnings, sprintf('redirect inbound "%s" listens on "0.0.0.0" while ipv6_enable=1; IPv6 TCP redirect is not covered',
+		} else if (kernel_ipv6 && r_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'redirect', redir_idx, r_port)) {
+			push(warnings, sprintf('redirect inbound "%s" listens on "0.0.0.0"; IPv6 TCP redirect is not covered',
 				redirect_tag));
 		} else if (proxy_local && !is_wildcard_listen(r_inb.listen)) {
 			push(warnings, sprintf('redirect inbound "%s" binds specific address "%s" while global.proxy_local="1"; router-local TCP redirect to loopback may fail',
@@ -1175,14 +1160,11 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			push(warnings, sprintf('tproxy inbound "%s" loopback listen "%s" rewritten to "%s"',
 				tproxy_tag, t_inb.listen, default_listen));
 			t_inb.listen = default_listen;
-		} else if (!ipv6_enable && is_ipv6_listen(t_inb.listen)) {
-			push(warnings, sprintf('tproxy inbound "%s" listens on IPv6 "%s" while ipv6_enable=0; binding may fail on IPv6-disabled kernels',
+		} else if (!kernel_ipv6 && is_ipv6_listen(t_inb.listen)) {
+			push(warnings, sprintf('tproxy inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
 				tproxy_tag, t_inb.listen));
-		} else if (!ipv4_enable && t_inb.listen == '0.0.0.0') {
-			push(warnings, sprintf('tproxy inbound "%s" listens on "0.0.0.0" while ipv4_enable=0; IPv6 UDP tproxy is not covered',
-				tproxy_tag));
-		} else if (ipv6_enable && t_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'tproxy', tp_idx, t_port)) {
-			push(warnings, sprintf('tproxy inbound "%s" listens on "0.0.0.0" while ipv6_enable=1; IPv6 UDP tproxy is not covered',
+		} else if (kernel_ipv6 && t_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'tproxy', tp_idx, t_port)) {
+			push(warnings, sprintf('tproxy inbound "%s" listens on "0.0.0.0"; IPv6 UDP tproxy is not covered',
 				tproxy_tag));
 		} else if (!is_wildcard_listen(t_inb.listen)) {
 			push(warnings, sprintf('tproxy inbound "%s" binds specific address "%s"; nftables tproxy requires wildcard "::" or "0.0.0.0" listen',
@@ -1393,8 +1375,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	if (!fakeip_res.ok)
 		return fail(common.ERR_VALIDATE_FAILED, fakeip_res.error, warnings);
 
-	let has_active_fakeip = (ipv4_enable && length(fakeip_res.ipv4) > 0) ||
-		(ipv6_enable && length(fakeip_res.ipv6) > 0);
+	let has_active_fakeip = (length(fakeip_res.ipv4) > 0) || (length(fakeip_res.ipv6) > 0);
 	if (has_active_fakeip) {
 		if (dns_mode == 'dnsmasq_singbox' && !proxy_local) {
 			push(warnings,
@@ -1402,8 +1383,6 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			);
 		}
 		for (let w in compute_fakeip_acl_warnings(uci_cfg, fakeip_res, {
-			ipv4_enable: ipv4_enable,
-			ipv6_enable: ipv6_enable,
 			dns_mode: dns_mode
 		})) {
 			push(warnings, w);
@@ -1547,7 +1526,8 @@ function build_config(opts) {
 		resolv_auto_path: options.resolv_auto_path,
 		ubus_dump: options.ubus_dump,
 		skip_ubus: options.skip_ubus,
-		skip_network_uci: options.skip_network_uci
+		skip_network_uci: options.skip_network_uci,
+		kernel_ipv6: options.kernel_ipv6
 	});
 	if (!tr.ok) {
 		if (length(stage_a_warnings) > 0)

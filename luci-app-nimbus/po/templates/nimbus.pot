@@ -2108,15 +2108,6 @@ msgstr ""
 msgid "Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology."
 msgstr ""
 
-msgid "Enable IPv4 Proxy"
-msgstr ""
-
-msgid "Enable IPv6 Proxy"
-msgstr ""
-
-msgid "IPv4 and IPv6 proxy cannot both be disabled."
-msgstr ""
-
 msgid "Proxy Router Outbound Traffic"
 msgstr ""
 

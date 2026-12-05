@@ -41,8 +41,6 @@
 | `fail_open` | `bool` | `'0'` | `'0'`, `'1'` | `'0'`=内核异常/崩溃时切入 Lockdown 阻断原本走代理的 LAN 转发（保留直连规则放行、阻断规则拒绝及路由器管理流量）；`'1'`=异常时清表回落直连 |
 | `lan_interfaces` | `list(string)` | `['lan']` | OpenWrt `network` 逻辑接口名列表 | 代理覆盖的 LAN 接口 |
 | `wan_interfaces` | `list(string)` | `['wan', 'wan6']` | OpenWrt `network` 逻辑接口名列表 | `topology='main'` 时使用，提取公网 IPv4/IPv6 加入 `wan_v4`/`wan_v6` 绕行 |
-| `ipv4_enable` | `bool` | `'1'` | `'0'`, `'1'` | 启用 IPv4 透明代理 |
-| `ipv6_enable` | `bool` | `'1'` | `'0'`, `'1'` | 启用 IPv6 透明代理 |
 | `proxy_local` | `bool` | `'0'` | `'0'`, `'1'` | 是否代理路由器本机出站流量（`output` 链；开启后启用 `SO_MARK` + `meta skgid` 双防环路、DHCP/NTP 豁免与 `ct mark` 快速路径；仅参考目标 IP/域名的直连与代理分流，不受局域网设备控制、端口过滤及阻断规则影响） |
 | `log_level` | `enum` | `'warn'` | `'trace'`, `'debug'`, `'info'`, `'warn'`, `'error'`, `'fatal'`, `'panic'` | 覆写运行期 `sing-box` 日志级别 |
 | `gomemlimit` | `string` | `'auto'` | `'auto'` 或 Go 内存格式（如 `'128MiB'`） | 注入 `GOMEMLIMIT`；`'auto'` 按 `min(MemTotal * 0.4, 256MiB)`（下限 `32MiB`）计算 |
@@ -192,8 +190,6 @@ config main 'global'
 	list lan_interfaces 'lan'
 	list wan_interfaces 'wan'
 	list wan_interfaces 'wan6'
-	option ipv4_enable '1'
-	option ipv6_enable '1'
 	option proxy_local '0'
 	option log_level 'warn'
 	option gomemlimit 'auto'
@@ -281,13 +277,12 @@ config access_rule 'rule_cn_ipv6'
 
 ## 4. 跨字段校验约束
 
-1. **双栈至少启用一项**：`global.ipv4_enable` 与 `global.ipv6_enable` 不可同时为 `'0'`。
-2. **端口不冲突**：`proxy.redirect_port`、`proxy.tproxy_port`（以及 `dns.mode='dnsmasq_singbox'` 时的 `dns.singbox_dns_port`）两两不可相同。
-3. **标记不冲突**：`proxy.outbound_mark` 与 `proxy.proxy_mark` 必须为不同的非零 32 位整数。
-4. **自定义 DNS 非空**：`dns.mode='dnsmasq_custom'` 时，`dns.custom_servers` 至少包含 1 条合法上游。
-5. **列表源完整性与引用保护**：`list_source.type='url'` 时 `url` 必填；`type='local'` 时 `filename` 必填且各本地列表 `filename` 不可重复；正在被任意 `access_rule`（`list_id`）引用的 `list_source` 不可删除（返回 `E_CONFLICT`），亦不可修改 `format` 导致与引用规则 `proto` 冲突。
-6. **流量规则完整性**：`access_rule` 按 `match_type` 强制校验必填字段（`ip` 需 `ips`，`port` 需 `ports`，`ip_port` 需 `ips` + `ports`，`domain` 需 `domains` 且 `proto='all'`，`list` 需已存在的 `list_id` 且当目标为 `domain` 源时 `proto='all'`）。
-7. **设备条目完整**：`lan_device` 必须至少填写合法 `mac` 或 `ip` 之一。
-8. **配置与订阅完整性**：`profile.type='subscription'` 时 `url` 必填；各 `profile.filename` 不可重复；各 `composer.filename` 不可重复；正在被设为 `global.active_profile` 的 `profile` 不可关闭 `as_config`。
-9. **启动前置校验**：`global.enabled='1'` 时，`core.bin_dir` 下对应当前激活槽位 `core.channel` 的 `sing-box-<channel>` 二进制必须有效可执行，且 `global.active_profile` 必须指向有效的 `config composer` 或已启用 `as_config='1'` 的 `config profile`，其合成结果必须通过 `sing-box check`；不满足则按 `fail_open` 策略处理并写入错误原因至 `/var/run/nimbus/state.json`。
-10. **运行期合成碰撞校验**：`config_builder.uc` 合成配置时校验 `effective_outbound_mark != proxy.proxy_mark`，并检测自动注入入站端口与用户配置中已有入站监听端口之间不存在碰撞冲突。
+1. **端口不冲突**：`proxy.redirect_port`、`proxy.tproxy_port`（以及 `dns.mode='dnsmasq_singbox'` 时的 `dns.singbox_dns_port`）两两不可相同。
+2. **标记不冲突**：`proxy.outbound_mark` 与 `proxy.proxy_mark` 必须为不同的非零 32 位整数。
+3. **自定义 DNS 非空**：`dns.mode='dnsmasq_custom'` 时，`dns.custom_servers` 至少包含 1 条合法上游。
+4. **列表源完整性与引用保护**：`list_source.type='url'` 时 `url` 必填；`type='local'` 时 `filename` 必填且各本地列表 `filename` 不可重复；正在被任意 `access_rule`（`list_id`）引用的 `list_source` 不可删除（返回 `E_CONFLICT`），亦不可修改 `format` 导致与引用规则 `proto` 冲突。
+5. **流量规则完整性**：`access_rule` 按 `match_type` 强制校验必填字段（`ip` 需 `ips`，`port` 需 `ports`，`ip_port` 需 `ips` + `ports`，`domain` 需 `domains` 且 `proto='all'`，`list` 需已存在的 `list_id` 且当目标为 `domain` 源时 `proto='all'`）。
+6. **设备条目完整**：`lan_device` 必须至少填写合法 `mac` 或 `ip` 之一。
+7. **配置与订阅完整性**：`profile.type='subscription'` 时 `url` 必填；各 `profile.filename` 不可重复；各 `composer.filename` 不可重复；正在被设为 `global.active_profile` 的 `profile` 不可关闭 `as_config`。
+8. **启动前置校验**：`global.enabled='1'` 时，`core.bin_dir` 下对应当前激活槽位 `core.channel` 的 `sing-box-<channel>` 二进制必须有效可执行，且 `global.active_profile` 必须指向有效的 `config composer` 或已启用 `as_config='1'` 的 `config profile`，其合成结果必须通过 `sing-box check`；不满足则按 `fail_open` 策略处理并写入错误原因至 `/var/run/nimbus/state.json`。
+9. **运行期合成碰撞校验**：`config_builder.uc` 合成配置时校验 `effective_outbound_mark != proxy.proxy_mark`，并检测自动注入入站端口与用户配置中已有入站监听端口之间不存在碰撞冲突。

@@ -49,8 +49,7 @@ let res_dual = route.setup_routes({
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
 	topology: 'main',
-	ipv4_enable: '1',
-	ipv6_enable: '1',
+	kernel_ipv6: true,
 	proxy_mark: '0x1',
 	route_table: '100',
 	lan_ifaces: [ 'br-lan' ],
@@ -74,14 +73,13 @@ check(read_mock_proc('net/ipv4/conf/all/send_redirects') == '1' &&
 	read_mock_proc('net/ipv4/conf/br-lan/rp_filter') == '2',
 	'main topology does not alter side-router sysctls');
 
-// 2. Single-stack IPv4-only and IPv6-only command sequences
+// 2. IPv6-disabled kernel skips -6 commands cleanly
 let rec_v4 = [];
 let res_v4 = route.setup_routes({
 	ip_bin: '/sbin/ip',
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
-	ipv4_enable: '1',
-	ipv6_enable: '0',
+	kernel_ipv6: false,
 	proxy_mark: '0x20',
 	route_table: '150',
 	runner: (argv) => {
@@ -90,11 +88,10 @@ let res_v4 = route.setup_routes({
 	}
 });
 check(res_v4.ok === true &&
+	length(rec_v4) == 3 &&
 	index(rec_v4, '/sbin/ip -4 rule add fwmark 0x20 lookup 150 pref 1000') >= 0 &&
-	index(rec_v4, '/sbin/ip -6 rule del lookup 150') >= 0 &&
-	index(rec_v4, '/sbin/ip -6 route flush table 150') >= 0 &&
-	index(rec_v4, '/sbin/ip -6 rule add fwmark 0x20 lookup 150 pref 1000') < 0,
-	'IPv4-only mode adds IPv4 rule/route and flushes IPv6 table');
+	length(filter(rec_v4, (c) => index(c, ' -6 ') >= 0)) == 0,
+	'IPv6-disabled kernel configures IPv4 rule/route and skips all ip -6 commands');
 
 // 3. Side-router sysctl tuning (preserves all.rp_filter, relaxes LAN rp_filter=2 under strict RPF, incremental backup for added LAN devs)
 check(common.ensure_dir(proc_sys + '/net/ipv4/conf/br-iot', 0755), 'create mock proc_sys/net/ipv4/conf/br-iot');
@@ -144,6 +141,7 @@ let res_clean = route.cleanup_routes({
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
 	route_table: '100',
+	kernel_ipv6: true,
 	runner: (argv) => {
 		push(clean_cmds, join(' ', argv));
 		return 0;
@@ -181,9 +179,7 @@ let live_opts = {
 	sysctl_backup_path: backup_path,
 	route_state_path: route_state_path,
 	proxy_mark: '0x1',
-	route_table: '110',
-	ipv4_enable: '1',
-	ipv6_enable: '1'
+	route_table: '110'
 };
 
 check(route.cleanup_routes(live_opts).ok === true, 'initial live cleanup_routes succeeds');

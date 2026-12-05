@@ -24,8 +24,6 @@ function make_uci(overrides) {
 			fail_open: '0',
 			lan_interfaces: o.lan_interfaces ?? [ 'lan' ],
 			wan_interfaces: o.wan_interfaces ?? [ 'wan', 'wan6' ],
-			ipv4_enable: o.ipv4_enable ?? '1',
-			ipv6_enable: o.ipv6_enable ?? '1',
 			proxy_local: o.proxy_local ?? '0',
 			log_level: o.log_level ?? 'warn',
 			active_profile: o.active_profile ?? 'test_prof'
@@ -110,7 +108,8 @@ let res_legacy = cb.build_config({
 	profile_path: legacy_path,
 	bin_path: singbox_bin,
 	output_path: out_legacy,
-	check_dir: check_dir
+	check_dir: check_dir,
+	kernel_ipv6: true
 });
 check(res_legacy.ok === true, 'v111_legacy builds and passes sing-box check');
 check(fs.stat(check_dir) == null, 'build_config cleans check_dir after success');
@@ -541,25 +540,25 @@ let empty_dns_err = cb.transform_config({
 check(empty_dns_err.ok === false && empty_dns_err.code == common.ERR_VALIDATE_FAILED,
 	'dns.mode=dnsmasq_singbox rejects empty dns.servers');
 
-// 9. Loopback listen rewrite, 0.0.0.0 IPv6 warning, ipv6_enable='0', non-UDP tproxy, port collision
+// 9. Loopback listen rewrite, 0.0.0.0 IPv6 warning, IPv6-disabled kernel fallback, non-UDP tproxy, port collision
 let loop_inb_res = cb.transform_config({
 	inbounds: [
 		{ type: 'redirect', tag: 'r-in', listen: '127.0.0.1', listen_port: 7891 },
 		{ type: 'tproxy', tag: 't-in', listen: '0.0.0.0', listen_port: 7892, network: 'udp' }
 	],
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ ipv6_enable: '1' }));
+}, make_uci(), { kernel_ipv6: true });
 check(loop_inb_res.ok === true, 'loopback/0.0.0.0 transform succeeds');
 check(loop_inb_res.config.inbounds[0].listen == '::', 'rewrites loopback redirect listen 127.0.0.1 to ::');
 check(loop_inb_res.config.inbounds[1].listen == '0.0.0.0', 'preserves explicit 0.0.0.0 listen');
-check(length(loop_inb_res.context.warnings) == 2, 'emits warnings for loopback rewrite and 0.0.0.0 with ipv6_enable=1');
+check(length(loop_inb_res.context.warnings) == 2, 'emits warnings for loopback rewrite and 0.0.0.0 when kernel IPv6 is enabled');
 
 let v4_only_res = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ ipv6_enable: '0' }));
+}, make_uci(), { kernel_ipv6: false });
 check(v4_only_res.ok === true && v4_only_res.config.inbounds[0].listen == '0.0.0.0' &&
 	v4_only_res.config.inbounds[1].listen == '0.0.0.0',
-	'auto-injected inbounds use 0.0.0.0 when ipv6_enable=0');
+	'auto-injected inbounds fall back to 0.0.0.0 when kernel IPv6 is disabled');
 
 let tcp_only_tp = cb.transform_config({
 	inbounds: [
@@ -661,7 +660,7 @@ let tp_loop_res = cb.transform_config({
 		{ type: 'tproxy', tag: 't', listen: '::1', listen_port: 7892, network: 'udp' }
 	],
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci());
+}, make_uci(), { kernel_ipv6: true });
 check(tp_loop_res.ok === true && tp_loop_res.config.inbounds[1].listen == '::' &&
 	length(tp_loop_res.context.warnings) == 1,
 	'rewrites tproxy loopback listen ::1 to :: with warning');
@@ -830,14 +829,14 @@ let pl_override_res = cb.transform_config({
 check(pl_override_res.ok === true && pl_override_res.context.proxy_local === false,
 	'explicit global.proxy_local=0 disables router outbound proxy cleanly');
 
-// 13c. Round-2 hardening regressions: dual-inbound port mismatch, specific tproxy listen, block_quic after sniff, ipv4_enable=0 DNS validation
+// 13c. Round-2 hardening regressions: dual-inbound port mismatch, specific tproxy listen, block_quic after sniff, kernel IPv6 DNS fallback
 let dual_mismatch = cb.transform_config({
 	inbounds: [
 		{ type: 'tproxy', tag: 'tp4', listen: '0.0.0.0', listen_port: 7892, network: 'udp' },
 		{ type: 'tproxy', tag: 'tp6', listen: '::', listen_port: 7894, network: 'udp' }
 	],
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
-}, make_uci({ ipv4_enable: '1', ipv6_enable: '1', dns_mode: 'none' }));
+}, make_uci({ dns_mode: 'none' }), { kernel_ipv6: true });
 check(dual_mismatch.ok === true &&
 	length(filter(dual_mismatch.context.warnings, (w) => index(w, 'IPv6 UDP tproxy is not covered') >= 0)) == 1,
 	'emits IPv6 UDP warning when secondary IPv6 tproxy inbound uses a different listen_port');
@@ -876,21 +875,21 @@ let v6_only_dns = cb.transform_config({
 	dns: { servers: [ { type: 'local', tag: 'loc' } ] },
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({
-	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'dnsmasq_singbox'
-}), { wan_dns_servers: [ '223.5.5.5', '2400:3200:baba::1' ], skip_ubus: true, skip_network_uci: true });
+	dns_mode: 'dnsmasq_singbox'
+}), { wan_dns_servers: [ '2400:3200:baba::1' ], kernel_ipv6: true, skip_ubus: true, skip_network_uci: true });
 check(v6_only_dns.ok === true && v6_only_dns.context.local_dns_server == '2400:3200:baba::1',
-	'ipv4_enable=0 rejects IPv4 WAN DNS candidates and selects IPv6 upstream DNS');
+	'selects IPv6 upstream DNS when kernel IPv6 is enabled and only IPv6 WAN DNS exists');
 
-let v6_only_v4_only_wan = cb.transform_config({
+let no_v6_kernel_dns = cb.transform_config({
 	dns: { servers: [ { type: 'local', tag: 'loc' } ] },
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({
-	ipv4_enable: '0', ipv6_enable: '1', dns_mode: 'dnsmasq_singbox'
-}), { wan_dns_servers: [ '223.5.5.5' ], skip_ubus: true, skip_network_uci: true });
-check(v6_only_v4_only_wan.ok === true && v6_only_v4_only_wan.context.waiting_upstream === true,
-	'ipv4_enable=0 marks waiting_upstream when only IPv4 WAN DNS exists');
+	dns_mode: 'dnsmasq_singbox'
+}), { wan_dns_servers: [ '2400:3200:baba::1' ], kernel_ipv6: false, skip_ubus: true, skip_network_uci: true });
+check(no_v6_kernel_dns.ok === true && no_v6_kernel_dns.context.waiting_upstream === true,
+	'marks waiting_upstream when kernel IPv6 is disabled and only IPv6 WAN DNS exists');
 
-// 13b. Review hardening: resolv.conf.auto down-interface skip, options.ipv4_enable=false, side-router LAN priority, multi-local rewrite, and IPv6 link-local/multicast filtering
+// 13b. Review hardening: resolv.conf.auto down-interface skip, IPv6 link-local/multicast filtering, side-router LAN priority, and multi-local rewrite
 let down_resolv_file = work_dir + '/down_resolv.auto';
 common.atomic_write(down_resolv_file, '# Interface wan\nnameserver 202.96.128.86\n', 0644);
 let down_res = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main' }), {
@@ -901,14 +900,14 @@ let down_res = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main' }), {
 check(down_res.server == null,
 	'resolve_wan_upstream_dns ignores resolv.conf.auto entries belonging to a down ubus interface');
 
-let opt_v4_off = cb.resolve_wan_upstream_dns(make_uci({ ipv4_enable: '1', ipv6_enable: '1' }), {
-	wan_dns_servers: [ '223.5.5.5', 'fe80::1', 'fe80::1%eth0', 'ff02::1', '2400:3200:baba::1' ],
-	ipv4_enable: false,
+let v6_filter = cb.resolve_wan_upstream_dns(make_uci(), {
+	wan_dns_servers: [ 'fe80::1', 'fe80::1%eth0', 'ff02::1', '2400:3200:baba::1' ],
+	kernel_ipv6: true,
 	skip_ubus: true,
 	skip_network_uci: true
 });
-check(opt_v4_off.server == '2400:3200:baba::1',
-	'resolve_wan_upstream_dns honors options.ipv4_enable=false and rejects IPv6 link-local/scoped/multicast addresses');
+check(v6_filter.server == '2400:3200:baba::1',
+	'resolve_wan_upstream_dns rejects IPv6 link-local/scoped/multicast addresses and picks global unicast IPv6');
 
 let side_prio = cb.resolve_wan_upstream_dns(make_uci({ topology: 'side' }), {
 	ubus_dump: {
@@ -923,7 +922,8 @@ let side_prio = cb.resolve_wan_upstream_dns(make_uci({ topology: 'side' }), {
 check(side_prio.server == '192.168.10.1' && side_prio.interface == 'lan' && side_prio.side_lan_risk === true,
 	'side topology prioritizes lan interface DNS over wan interface DNS');
 
-let pd_own = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main', ipv4_enable: '0', ipv6_enable: '1' }), {
+let pd_own = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main' }), {
+	kernel_ipv6: true,
 	ubus_dump: {
 		interface: [
 			{

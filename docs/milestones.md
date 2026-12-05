@@ -57,7 +57,7 @@
 - `tests/unit/test_config_builder.uc`
 
 ### 验收标准
-- [ ] `tproxy_redirect` 模式：已有 `redirect`/`tproxy` 时准确复用端口（纯回环 `listen` 自动修正为 `::`/`0.0.0.0`，`ipv6_enable='1'` 时仅绑定 `0.0.0.0` 记录 warning），缺失时按 UCI 与 `ipv6_enable` 选用 `::` 或 `0.0.0.0` 补齐（校验端口不与已有入站碰撞）；原有 `tun` 被剥离且 `route.rules` / `dns.rules`（含递归嵌套 `type: "logical"` 子规则）中的 `inbound` 引用正确重映射
+- [ ] `tproxy_redirect` 模式：已有 `redirect`/`tproxy` 时准确复用端口（纯回环 `listen` 自动修正为 `::`/`0.0.0.0`，内核启用 IPv6 时仅绑定 `0.0.0.0` 记录 warning），缺失时按 UCI 与内核 IPv6 探测选用 `::` 或 `0.0.0.0` 补齐（校验端口不与已有入站碰撞）；原有 `tun` 被剥离且 `route.rules` / `dns.rules`（含递归嵌套 `type: "logical"` 子规则）中的 `inbound` 引用正确重映射
 - [ ] 自动生成的入站不写入入站级 `sniff`；正确按需向 `route.rules` 头部注入 `{ "action": "sniff" }`（含仅开启 `block_quic='1'` 而未自动注入入站的场景）、`hijack-dns`（`dns.mode='dnsmasq_singbox'`，复用 IPv4 可达本地 `direct` 入站并拦截 `local` 上游死循环）与 `protocol: quic -> action: reject`（`block_quic='1'`）
 - [ ] 拦截 `default_mark == proxy_mark` 碰撞；Fake-IP IPv4/IPv6 网段自动探测准确（现代 `dns.servers[type=fakeip]`）
 - [ ] `services[].type == "api"`（三种 `dashboard` 形态且对象默认 `enabled: false` + `loopback_only`/`no_secret` 标志）与 `experimental.clash_api`（含 `:port`/`[::]:port` 与 `loopback_only`/`no_secret`）探测准确；写入 `state.json` 时不含明文 `secret`
@@ -79,7 +79,7 @@
 - `tests/unit/test_nft_manager.uc`、`tests/unit/test_supervisor.uc`
 
 ### 验收标准
-- [ ] 生成的 `tproxy_redirect`、`lockdown` 双态 `nftables` 规则在各类边界组合（空 Set、单栈 IPv4/IPv6、`proxy_local=0/1`、`hijack_lan_dns=0/1`、`lan_device_mode=default_proxy/default_bypass` 及 `bypass`/`proxy`/`block` 设备规则、`ip`/`port`/`ip_port`/`domain`/`list` 访问控制规则）下均不输出非法 `elements = { }` 且无范围泄漏
+- [ ] 生成的 `tproxy_redirect`、`lockdown` 双态 `nftables` 规则在各类边界组合（空 Set、`proxy_local=0/1`、`hijack_lan_dns=0/1`、`lan_device_mode=default_proxy/default_bypass` 及 `bypass`/`proxy`/`block` 设备规则、`ip`/`port`/`ip_port`/`domain`/`list` 访问控制规则）下均不输出非法 `elements = { }` 且无范围泄漏
 - [ ] 所有生成的规则文件通过真实 `sudo nft -c -f` 语法校验
 - [ ] `prerouting_dns`（`dstnat + 1`）与 `prerouting_tcp`（`dstnat + 3`）均含 `ct status dnat return` 与 `fib daddr type local return`
 - [ ] `prerouting_acl`（`dstnat + 2`）与 `forward_acl`（`filter - 1`）正确实现 `ct mark & 0x30`（`0x10` 直连 / `0x20` 代理 / `0x30` 阻断）统一状态传递

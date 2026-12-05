@@ -176,7 +176,6 @@ table inet nimbus {
     # 局域网唯一裁决主链（兼承接本机回流 UDP）
     chain prerouting_acl {
         type filter hook prerouting priority dstnat + 2; policy accept;
-        # [单栈守卫：!ipv6_enable -> meta nfproto != ipv4 return；!ipv4_enable -> meta nfproto != ipv6 return]
 
         # 仅当 proxy_local == '1' 时承接 output_udp 经 lo 重路由的本机 UDP
         iifname "lo" meta l4proto udp meta mark $PROXY_MARK meta nfproto ipv4 goto tproxy_udp_v4
@@ -229,7 +228,7 @@ table inet nimbus {
     chain output_tcp { ... }
     chain output_udp { ... }
 
-    # 可选链：仅当 topology == 'side' && ipv6_enable == '1' 时生成
+    # 可选链：仅当 topology == 'side' 时生成
     chain output_side_v6 {
         type filter hook output priority filter; policy accept;
         icmpv6 type nd-redirect oifname @lan_ifaces drop
@@ -301,7 +300,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 - **LAN Zone `input` 策略**：跳过 `enabled='0'` 的 Zone，按 `sec.network` 与已解析物理 `sec.device` 双维度匹配，Zone 未声明 `option input` 时正确继承 `defaults.input`；若策略非 `ACCEPT` 或未归属任何 Zone 且 `defaults.input != 'ACCEPT'`，输出拦截提示。
 - **`fw4::syn_flood` 限速提示**：若 `defaults.syn_flood == '1'`，提示高并发 LAN TCP REDIRECT 流量经 `INPUT` 链可能触发 25/s burst 50 限速丢包。
 - **旁路由 `drop_invalid` 冲突提示**：`topology == 'side'` 下若 `defaults.drop_invalid == '1'` 且 `lan` Zone 未开 `masq='1'`，提示非对称直连 TCP 首包之后会被判 `ct state invalid` 丢弃。
-- **IPv6 DNS 劫持与 `dnsmasq --local-service` 冲突提示**：`hijack_lan_dns == '1'` + `ipv6_enable == '1'` 且 `lan_v6` 为空、`dhcp.@dnsmasq[0].localservice != '0'` 时，提示非本机前缀的 IPv6 GUA DNS 劫持包将被 `dnsmasq` 静默丢弃。
+- **IPv6 DNS 劫持与 `dnsmasq --local-service` 冲突提示**：`hijack_lan_dns == '1'` 且内核启用 IPv6、`lan_v6` 为空、`dhcp.@dnsmasq[0].localservice != '0'` 时，提示非本机前缀的 IPv6 GUA DNS 劫持包将被 `dnsmasq` 静默丢弃。
 
 ---
 
@@ -311,12 +310,12 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 
 启动顺序铁律：**先配策略路由（`route.setup_routes()`），再加载 `table inet nimbus`（`nft.apply_rules()`）**；单族配置内部**先 `ip route replace local ... table $ROUTE_TABLE`，再维护 `ip rule add fwmark $PROXY_MARK lookup $ROUTE_TABLE pref 1000`**（重载时已有同参数规则不先删再加，消除无路由间隙导致的 UDP 漏包窗口）：
 
-- **IPv4**（`ipv4_enable == '1'`）：
+- **IPv4**（始终启用）：
   ```sh
   ip -4 route replace local 0.0.0.0/0 dev lo table $ROUTE_TABLE
   ip -4 rule add fwmark $PROXY_MARK lookup $ROUTE_TABLE pref 1000
   ```
-- **IPv6**（`ipv6_enable == '1'`）：
+- **IPv6**（自动检测 `/proc/net/if_inet6` 与 `/proc/sys/net/ipv6/conf/lo/disable_ipv6`，内核启用 IPv6 时生效；禁用 IPv6 的内核自动跳过）：
   ```sh
   ip -6 route replace local ::/0 dev lo table $ROUTE_TABLE
   ip -6 rule add fwmark $PROXY_MARK lookup $ROUTE_TABLE pref 1000
@@ -423,12 +422,12 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
   - 当检测到 Fake-IP 与 `dns.mode == 'dnsmasq_singbox'` 共存且 `global.proxy_local == '0'` 时，写入诊断 `warning`（提示路由器本机直接访问 Fake-IP 域名会进入不可路由黑洞，如需本机访问请使用本地代理入站或开启 `proxy_local`）。
 
 #### Step 3：透明代理入站复用、补齐与冲突隔离（`tproxy_redirect`）
-确保 `cfg.inbounds` 为数组。定义当前协议族通配监听地址 `default_listen = (uci.global.ipv6_enable == '1') ? "::" : "0.0.0.0"`（防止关闭 IPv6 或无 IPv6 内核模块时绑定 `::` 失败）。
+确保 `cfg.inbounds` 为数组。自动检测内核 IPv6 支持（`/proc/net/if_inet6` 且 `/proc/sys/net/ipv6/conf/lo/disable_ipv6 != 1`），定义通配监听地址 `default_listen = has_kernel_ipv6 ? "::" : "0.0.0.0"`（防止无 IPv6 内核时绑定 `::` 失败）。
 
 1. **剥离冲突 `tun`**：移除 `inbounds` 中所有 `type == "tun"` 的项，将其 `tag` 收集至 `stripped_tags`。
 2. **处理 `redirect` 入站**：
    - 查找首个 `type == "redirect"` 入站：
-     - 若存在：复用之，读取 `listen_port`；若 `listen` 仅绑定 `127.0.0.1` 或 `::1`，在运行期改为 `default_listen` 并记录 warning；若开启 `ipv6_enable == '1'` 且用户仅配置 `"0.0.0.0"`（且无独立 IPv6 `redirect` 入站），写入明确 warning 提示而保留用户原意；标记来源为 `"user"`。
+     - 若存在：复用之，读取 `listen_port`；若 `listen` 仅绑定 `127.0.0.1` 或 `::1`，在运行期改为 `default_listen` 并记录 warning；若内核启用 IPv6 且用户仅配置 `"0.0.0.0"`（且无独立 IPv6 `redirect` 入站），写入明确 warning 提示而保留用户原意；标记来源为 `"user"`。
      - 若不存在：校验 `uci.proxy.redirect_port` 未被已有入站占用后，追加 `{ "type": "redirect", "tag": "nimbus-redirect-in", "listen": default_listen, "listen_port": <uci.proxy.redirect_port> }`，标记来源为 `"auto"`，记入 `injected_tags`。
 3. **处理 `tproxy` 入站**：
    - 查找首个 `type == "tproxy"` 且承载 UDP（未设 `network`，或 `network == "udp"`，或数组含 `"udp"`）的入站：
@@ -443,7 +442,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 2. **`type: "local"` 上游 DNS 自动识别与防环路（所有 `dns.mode` 统一生效）**：
    - 检查 `cfg.dns.servers` 中是否包含 `type == "local"`（或旧格式 `address == "local"`）条目。统一通过 `resolve_wan_upstream_dns()` 自动探测 OpenWrt 上游 DNS：
      - 读取 `ubus network.interface.dump` 中 `up === true` 的 `wan_interfaces` 的 `dns-server`，再扫描其他非回环 `up === true` 接口（`topology == 'main'` 时跳过 `lan_interfaces`，`topology == 'side'` 时读取 `lan` 上游），最后读取 `/tmp/resolv.conf.d/resolv.conf.auto`；
-     - 严格过滤回环（`127.0.0.0/8`、`::1`）、未指定（`0.0.0.0`、`::`）、链路本地、多播、路由器自身全部接口 IP 以及关闭对应协议族（`ipv4_enable` / `ipv6_enable`）的地址，优先选用首个安全 IPv4（否则安全 IPv6），同时记录来源接口名 `server_interface`；
+     - 严格过滤回环（`127.0.0.0/8`、`::1`）、未指定（`0.0.0.0`、`::`）、链路本地、多播、路由器自身全部接口 IP 以及无 IPv6 内核时的 IPv6 地址，优先选用首个安全 IPv4（否则安全 IPv6），同时记录来源接口名 `server_interface`；
      - **已探测到安全上游 DNS**：将 `local` 条目运行期改写为 `{ "type": "udp", "server": <ip> }`（保留原 `tag`/`detour` 等字段，剥离 `prefer_go`/`address`/`address_resolver`/`strategy`），记录 `local_dns_source = 'wan'`、`local_dns_server = <ip>`、`local_dns_interface = <iface>`，**不产生误导性 Warning**；若 `global.topology == 'side'` 且选中的上游 DNS 位于当前 LAN 子网内，写入防主旁路由成环 `warning` 提示；
      - **暂未探测到安全上游 DNS**：
        - **离线校验/预览（`validate_only == true`）**：保留原生 `type: "local"` 原样通过 `sing-box check`，记录 `local_dns_source = 'pending'`、`waiting_upstream = true` 并附加只读提示，不阻断离线编辑与保存；

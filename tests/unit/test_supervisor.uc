@@ -36,8 +36,6 @@ function write_uci_nimbus(fail_open, dns_mode, proxy_local) {
 		"\toption topology 'main'\n" +
 		"\toption proxy_mode 'tproxy_redirect'\n" +
 		"\toption fail_open '%s'\n" +
-		"\toption ipv4_enable '1'\n" +
-		"\toption ipv6_enable '1'\n" +
 		"\toption proxy_local '%s'\n" +
 		"\toption gomemlimit 'auto'\n\n" +
 		"config proxy 'proxy'\n" +

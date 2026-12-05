@@ -233,9 +233,7 @@ let nimbus_uci_text =
 	"\toption enabled '1'\n" +
 	"\toption topology 'main'\n" +
 	"\toption proxy_mode 'tproxy_redirect'\n" +
-	"\toption fail_open '1'\n" +
-	"\toption ipv4_enable '1'\n" +
-	"\toption ipv6_enable '1'\n\n" +
+	"\toption fail_open '1'\n\n" +
 	"config proxy 'proxy'\n" +
 	"\toption redirect_port '7891'\n" +
 	"\toption tproxy_port '7892'\n" +
@@ -359,7 +357,7 @@ check(dns.parse_dnsmasq_nftset_support('Dnsmasq version 2.90\nCompile time optio
 // Rule 4: ads.org -> block
 // Rule 5: cn.example.com -> block (duplicate domain in lower priority rule must be ignored!)
 let shadow_uci = {
-	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	global: {},
 	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1', default_policy: 'proxy' },
 	r1: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'api.cn.example.com' ], policy: 'proxy' },
@@ -417,7 +415,7 @@ let many_domains = [];
 for (let i = 1; i <= 80; i++)
 	push(many_domains, sprintf('host-%03d.long-subdomain-batch-check.example.com', i));
 let batch_comp = dns.compile_acl_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '0' },
+	global: {},
 	dns: { mode: 'none' },
 	access: { enabled: '1' },
 	src_dom: { '.type': 'list_source', format: 'domain', enabled: '1' },
@@ -435,16 +433,15 @@ for (let ln in split(batch_comp.content, '\n')) {
 		over_512 = true;
 }
 check(batch_comp.domain_count == 80 && !over_512 &&
-	index(batch_comp.content, '4#inet#nimbus#dom_r_batch_v4\n') >= 0 &&
-	index(batch_comp.content, '6#inet#nimbus#') < 0,
-	'domain list_source batches lines safely <= 512 bytes and respects ipv6_enable=0');
+	index(batch_comp.content, '4#inet#nimbus#dom_r_batch_v4,6#inet#nimbus#dom_r_batch_v6\n') >= 0,
+	'domain list_source batches lines safely <= 512 bytes with dual-stack nftset targets');
 
 // 9e. sync_acl_dns SHA256 diffing (restart on change, no-op on identical) and restore_dns cleanup in dns.mode='none'
 let acl_conf_dir = work_dir + '/dnsmasq.d';
 let acl_conf_file = acl_conf_dir + '/' + common.DNSMASQ_ACL_FILENAME;
 let sync_calls = [];
 let sync1 = dns.sync_acl_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	global: {},
 	dns: { mode: 'none' },
 	access: { enabled: '1' },
 	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'ads.example.com' ], policy: 'block' }
@@ -465,7 +462,7 @@ check(sync1.ok === true && sync1.changed === true && sync1.reloaded === true &&
 	'sync_acl_dns writes 99-nimbus-acl.conf and restarts dnsmasq on content change');
 
 let sync2 = dns.sync_acl_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	global: {},
 	dns: { mode: 'none' },
 	access: { enabled: '1' },
 	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'ads.example.com' ], policy: 'block' }
@@ -501,7 +498,7 @@ check(restore_acl_only.ok === true && restore_acl_only.restored === true &&
 
 // 9. Adversarial hardening regressions: no-nftset subdomain exemption over parent block, custom dhcp confdir cleanup, disabled dnsmasq skip, and idempotent apply_dns no-op
 let no_nftset_exempt = dns.compile_acl_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	global: {},
 	dns: { mode: 'none' },
 	access: { enabled: '1' },
 	r_allow: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'allow.ads.example.com' ], policy: 'bypass' },
@@ -527,7 +524,7 @@ check(common.atomic_write(multi_dhcp_dir + '/dhcp',
 let multi_bkp = work_dir + '/multi_dns_backup.json';
 let multi_runs = [];
 let res_multi_1 = dns.apply_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
+	global: { lan_interfaces: [ 'lan' ] },
 	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1' },
 	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'bad.example' ], policy: 'block' }
@@ -544,7 +541,7 @@ check(res_multi_1.ok === true && res_multi_1.uci_changed === true &&
 	'apply_dns skips disabled dnsmasq section and writes 99-nimbus-acl.conf into custom confdir');
 
 let res_multi_2 = dns.apply_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
+	global: { lan_interfaces: [ 'lan' ] },
 	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1' },
 	r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'bad.example' ], policy: 'block' }
@@ -572,7 +569,7 @@ check(res_multi_restore.ok === true &&
 
 // 10. Commit 3 hardening: reject missing source_entries when active domain list rule exists across compile_acl_dns, sync_acl_dns, and apply_dns
 let dom_list_uci = {
-	global: { ipv4_enable: '1', ipv6_enable: '1', lan_interfaces: [ 'lan' ] },
+	global: { lan_interfaces: [ 'lan' ] },
 	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
 	access: { enabled: '1' },
 	ad_src: { '.type': 'list_source', format: 'domain', enabled: '1' },
@@ -654,7 +651,7 @@ for (let i = 1; i <= 5000; i++)
 	push(big_dom_list, sprintf('ad-%05d.tracker.example.com', i));
 let t_blk_0 = clock(true);
 let big_blk_comp = dns.compile_acl_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	global: {},
 	dns: { mode: 'dnsmasq_singbox' },
 	access: { enabled: '1' },
 	ad_src: { '.type': 'list_source', format: 'domain', enabled: '1' },
@@ -671,7 +668,7 @@ check(big_blk_comp.ok === true && big_blk_comp.domain_count == 5000 &&
 	sprintf('5000-domain block list skips dom_rule_sigs & parent passes cleanly (%dms)', blk_ms));
 
 let big_byp_comp = dns.compile_acl_dns({
-	global: { ipv4_enable: '1', ipv6_enable: '1' },
+	global: {},
 	dns: { mode: 'none' },
 	access: { enabled: '1' },
 	byp_src: { '.type': 'list_source', format: 'domain', enabled: '1' },

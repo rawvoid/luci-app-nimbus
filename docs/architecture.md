@@ -89,13 +89,13 @@
 | **LAN 子网动态绕行** | 提取 `lan_interfaces` 的全部 IPv4/IPv6 前缀写入 `lan_v4` / `lan_v6` Set，防止 LAN 内 IPv6 GUA 互访及 `proxy_local='1'` 场景被劫持或形成环路 | 同左（尤其针对旁路由无 `wan6`、IPv6 GUA 无法经 `wan_v6` 覆盖的场景） |
 | **出口公网 IP 动态绕行** | 监听 `wan` / `wan6` 的 `hotplug.d/iface` 事件，自动提取公网 IPv4、IPv6 及 PD 前缀写入 `wan_v4` / `wan_v6` Set | 无 `wan`/`wan6` 时静默跳过，不报错、不阻塞启动；保留段、`lan_v4`/`lan_v6` 与 `fib daddr type local` 自动覆盖局域网与本机通信 |
 | **Flow Offloading 协同** | 直连绕行流量在 `prerouting` 直接 `return` 进入 `forward`，完整保留 `fw4` 软/硬件加速；代理 TCP/UDP 流量进入本机处理 | 单臂转发流量走 `lan -> lan`；直连绕行流量直接回送上级主路由 |
-| **ICMP Redirect 与 RPF 处理** | 保持系统默认 | IPv4 设 `all` 与各 LAN 物理设备 `send_redirects=0`（绝不修改 `all.rp_filter`；仅在开启严格 RPF 时为 LAN 设备设 `rp_filter=2` 宽松模式）；IPv6 启用时在 `table inet nimbus` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` |
+| **ICMP Redirect 与 RPF 处理** | 保持系统默认 | IPv4 设 `all` 与各 LAN 物理设备 `send_redirects=0`（绝不修改 `all.rp_filter`；仅在开启严格 RPF 时为 LAN 设备设 `rp_filter=2` 宽松模式）；在 `table inet nimbus` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` |
 | **防火墙与 DNS 边界检测** | 不改写 `/etc/config/firewall`：只读检测 LAN Zone `input`（含 `defaults.input` 继承与物理 `device`）、`syn_flood` 限速及 IPv6 `localservice` 风险并写入 `warnings` | 同左，额外检测 `defaults.drop_invalid='1'` 与未开 `masq` 的非对称直连冲突 |
 
 ### 3.2 `tproxy_redirect` 数据面处理流水线（v1.1 预留 `tun` 扩展位）
 
 访问控制（Access Control）100% 在内核态（`table inet nimbus` + `dnsmasq` 动态分流/拦截）闭环，**不改写任何用户态 `sing-box` 路由规则**。在 `table inet nimbus` 中通过单一裁决链 `prerouting_acl` + 2-bit `ct mark`（`0x10` 直连、`0x20` 送入代理、`0x30` 阻断，掩码 `0x30`）按以下顺序筛选流量：
-1. 协议族守卫、入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 保护（`ct status dnat return` / `ct direction reply return`）、本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMPv6 NDP/差错报文放行
+1. 入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 保护（`ct status dnat return` / `ct direction reply return`）、本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMPv6 NDP/差错报文放行
 2. `ct mark`（`0x10`/`0x20`/`0x30`，掩码 `0x30`，写入前清掩码 `ct mark & 0xffffffcf`）首包裁决高速快路径（第 2 包起 99.9% 流量单指令返回，直连流完整进入 `fw4` Flow Offloading）
 3. 有序局域网设备控制（`lan_device` 按 `.index` 自上而下优先匹配：`bypass` 直连、`block` 阻断外网、`proxy` 进入流量规则管道；未命中按 `access.lan_device_mode` 兜底）
 4. Fake-IP 自动识别优先通道（直进代理还原真实域名）与内置保留段 / WAN 公网 IP 绕行

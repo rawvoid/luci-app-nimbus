@@ -127,7 +127,7 @@ for (let topo in topologies) {
 						check_only: true,
 						output_path: out_nft,
 						uci: {
-							global: { topology: topo, proxy_local: pl, ipv4_enable: '1', ipv6_enable: '1' },
+							global: { topology: topo, proxy_local: pl },
 							access: { enabled: '1', default_policy: dp, lan_device_mode: lm }
 						},
 						mode: mode,
@@ -276,7 +276,7 @@ check(sc_bypass.ok === true &&
 
 // 3. Live dynamic domain set (`dom_<id>_v4` / `dom_<id>_v6`) snapshot preservation across `apply_rules` rebuilds!
 let dom_uci = {
-	global: { topology: 'main', ipv4_enable: '1', ipv6_enable: '1' },
+	global: { topology: 'main' },
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 	r_apple: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'apple.com' ], policy: 'bypass' }
 };
@@ -326,41 +326,22 @@ check(live_dom_lockdown.ok === true &&
 	'transition to lockdown also preserves dynamic domain set elements');
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up live dom snapshot test table');
 
-// 4. Single-stack (ipv4_enable=0 / ipv6_enable=0), hijack_lan_dns (block & bypass device exclusion), and network context hardening
-let v4_only = nft.apply_rules({
+// 4. Dual-stack hijack_lan_dns + proxy_local, hijack_lan_dns (block & bypass device exclusion), and network context hardening
+let dual_dns_pl = nft.apply_rules({
 	nft_bin: nft_bin,
 	check_only: true,
-	output_path: work_dir + '/v4_only.nft',
+	output_path: work_dir + '/dual_dns_pl.nft',
 	uci: {},
-	ipv4_enable: '1',
-	ipv6_enable: '0',
 	proxy_local: '1',
 	hijack_lan_dns: '1'
 });
-check(v4_only.ok === true &&
-	index(v4_only.rules, 'chain prerouting_dns {') >= 0 &&
-	index(v4_only.rules, 'tproxy ip6') < 0 &&
-	index(v4_only.rules, 'meta nfproto != ipv4 return') >= 0 &&
-	index(v4_only.rules, 'meta nfproto ipv4 udp sport 68 udp dport 67 return') >= 0 &&
-	index(v4_only.rules, 'udp sport 546') < 0,
-	'ipv6_enable=0 + hijack_lan_dns=1 + proxy_local=1 passes nft -c -f and omits IPv6 rules');
-
-let v6_only = nft.apply_rules({
-	nft_bin: nft_bin,
-	check_only: true,
-	output_path: work_dir + '/v6_only.nft',
-	uci: {},
-	ipv4_enable: '0',
-	ipv6_enable: '1',
-	proxy_local: '1',
-	hijack_lan_dns: '1'
-});
-check(v6_only.ok === true &&
-	index(v6_only.rules, 'tproxy ip to') < 0 &&
-	index(v6_only.rules, 'meta nfproto != ipv6 return') >= 0 &&
-	index(v6_only.rules, 'meta nfproto ipv6 udp sport 546 udp dport 547 return') >= 0 &&
-	index(v6_only.rules, 'udp sport 68') < 0,
-	'ipv4_enable=0 passes nft -c -f, injects meta nfproto != ipv6 guard, and omits IPv4 rules');
+check(dual_dns_pl.ok === true &&
+	index(dual_dns_pl.rules, 'chain prerouting_dns {') >= 0 &&
+	index(dual_dns_pl.rules, 'tproxy ip to') >= 0 &&
+	index(dual_dns_pl.rules, 'tproxy ip6 to') >= 0 &&
+	index(dual_dns_pl.rules, 'meta nfproto ipv4 udp sport 68 udp dport 67 return') >= 0 &&
+	index(dual_dns_pl.rules, 'meta nfproto ipv6 udp sport 546 udp dport 547 return') >= 0,
+	'always-dual-stack hijack_lan_dns=1 + proxy_local=1 passes nft -c -f with IPv4 and IPv6 rules');
 
 let dns_dev_mix = nft.apply_rules({
 	nft_bin: nft_bin,
@@ -381,20 +362,6 @@ check(dns_dev_mix.ok === true &&
 	index(dns_dev_mix.rules, 'ip saddr 10.11.1.50 goto prerouting_dns_hijack') >= 0 &&
 	index(dns_dev_mix.rules, 'ip saddr 10.11.1.0/24 return') >= 0,
 	'prerouting_dns excludes both block and bypass devices while hijacking proxy devices');
-
-let v4_only_lockdown = nft.apply_lockdown({
-	nft_bin: nft_bin,
-	check_only: true,
-	output_path: work_dir + '/v4_only_lockdown.nft',
-	uci: {},
-	ipv4_enable: '1',
-	ipv6_enable: '0',
-	lan_device_mode: 'default_proxy'
-});
-check(v4_only_lockdown.ok === true &&
-	index(v4_only_lockdown.rules, 'meta nfproto != ipv4 return') >= 0 &&
-	index(v4_only_lockdown.rules, 'ip6 daddr') < 0,
-	'single-stack ipv6_enable=0 lockdown guards unmanaged IPv6 from reject');
 
 // Network context @alias, >15-char, injection protection, WAN6 /128 stripping, and list device arrays
 let net_alias_dir = work_dir + '/net_alias_uci';
@@ -537,10 +504,11 @@ check(length(big_script) > 10000 && big_ms < 2000 && index(big_script, ',\n\t') 
 
 let fw_adv = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'side', lan_interfaces: [ 'lan' ], ipv6_enable: '1' },
+		global: { topology: 'side', lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
 	},
 	{
+		kernel_ipv6: true,
 		lan_ifaces: [ 'br-lan' ],
 		lan_v6: [],
 		firewall_uci: {
@@ -554,6 +522,27 @@ let fw_adv = nft.check_fw4_lan_input(
 	}
 );
 check(length(fw_adv) == 4, 'check_fw4_lan_input detects zone REJECT, syn_flood, side drop_invalid, and IPv6 localservice');
+
+let fw_adv_no_v6 = nft.check_fw4_lan_input(
+	{
+		global: { topology: 'side', lan_interfaces: [ 'lan' ] },
+		dns: { hijack_lan_dns: '1' }
+	},
+	{
+		kernel_ipv6: false,
+		lan_ifaces: [ 'br-lan' ],
+		lan_v6: [],
+		firewall_uci: {
+			def: { '.type': 'defaults', input: 'REJECT', syn_flood: '1', drop_invalid: '1' },
+			z_disabled: { '.type': 'zone', name: 'lan_old', enabled: '0', network: [ 'lan' ], input: 'ACCEPT' },
+			z_dev: { '.type': 'zone', name: 'lan_dev', device: [ 'br-*' ] }
+		},
+		dhcp_uci: {
+			dm0: { '.type': 'dnsmasq', localservice: '1' }
+		}
+	}
+);
+check(length(fw_adv_no_v6) == 3, 'check_fw4_lan_input skips IPv6 localservice warning when kernel IPv6 is disabled');
 
 // 7. Adversarial hardening regressions: proxy_local direct_dns :53 exemption, prerouting_dns @reserved return, Fake-IP & non-TCP/UDP/ICMP 0x20 leak guard, and dom_* expires=0 / exclude_dom_sets
 let pl_direct_dns = nft.apply_rules({
@@ -678,7 +667,7 @@ check(index(trusted_rules, '1.0.1.0/24, 1.0.2.0/23') >= 0 && index(trusted_rules
 // Live kernel test: unchanged structural fast-skip + named counter preservation + reset_counters
 let live_ctr_nft = work_dir + '/live_ctr_preserve.nft';
 let ctr_uci_1 = {
-	global: { topology: 'main', ipv4_enable: '1', ipv6_enable: '1' },
+	global: { topology: 'main' },
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 	r_blk1: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'ip', proto: 'all', ips: [ '198.51.100.77' ], policy: 'block' }
 };
@@ -835,7 +824,7 @@ let sc_rules = sidecar_dir + '/rules.nft';
 let sc_list_sets = sidecar_dir + '/list_sets.nft';
 let sc_wan_sets = sidecar_dir + '/wan_sets.nft';
 let sc_uci = {
-	global: { topology: 'main', ipv4_enable: '1', ipv6_enable: '1' },
+	global: { topology: 'main' },
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
 };
 let sc_src = {

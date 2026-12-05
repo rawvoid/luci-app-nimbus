@@ -36,9 +36,7 @@ let uci_text =
 	"\toption active_profile 'main_sub'\n" +
 	"\toption topology 'main'\n" +
 	"\toption proxy_mode 'tproxy_redirect'\n" +
-	"\toption fail_open '0'\n" +
-	"\toption ipv4_enable '1'\n" +
-	"\toption ipv6_enable '1'\n\n" +
+	"\toption fail_open '0'\n\n" +
 	"config proxy 'proxy'\n" +
 	"\toption redirect_port '7891'\n" +
 	"\toption tproxy_port '7892'\n" +

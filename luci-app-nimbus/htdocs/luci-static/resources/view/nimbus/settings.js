@@ -163,19 +163,6 @@ return view.extend({
 				o.value(name);
 		});
 
-		var oIpv4 = sGlobal.option(form.Flag, 'ipv4_enable', _('Enable IPv4 Proxy'));
-		oIpv4.default = '1';
-		oIpv4.rmempty = false;
-
-		var oIpv6 = sGlobal.option(form.Flag, 'ipv6_enable', _('Enable IPv6 Proxy'));
-		oIpv6.default = '1';
-		oIpv6.rmempty = false;
-		oIpv6.validate = function(section_id, value) {
-			if (value === '0' && oIpv4.formvalue(section_id) === '0')
-				return _('IPv4 and IPv6 proxy cannot both be disabled.');
-			return true;
-		};
-
 		var oProxyLocal = sGlobal.option(form.Flag, 'proxy_local', _('Proxy Router Outbound Traffic'),
 			_('Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules).'));
 		oProxyLocal.default = '0';

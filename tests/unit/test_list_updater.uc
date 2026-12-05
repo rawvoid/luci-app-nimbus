@@ -113,9 +113,7 @@ for (let d in [ local_dir, cache_dir, acl_conf_dir, conf_dir, save_dir ])
 check(common.atomic_write(conf_dir + '/dhcp', "config dnsmasq\n\toption cachesize '1000'\n", 0644), 'seed dhcp uci');
 
 let uci_text =
-	"config main 'global'\n" +
-	"\toption ipv4_enable '1'\n" +
-	"\toption ipv6_enable '1'\n\n" +
+	"config main 'global'\n\n" +
 	"config dns 'dns'\n" +
 	"\toption mode 'none'\n\n" +
 	"config access 'access'\n" +
@@ -607,7 +605,7 @@ let dom_opts = {
 
 // 12a. Updating a remote domain list_source properly invalidates dom_<rule_id>_v4/v6 (r.id regression) while preserving unrelated dom_* sets
 let dom_uci_1 =
-	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config main 'global'\n\n" +
 	"config dns 'dns'\n\toption mode 'none'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 	"config list_source 'remote_dom'\n\toption name 'Remote Dom'\n\toption type 'url'\n\toption format 'domain'\n\toption enabled '1'\n\toption url 'https://example.com/doms.txt'\n\n" +
@@ -645,7 +643,7 @@ check(upd_dom_2.ok === true && upd_dom_2.hot_reloaded === true &&
 
 // 12b. Reordering two domain rules (r1: api.example.com -> proxy, r2: example.com -> bypass) invalidates affected dom_* sets
 let dom_uci_order_a =
-	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config main 'global'\n\n" +
 	"config dns 'dns'\n\toption mode 'none'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 	"config access_rule 'r1'\n\toption name 'Sub Proxy'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'api.example.com'\n\toption policy 'proxy'\n\n" +
@@ -656,7 +654,7 @@ check(lu.reload_access_control(null, dom_opts).ok === true, 'apply initial domai
 
 // Swap r2 above r1
 let dom_uci_order_b =
-	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config main 'global'\n\n" +
 	"config dns 'dns'\n\toption mode 'none'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 	"config access_rule 'r2'\n\toption name 'Parent Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'example.com'\n\toption policy 'bypass'\n\n" +
@@ -678,7 +676,7 @@ check(rel_reord.ok === true && rel_reord.hot_reloaded === true &&
 
 // 12c. Adding a subdomain block rule (ads.example.com -> block) ABOVE parent bypass rule (example.com -> bypass) MUST invalidate dom_r2_v4!
 let dom_uci_carved_blk =
-	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config main 'global'\n\n" +
 	"config dns 'dns'\n\toption mode 'none'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 	"config access_rule 'r0_blk'\n\toption name 'Block Subdomain Ads'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n\n" +
@@ -751,7 +749,7 @@ check(upd_empty_304.ok === false &&
 
 // 14. Dynamic Fake-IP + bypass lan_device warnings added & cleared on reload_access_control
 let fip_uci_with_dev =
-	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config main 'global'\n\n" +
 	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
 	"config lan_device 'dev_tv'\n\toption name 'Apple TV'\n\toption enabled '1'\n\toption ip '192.168.1.88'\n\toption policy 'bypass'\n";
@@ -885,7 +883,7 @@ check(sv_up2.ok === true && sv_up2.changed === false && st_custom_2.inode == st_
 
 // 16.3 update_lists all-failed batch ok:false + code/error, deleted/local list_meta non-resurrection, family drift on 304, & warnings propagation
 let batch_fail_uci =
-	"config main 'global'\n\toption ipv4_enable '1'\n\toption ipv6_enable '1'\n\n" +
+	"config main 'global'\n\n" +
 	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
 	"config lan_device 'dev_tv'\n\toption name 'TV'\n\toption enabled '1'\n\toption ip '192.168.1.99'\n\toption policy 'bypass'\n\n" +

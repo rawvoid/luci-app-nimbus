@@ -1211,6 +1211,17 @@ function resolve_active_core_bin(uci_cfg, opts) {
 	return resolve_slot_bin_path(options.channel ?? uci_cfg?.core?.channel, uci_cfg, options);
 }
 
+function has_kernel_ipv6(opts) {
+	if (type(opts) == 'object' && type(opts.kernel_ipv6) == 'bool')
+		return opts.kernel_ipv6;
+	if (fs.stat('/proc/net/if_inet6') == null)
+		return false;
+	let lo_dis = fs.readfile('/proc/sys/net/ipv6/conf/lo/disable_ipv6');
+	if (type(lo_dis) == 'string' && trim(lo_dis) == '1')
+		return false;
+	return true;
+}
+
 function log_msg(level, msg, log_path) {
 	let path = log_path || LOG_FILE;
 	let parent = fs.dirname(path);
@@ -1355,5 +1366,6 @@ export {
 	resolve_core_dir,
 	resolve_slot_bin_path,
 	resolve_active_core_bin,
+	has_kernel_ipv6,
 	log_msg
 };

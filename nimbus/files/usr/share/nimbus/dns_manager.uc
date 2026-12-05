@@ -375,7 +375,7 @@ function validate_dnsmasq_conf_file(conf_path, opts) {
 	return { ok: true };
 }
 
-function is_safe_direct_dns_ip(raw_ip, ipv4_enable, ipv6_enable) {
+function is_safe_direct_dns_ip(raw_ip, kernel_ipv6) {
 	if (type(raw_ip) != 'string')
 		return null;
 	let s = trim(raw_ip);
@@ -385,14 +385,12 @@ function is_safe_direct_dns_ip(raw_ip, ipv4_enable, ipv6_enable) {
 	if (!b)
 		return null;
 	if (length(b) == 4) {
-		if (!ipv4_enable)
-			return null;
 		if (b[0] == 0 || b[0] == 127 || b[0] >= 224 || (b[0] == 169 && b[1] == 254))
 			return null;
 		return arrtoip(b);
 	}
 	if (length(b) == 16) {
-		if (!ipv6_enable)
+		if (kernel_ipv6 === false)
 			return null;
 		let all_zero = true;
 		for (let i = 0; i < 15; i++) {
@@ -412,21 +410,17 @@ function is_safe_direct_dns_ip(raw_ip, ipv4_enable, ipv6_enable) {
 
 function resolve_direct_dns_for_acl(uci_cfg, opts) {
 	let options = opts || {};
-	let g = uci_cfg?.global || {};
-	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
-	if (!ipv4_enable && !ipv6_enable)
-		ipv4_enable = true;
+	let kernel_ipv6 = common.has_kernel_ipv6(options);
 
 	if (type(options.direct_dns_server) == 'string' && length(trim(options.direct_dns_server)) > 0) {
-		let ov = is_safe_direct_dns_ip(options.direct_dns_server, ipv4_enable, ipv6_enable);
+		let ov = is_safe_direct_dns_ip(options.direct_dns_server, kernel_ipv6);
 		if (ov)
 			return ov;
 	}
 
 	let wan = cb.resolve_wan_upstream_dns(uci_cfg, options);
 	if (wan?.server) {
-		let wip = is_safe_direct_dns_ip(wan.server, ipv4_enable, ipv6_enable);
+		let wip = is_safe_direct_dns_ip(wan.server, kernel_ipv6);
 		if (wip)
 			return wip;
 	}
@@ -497,7 +491,6 @@ function append_batched_lines(out, prefix, domains, suffix) {
 function compile_acl_dns(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let g = uci_data?.global || {};
 	let d = uci_data?.dns || {};
 	let acc = uci_data?.access || {};
 
@@ -517,11 +510,6 @@ function compile_acl_dns(uci_cfg, opts) {
 			warnings: warnings
 		};
 	}
-
-	let ipv4_enable = ((options.ipv4_enable ?? g.ipv4_enable ?? '1') != '0' && options.ipv4_enable !== false);
-	let ipv6_enable = ((options.ipv6_enable ?? g.ipv6_enable ?? '1') != '0' && options.ipv6_enable !== false);
-	if (!ipv4_enable && !ipv6_enable)
-		ipv4_enable = true;
 
 	let dns_mode = trim('' + (options.mode ?? d.mode ?? 'none'));
 	let source_map = (type(options.source_entries) == 'object') ? options.source_entries : {};
@@ -790,12 +778,7 @@ function compile_acl_dns(uci_cfg, opts) {
 		}
 
 		let dsets = nft.make_dom_set_names(r.id);
-		let set_targets = [];
-		if (ipv4_enable)
-			push(set_targets, sprintf('4#inet#nimbus#%s', dsets.v4));
-		if (ipv6_enable)
-			push(set_targets, sprintf('6#inet#nimbus#%s', dsets.v6));
-		let nftset_suffix = join(',', set_targets);
+		let nftset_suffix = sprintf('4#inet#nimbus#%s,6#inet#nimbus#%s', dsets.v4, dsets.v6);
 
 		append_batched_lines(lines, 'nftset=', r.effective_domains, nftset_suffix);
 		emitted_domains += length(r.effective_domains);

@@ -144,6 +144,8 @@ check(type(sample_uci) == 'string' && length(sample_uci) > 0, 'repo default uci 
 common.atomic_write(uci_conf + '/nimbus', sample_uci, 0644);
 let all_uci = common.uci_get_all('nimbus', uci_conf, uci_save);
 check(!exists(all_uci?.global || {}, 'config_mode'), 'default UCI omits legacy global.config_mode');
+check(!exists(all_uci?.global || {}, 'ipv4_enable') && !exists(all_uci?.global || {}, 'ipv6_enable'),
+	'default UCI omits removed ipv4_enable and ipv6_enable options');
 check(!exists(all_uci || {}, 'whitelist'), 'default UCI omits legacy whitelist section');
 check(all_uci?.global?.proxy_mode == 'tproxy_redirect', 'uci_get_all reads global.proxy_mode');
 check(all_uci?.global?.fail_open == '0', 'uci_get_all reads global.fail_open');
@@ -510,5 +512,10 @@ let child_lock_rc = system([
 common.release_lock(cloexec_fh);
 check(cloexec_fh != null && child_lock_rc == 0,
 	'acquire_lock opens lock file with O_CLOEXEC so child processes do not inherit lock fd');
+
+check(common.has_kernel_ipv6({ kernel_ipv6: true }) === true &&
+	common.has_kernel_ipv6({ kernel_ipv6: false }) === false &&
+	common.has_kernel_ipv6({ kernel_ipv6: null }) === common.has_kernel_ipv6(),
+	'has_kernel_ipv6 honors explicit boolean overrides and ignores null passthrough');
 
 printf('test_common.uc: %d assertions passed\n', passed);

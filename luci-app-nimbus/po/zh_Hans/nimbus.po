@@ -2107,9 +2107,6 @@ msgstr "无效的接口名称“%s”：长度须为 1–64 个字符，且仅�
 msgid "LAN Interfaces"
 msgstr "LAN 逻辑接口"
 
-msgid "Logical OpenWrt network interfaces whose client traffic is intercepted."
-msgstr "需要透明代理接管流量的 OpenWrt LAN 逻辑接口。"
-
 msgid "WAN Interfaces"
 msgstr "WAN 逻辑接口"
 
@@ -2128,8 +2125,8 @@ msgstr "IPv4 与 IPv6 代理不可同时禁用。"
 msgid "Proxy Router Outbound Traffic"
 msgstr "代理路由器本机出站流量"
 
-msgid "Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules, with SO_MARK + skgid dual anti-loop protection and DHCP/NTP exemptions)."
-msgstr "接管路由器本机主动发起的 TCP/UDP 连接（遵循访问控制直连绕行规则，具备 SO_MARK + skgid 双重防环保护并豁免 DHCP/NTP 流量）。"
+msgid "Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules)."
+msgstr "接管路由器本机主动发起的 TCP/UDP 连接（遵循访问控制直连绕行规则）。"
 
 msgid "Log Level"
 msgstr "日志级别"
@@ -2146,17 +2143,14 @@ msgstr "必须为 \"auto\" 或合法的二进制 Go 内存限制（支持单位 
 msgid "Data Plane & Routing"
 msgstr "数据面与策略路由"
 
-msgid "Used when the active configuration does not define a redirect inbound."
-msgstr "当当前生效配置未定义 redirect 入站时自动补齐的监听端口。"
-
-msgid "Used when the active configuration does not define a UDP tproxy inbound."
-msgstr "当当前生效配置未定义 UDP tproxy 入站时自动补齐的监听端口。"
-
 msgid "TPROXY port must differ from TCP Redirect port."
 msgstr "UDP TPROXY 端口不可与 TCP Redirect 端口相同。"
 
 msgid "Outbound Anti-Loop Mark"
 msgstr "出站防环路标记"
+
+msgid "Injected into route.default_mark when unset in the active configuration."
+msgstr "活动配置未设置 route.default_mark 时自动注入此标记。"
 
 msgid "Must be a non-zero 32-bit hexadecimal mark (e.g. 0xff)."
 msgstr "必须为非零 32 位十六进制标记（例如 0xff）。"
@@ -2176,8 +2170,8 @@ msgstr "策略路由表 ID"
 msgid "Inject Route Sniff Rule"
 msgstr "注入路由嗅探规则 (Sniff)"
 
-msgid "Ensure a modern route sniff action rule covers the active transparent inbounds."
-msgstr "确保在 route.rules 中为生效的透明代理入站注入现代 sniff 动作规则。"
+msgid "Inject a route sniff rule for active transparent inbounds to detect target domains and protocols (TLS SNI, HTTP Host, QUIC)."
+msgstr "为生效的透明代理入站注入路由嗅探规则，用于识别目标域名与协议（如 TLS SNI、HTTP Host、QUIC）。"
 
 msgid "Block QUIC (UDP 443)"
 msgstr "阻断 QUIC (UDP 443)"
@@ -2191,6 +2185,9 @@ msgstr "DNS 托管 (dnsmasq)"
 msgid "DNS Mode"
 msgstr "DNS 模式"
 
+msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\"."
+msgstr "接管前自动备份原始 dnsmasq 设置，停止服务或切回“不接管”时自动还原。"
+
 msgid "Do Not Manage (Keep Existing dnsmasq)"
 msgstr "不接管（保持现有 dnsmasq 配置）"
 
@@ -2203,9 +2200,6 @@ msgstr "dnsmasq -> 自定义上游"
 msgid "sing-box DNS Listen Port"
 msgstr "sing-box DNS 监听端口"
 
-msgid "Used when mode is \"dnsmasq_singbox\" and the active configuration lacks a local direct DNS inbound."
-msgstr "当模式为 \"dnsmasq_singbox\" 且当前生效配置缺少本地 direct DNS 入站时自动补齐的端口。"
-
 msgid "DNS listen port is required."
 msgstr "必须填写 DNS 监听端口。"
 
@@ -2215,8 +2209,8 @@ msgstr "DNS 端口不可与 TCP Redirect 或 UDP TPROXY 端口冲突。"
 msgid "Custom Upstream Servers"
 msgstr "自定义上游服务器"
 
-msgid "dnsmasq upstream format, e.g. 127.0.0.1#5335 or 192.168.1.2#5353."
-msgstr "dnsmasq 上游格式，例如 127.0.0.1#5335 或 192.168.1.2#5353。"
+msgid "Upstream DNS servers written to dnsmasq (format: IP or IP#port, e.g. 127.0.0.1#5335)."
+msgstr "写入 dnsmasq 的上游 DNS 服务器（格式为 IP 或 IP#端口，例如 127.0.0.1#5335）。"
 
 msgid "At least one custom DNS upstream server is required."
 msgstr "至少需要填写一个自定义 DNS 上游服务器。"
@@ -2251,8 +2245,8 @@ msgstr "配置已应用，服务正在等待 OpenWrt 网络接口下发上游 DN
 msgid "Hijack LAN External DNS (Port 53)"
 msgstr "劫持 LAN 外部 DNS (53 端口)"
 
-msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices back to router port 53 (devices bypassed or blocked in Access Control are excluded)."
-msgstr "将参与代理的局域网设备发往外部的 TCP/UDP 53 端口 DNS 查询重定向回路由器 53 端口（在“访问控制”中设为直连绕行或禁止联网的设备自动排除）。"
+msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices to router dnsmasq (:53). LAN/private DNS, router-local queries, and bypassed/blocked devices are unaffected."
+msgstr "将受代理局域网设备发往外部的 TCP/UDP 53 端口查询重定向至路由器本机 dnsmasq（53 端口）。内网/私有地址 DNS、路由器本机查询以及直连/阻断设备均不受影响。"
 
 msgid "Profile \"%s\" uploaded and validated with sing-box. Reload service to apply changes."
 msgstr "配置 \"%s\" 已上传并通过 sing-box 校验。重载服务后生效。"

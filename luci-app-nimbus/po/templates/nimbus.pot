@@ -2102,9 +2102,6 @@ msgstr ""
 msgid "LAN Interfaces"
 msgstr ""
 
-msgid "Logical OpenWrt network interfaces whose client traffic is intercepted."
-msgstr ""
-
 msgid "WAN Interfaces"
 msgstr ""
 
@@ -2123,7 +2120,7 @@ msgstr ""
 msgid "Proxy Router Outbound Traffic"
 msgstr ""
 
-msgid "Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules, with SO_MARK + skgid dual anti-loop protection and DHCP/NTP exemptions)."
+msgid "Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules)."
 msgstr ""
 
 msgid "Log Level"
@@ -2141,16 +2138,13 @@ msgstr ""
 msgid "Data Plane & Routing"
 msgstr ""
 
-msgid "Used when the active configuration does not define a redirect inbound."
-msgstr ""
-
-msgid "Used when the active configuration does not define a UDP tproxy inbound."
-msgstr ""
-
 msgid "TPROXY port must differ from TCP Redirect port."
 msgstr ""
 
 msgid "Outbound Anti-Loop Mark"
+msgstr ""
+
+msgid "Injected into route.default_mark when unset in the active configuration."
 msgstr ""
 
 msgid "Must be a non-zero 32-bit hexadecimal mark (e.g. 0xff)."
@@ -2171,7 +2165,7 @@ msgstr ""
 msgid "Inject Route Sniff Rule"
 msgstr ""
 
-msgid "Ensure a modern route sniff action rule covers the active transparent inbounds."
+msgid "Inject a route sniff rule for active transparent inbounds to detect target domains and protocols (TLS SNI, HTTP Host, QUIC)."
 msgstr ""
 
 msgid "Block QUIC (UDP 443)"
@@ -2186,6 +2180,9 @@ msgstr ""
 msgid "DNS Mode"
 msgstr ""
 
+msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\"."
+msgstr ""
+
 msgid "Do Not Manage (Keep Existing dnsmasq)"
 msgstr ""
 
@@ -2198,9 +2195,6 @@ msgstr ""
 msgid "sing-box DNS Listen Port"
 msgstr ""
 
-msgid "Used when mode is \"dnsmasq_singbox\" and the active configuration lacks a local direct DNS inbound."
-msgstr ""
-
 msgid "DNS listen port is required."
 msgstr ""
 
@@ -2210,7 +2204,7 @@ msgstr ""
 msgid "Custom Upstream Servers"
 msgstr ""
 
-msgid "dnsmasq upstream format, e.g. 127.0.0.1#5335 or 192.168.1.2#5353."
+msgid "Upstream DNS servers written to dnsmasq (format: IP or IP#port, e.g. 127.0.0.1#5335)."
 msgstr ""
 
 msgid "At least one custom DNS upstream server is required."
@@ -2246,7 +2240,7 @@ msgstr ""
 msgid "Hijack LAN External DNS (Port 53)"
 msgstr ""
 
-msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices back to router port 53 (devices bypassed or blocked in Access Control are excluded)."
+msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices to router dnsmasq (:53). LAN/private DNS, router-local queries, and bypassed/blocked devices are unaffected."
 msgstr ""
 
 msgid "Profile \"%s\" uploaded and validated with sing-box. Reload service to apply changes."

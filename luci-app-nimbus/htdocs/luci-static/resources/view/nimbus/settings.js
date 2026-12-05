@@ -146,8 +146,7 @@ return view.extend({
 			return true;
 		};
 
-		o = sGlobal.option(form.DynamicList, 'lan_interfaces', _('LAN Interfaces'),
-			_('Logical OpenWrt network interfaces whose client traffic is intercepted.'));
+		o = sGlobal.option(form.DynamicList, 'lan_interfaces', _('LAN Interfaces'));
 		o.default = 'lan';
 		o.validate = validateIfaceList;
 		ifaceNames.forEach(function(name) {
@@ -178,7 +177,7 @@ return view.extend({
 		};
 
 		var oProxyLocal = sGlobal.option(form.Flag, 'proxy_local', _('Proxy Router Outbound Traffic'),
-			_('Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules, with SO_MARK + skgid dual anti-loop protection and DHCP/NTP exemptions).'));
+			_('Intercept TCP/UDP connections initiated by the router itself (honoring Access Control bypass rules).'));
 		oProxyLocal.default = '0';
 		oProxyLocal.rmempty = false;
 
@@ -204,14 +203,12 @@ return view.extend({
 		sProxy.anonymous = true;
 		sProxy.addremove = false;
 
-		var oRedirPort = sProxy.option(form.Value, 'redirect_port', _('TCP Redirect Port'),
-			_('Used when the active configuration does not define a redirect inbound.'));
+		var oRedirPort = sProxy.option(form.Value, 'redirect_port', _('TCP Redirect Port'));
 		oRedirPort.datatype = 'range(1024,65535)';
 		oRedirPort.default = '7891';
 		oRedirPort.rmempty = false;
 
-		var oTproxyPort = sProxy.option(form.Value, 'tproxy_port', _('UDP TPROXY Port'),
-			_('Used when the active configuration does not define a UDP tproxy inbound.'));
+		var oTproxyPort = sProxy.option(form.Value, 'tproxy_port', _('UDP TPROXY Port'));
 		oTproxyPort.datatype = 'range(1024,65535)';
 		oTproxyPort.default = '7892';
 		oTproxyPort.rmempty = false;
@@ -221,7 +218,8 @@ return view.extend({
 			return true;
 		};
 
-		var oOutMark = sProxy.option(form.Value, 'outbound_mark', _('Outbound Anti-Loop Mark'));
+		var oOutMark = sProxy.option(form.Value, 'outbound_mark', _('Outbound Anti-Loop Mark'),
+			_('Injected into route.default_mark when unset in the active configuration.'));
 		oOutMark.default = '0xff';
 		oOutMark.rmempty = false;
 		oOutMark.validate = function(section_id, value) {
@@ -249,7 +247,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = sProxy.option(form.Flag, 'sniff', _('Inject Route Sniff Rule'),
-			_('Ensure a modern route sniff action rule covers the active transparent inbounds.'));
+			_('Inject a route sniff rule for active transparent inbounds to detect target domains and protocols (TLS SNI, HTTP Host, QUIC).'));
 		o.default = '0';
 		o.rmempty = false;
 
@@ -263,14 +261,14 @@ return view.extend({
 		sDns.anonymous = true;
 		sDns.addremove = false;
 
-		var oDnsMode = sDns.option(form.ListValue, 'mode', _('DNS Mode'));
+		var oDnsMode = sDns.option(form.ListValue, 'mode', _('DNS Mode'),
+			_('Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to "Do Not Manage".'));
 		oDnsMode.value('none', _('Do Not Manage (Keep Existing dnsmasq)'));
 		oDnsMode.value('dnsmasq_singbox', _('dnsmasq -> Local sing-box DNS'));
 		oDnsMode.value('dnsmasq_custom', _('dnsmasq -> Custom Upstreams'));
 		oDnsMode.default = 'none';
 
-		var oDnsPort = sDns.option(form.Value, 'singbox_dns_port', _('sing-box DNS Listen Port'),
-			_('Used when mode is "dnsmasq_singbox" and the active configuration lacks a local direct DNS inbound.'));
+		var oDnsPort = sDns.option(form.Value, 'singbox_dns_port', _('sing-box DNS Listen Port'));
 		oDnsPort.datatype = 'range(1024,65535)';
 		oDnsPort.default = '5353';
 		oDnsPort.depends('mode', 'dnsmasq_singbox');
@@ -289,7 +287,7 @@ return view.extend({
 		};
 
 		o = sDns.option(form.DynamicList, 'custom_servers', _('Custom Upstream Servers'),
-			_('dnsmasq upstream format, e.g. 127.0.0.1#5335 or 192.168.1.2#5353.'));
+			_('Upstream DNS servers written to dnsmasq (format: IP or IP#port, e.g. 127.0.0.1#5335).'));
 		o.depends('mode', 'dnsmasq_custom');
 		o.validate = function(section_id, value) {
 			if (oDnsMode.formvalue(section_id) !== 'dnsmasq_custom')
@@ -308,7 +306,7 @@ return view.extend({
 		};
 
 		o = sDns.option(form.Flag, 'hijack_lan_dns', _('Hijack LAN External DNS (Port 53)'),
-			_('Redirect external TCP/UDP port 53 queries from proxied LAN devices back to router port 53 (devices bypassed or blocked in Access Control are excluded).'));
+			_('Redirect external TCP/UDP port 53 queries from proxied LAN devices to router dnsmasq (:53). LAN/private DNS, router-local queries, and bypassed/blocked devices are unaffected.'));
 		o.default = '0';
 		o.rmempty = false;
 

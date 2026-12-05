@@ -56,32 +56,6 @@ return view.extend({
 			});
 		}
 
-		function notifySaveSuccess(filename, res, verb) {
-			var msg;
-			if (verb === 'uploaded') {
-				if (res.checked) {
-					msg = res.reload_required
-						? _('Profile "%s" uploaded and validated with sing-box. Reload service to apply changes.').format(filename)
-						: _('Profile "%s" uploaded and validated with sing-box.').format(filename);
-				} else {
-					msg = res.reload_required
-						? _('Profile "%s" uploaded (JSON syntax checked). Reload service to apply changes.').format(filename)
-						: _('Profile "%s" uploaded (JSON syntax checked).').format(filename);
-				}
-			} else {
-				if (res.checked) {
-					msg = res.reload_required
-						? _('Profile "%s" saved and validated with sing-box. Reload service to apply changes.').format(filename)
-						: _('Profile "%s" saved and validated with sing-box.').format(filename);
-				} else {
-					msg = res.reload_required
-						? _('Profile "%s" saved (JSON syntax checked). Reload service to apply changes.').format(filename)
-						: _('Profile "%s" saved (JSON syntax checked).').format(filename);
-				}
-			}
-			nimbusApi.notifySuccess(msg);
-		}
-
 		function handleUploadJson(filename, validate, btn, onDone) {
 			return nimbusApi.uploadProfileFile(btn).then(function() {
 				return nimbusApi.profileSave({
@@ -94,7 +68,6 @@ return view.extend({
 					nimbusApi.notifyError(res);
 					return;
 				}
-				notifySaveSuccess(filename, res, 'uploaded');
 				return refreshAll().then(function() {
 					if (onDone)
 						onDone(res);
@@ -115,7 +88,7 @@ return view.extend({
 					return;
 				}
 
-				var errBox = E('div', { 'style': 'display:none;' });
+				var errBox = nimbusApi.createErrBox();
 				var textarea = E('textarea', {
 					'class': 'cbi-input-textarea',
 					'rows': '18',
@@ -140,33 +113,28 @@ return view.extend({
 				textarea.addEventListener('input', updateByteCount);
 				updateByteCount();
 
-				function showModalErr(msg) {
-					errBox.style.display = '';
-					dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
-				}
-
 				saveBtn.addEventListener('click', function() {
-					errBox.style.display = 'none';
+					errBox.hide();
 					var raw = textarea.value;
 					if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-						showModalErr(_('Content exceeds the 256 KiB inline transfer limit. Save locally and use "Upload .json" instead.'));
+						errBox.show(_('Content exceeds the 256 KiB inline transfer limit. Save locally and use "Upload .json" instead.'));
 						return;
 					}
 					try {
 						var parsed = JSON.parse(raw);
 						if (profile.as_config) {
 							if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-								showModalErr(_('Standalone configuration JSON must be a top-level object.'));
+								errBox.show(_('Standalone configuration JSON must be a top-level object.'));
 								return;
 							}
 						} else {
 							if (!parsed || typeof parsed !== 'object' || (Array.isArray(parsed) && parsed.length === 0)) {
-								showModalErr(_('Source JSON must be a top-level object or a non-empty array.'));
+								errBox.show(_('Source JSON must be a top-level object or a non-empty array.'));
 								return;
 							}
 						}
 					} catch (e) {
-						showModalErr(_('Invalid JSON syntax: %s').format(e.message));
+						errBox.show(_('Invalid JSON syntax: %s').format(e.message));
 						return;
 					}
 
@@ -179,20 +147,19 @@ return view.extend({
 					}).then(function(sres) {
 						saveBtn.disabled = false;
 						if (!sres || sres.ok === false) {
-							showModalErr(nimbusApi.formatError(sres));
+							errBox.show(nimbusApi.formatError(sres));
 							return;
 						}
 						ui.hideModal();
-						notifySaveSuccess(profile.filename, sres, 'saved');
 						return refreshAll();
 					}).catch(function(err) {
 						saveBtn.disabled = false;
-						showModalErr(nimbusApi.formatError(err));
+						errBox.show(nimbusApi.formatError(err));
 					});
 				});
 
 				ui.showModal(_('Edit Profile JSON: %s').format(profile.filename), [
-					errBox,
+					errBox.el,
 					textarea,
 					sizeLabel,
 					E('div', { 'class': 'cbi-section-node' }, [
@@ -230,7 +197,7 @@ return view.extend({
 		function openMetaModal(existing) {
 			var isEdit = Boolean(existing && existing.id);
 			var p = existing || {};
-			var errBox = E('div', { 'style': 'display:none;' });
+			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -326,14 +293,9 @@ return view.extend({
 			typeSelect.addEventListener('change', syncTypeVisibility);
 			syncTypeVisibility();
 
-			function showFormErr(msg) {
-				errBox.style.display = '';
-				dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
-			}
-
 			var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-save' }, _('Save'));
 			saveBtn.addEventListener('click', function() {
-				errBox.style.display = 'none';
+				errBox.hide();
 				var name = nameInput.value.trim();
 				var ptype = typeSelect.value;
 				var fname = fileInput.value.trim();
@@ -341,21 +303,21 @@ return view.extend({
 				var intervalVal = null;
 
 				if (!name) {
-					showFormErr(_('Profile name is required.'));
+					errBox.show(_('Profile name is required.'));
 					return;
 				}
 				if (!isValidProfileFilename(fname)) {
-					showFormErr(_('Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or "..").'));
+					errBox.show(_('Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or "..").'));
 					return;
 				}
 				if (ptype === 'subscription') {
 					if (!isHttpUrl(url)) {
-						showFormErr(_('Subscription profile requires a valid http:// or https:// URL.'));
+						errBox.show(_('Subscription profile requires a valid http:// or https:// URL.'));
 						return;
 					}
 					var parsedInt = parseInt(intervalInput.value, 10);
 					if (isNaN(parsedInt) || parsedInt < 1 || parsedInt > 720 || String(parsedInt) !== intervalInput.value.trim()) {
-						showFormErr(_('Update interval must be an integer between 1 and 720 hours.'));
+						errBox.show(_('Update interval must be an integer between 1 and 720 hours.'));
 						return;
 					}
 					intervalVal = parsedInt;
@@ -376,20 +338,19 @@ return view.extend({
 				}).then(function(res) {
 					saveBtn.disabled = false;
 					if (!res || res.ok === false) {
-						showFormErr(nimbusApi.formatError(res));
+						errBox.show(nimbusApi.formatError(res));
 						return;
 					}
 					ui.hideModal();
-					nimbusApi.notifySuccess(isEdit ? _('Subscription metadata updated.') : _('Subscription created.'));
 					return refreshAll();
 				}).catch(function(err) {
 					saveBtn.disabled = false;
-					showFormErr(nimbusApi.formatError(err));
+					errBox.show(nimbusApi.formatError(err));
 				});
 			});
 
 			ui.showModal(isEdit ? _('Edit Subscription: %s').format(p.name || p.id) : _('Add Subscription'), [
-				errBox,
+				errBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
 					E('div', { 'class': 'cbi-value' }, [
 						E('label', { 'class': 'cbi-value-title' }, _('Name')),
@@ -452,11 +413,7 @@ return view.extend({
 					var notice = errs.length
 						? E('div', {}, [ E('p', {}, summary), E('p', {}, errs.join('; ')) ])
 						: E('p', {}, summary);
-					ui.addNotification(null, notice, 'warning');
-				} else {
-					nimbusApi.notifySuccess(res.reloaded
-						? _('Subscription update finished: %d updated, %d unchanged, service reloaded.').format(updated, unchanged)
-						: _('Subscription update finished: %d updated, %d unchanged.').format(updated, unchanged));
+					nimbusApi.notifyWarning(notice);
 				}
 				return refreshAll();
 			}).catch(function(err) {
@@ -476,8 +433,6 @@ return view.extend({
 				return nimbusApi.profileDelete(profile.id).then(function(res) {
 					if (!res || res.ok === false)
 						nimbusApi.notifyError(res);
-					else
-						nimbusApi.notifySuccess(_('Profile "%s" deleted.').format(profile.name || profile.id));
 					return refreshAll();
 				});
 			}).catch(function(err) {

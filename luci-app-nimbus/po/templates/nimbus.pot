@@ -107,7 +107,7 @@ msgstr ""
 msgid "Composed JSON (Stage A)"
 msgstr ""
 
-msgid "JSON copied to clipboard."
+msgid "Copied!"
 msgstr ""
 
 msgid "Failed to copy to clipboard."
@@ -161,34 +161,16 @@ msgstr ""
 msgid "Override"
 msgstr ""
 
-msgid "Override JSON contains syntax errors: %s"
-msgstr ""
-
 msgid "Composer configuration exceeds the 256 KiB inline transfer limit."
 msgstr ""
 
 msgid "Configuration name cannot be empty."
 msgstr ""
 
-msgid "Composer \"%s\" saved, validated, and applied."
-msgstr ""
-
 msgid "Composer \"%s\" saved and validated. Select it as Active Configuration in Settings to apply."
 msgstr ""
 
-msgid "Composer \"%s\" saved and validated. Reload service to apply changes."
-msgstr ""
-
-msgid "Composer \"%s\" saved and validated with sing-box."
-msgstr ""
-
-msgid "Composer \"%s\" saved."
-msgstr ""
-
 msgid "Composer Warnings:"
-msgstr ""
-
-msgid "Unsaved changes discarded."
 msgstr ""
 
 msgid "Preview & Check: %s"
@@ -198,9 +180,6 @@ msgid "-- Select Profile --"
 msgstr ""
 
 msgid "Paste full sing-box JSON object here..."
-msgstr ""
-
-msgid "Composer draft replaced. Click \"Save\" or \"Save & Apply\" to persist changes."
 msgstr ""
 
 msgid "Import Warnings:"
@@ -1031,12 +1010,6 @@ msgstr ""
 msgid "Cron expression must have 5 valid fields (e.g. \"30 4 * * *\")."
 msgstr ""
 
-msgid "Access control policy saved and applied in kernel plane."
-msgstr ""
-
-msgid "Access control policy saved."
-msgstr ""
-
 msgid "dnsmasq-full Required for Domain Bypass / Proxy:"
 msgstr ""
 
@@ -1136,12 +1109,6 @@ msgstr ""
 msgid "Please create a list source in the \"List Sources\" tab first."
 msgstr ""
 
-msgid "Traffic rule saved and hot-applied in kernel plane."
-msgstr ""
-
-msgid "Traffic rule saved."
-msgstr ""
-
 msgid "Edit Traffic Rule: %s"
 msgstr ""
 
@@ -1161,12 +1128,6 @@ msgid "Delete Traffic Rule"
 msgstr ""
 
 msgid "Delete traffic rule \"%s\"?"
-msgstr ""
-
-msgid "Traffic rule deleted and kernel rules updated."
-msgstr ""
-
-msgid "Traffic rule deleted."
 msgstr ""
 
 msgid "Port"
@@ -1256,12 +1217,6 @@ msgstr ""
 msgid "Specify at least a MAC address or an IP/CIDR."
 msgstr ""
 
-msgid "LAN device rule saved and applied."
-msgstr ""
-
-msgid "LAN device rule saved."
-msgstr ""
-
 msgid "Discovered Hosts"
 msgstr ""
 
@@ -1287,12 +1242,6 @@ msgid "Delete LAN Device Rule"
 msgstr ""
 
 msgid "Delete LAN device rule \"%s\"?"
-msgstr ""
-
-msgid "LAN device rule deleted and kernel rules updated."
-msgstr ""
-
-msgid "LAN device rule deleted."
 msgstr ""
 
 msgid "Proxy Unmatched Devices (Default)"
@@ -1323,18 +1272,6 @@ msgid "No per-device rules configured."
 msgstr ""
 
 msgid "LAN Device Rules"
-msgstr ""
-
-msgid "Saved \"%s\" (%d domains) and hot-applied access control."
-msgstr ""
-
-msgid "Saved \"%s\" (%d domains)."
-msgstr ""
-
-msgid "Saved \"%s\" (%d IPv4, %d IPv6) and atomically hot-reloaded nftables."
-msgstr ""
-
-msgid "Saved \"%s\" (%d IPv4, %d IPv6)."
 msgstr ""
 
 msgid "Validation Failed: %s"
@@ -1409,12 +1346,6 @@ msgstr ""
 msgid "Remote source requires a valid http:// or https:// URL."
 msgstr ""
 
-msgid "List source saved and hot-applied."
-msgstr ""
-
-msgid "List source saved."
-msgstr ""
-
 msgid "Edit List Source: %s"
 msgstr ""
 
@@ -1436,25 +1367,10 @@ msgstr ""
 msgid "Remote list update finished: %d updated, %d unchanged, %d failed."
 msgstr ""
 
-msgid "Remote lists updated: %d updated, %d unchanged, kernel sets hot-reloaded."
-msgstr ""
-
-msgid "Remote lists updated: %d updated, %d unchanged."
-msgstr ""
-
 msgid "Delete List Source"
 msgstr ""
 
 msgid "Delete list source \"%s\" and its associated file/cache?"
-msgstr ""
-
-msgid "List source deleted and kernel rules updated."
-msgstr ""
-
-msgid "List source deleted."
-msgstr ""
-
-msgid "Remote list update schedule saved."
 msgstr ""
 
 msgid "Save Schedule"
@@ -1547,12 +1463,6 @@ msgstr ""
 msgid "Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or \"..\")."
 msgstr ""
 
-msgid "Composer \"%s\" cloned."
-msgstr ""
-
-msgid "Composer \"%s\" created."
-msgstr ""
-
 msgid "Stored under /etc/nimbus/composers/. Leave empty to auto-generate."
 msgstr ""
 
@@ -1572,9 +1482,6 @@ msgid "Delete Composer Configuration"
 msgstr ""
 
 msgid "Delete Composer \"%s\" (%s) and its JSON file?"
-msgstr ""
-
-msgid "Composer \"%s\" deleted."
 msgstr ""
 
 msgid "Add Composer"
@@ -1650,9 +1557,6 @@ msgid "Failed"
 msgstr ""
 
 msgid "Unknown"
-msgstr ""
-
-msgid "sing-box core %s installed successfully."
 msgstr ""
 
 msgid "Core installation failed."
@@ -1757,9 +1661,6 @@ msgstr ""
 msgid "Truncate /var/log/nimbus.log to 0 bytes?"
 msgstr ""
 
-msgid "Log file cleared."
-msgstr ""
-
 msgid "Nimbus Logs"
 msgstr ""
 
@@ -1784,9 +1685,6 @@ msgstr ""
 msgid "Endpoint URL"
 msgstr ""
 
-msgid "Endpoint URL copied to clipboard."
-msgstr ""
-
 msgid "Copy"
 msgstr ""
 
@@ -1799,19 +1697,10 @@ msgstr ""
 msgid "Hide"
 msgstr ""
 
-msgid "API secret copied to clipboard."
-msgstr ""
-
 msgid "Secret is not available in the current runtime configuration."
 msgstr ""
 
 msgid "No API secret is configured."
-msgstr ""
-
-msgid "Service did not start because it is disabled in Settings (global.enabled)."
-msgstr ""
-
-msgid "Service action \"%s\" completed."
 msgstr ""
 
 msgid "sing-box Native API Credentials"
@@ -1833,6 +1722,9 @@ msgid "DNS mode is set to \"dnsmasq_singbox\", so dnsmasq remains pointed at 127
 msgstr ""
 
 msgid "Last Error:"
+msgstr ""
+
+msgid "Service Prerequisites Missing:"
 msgstr ""
 
 msgid "Nimbus service is currently disabled in Settings."
@@ -2063,9 +1955,6 @@ msgstr ""
 msgid "Nimbus Overview"
 msgstr ""
 
-msgid "Configuration applied and data plane reloaded."
-msgstr ""
-
 msgid "Nimbus Settings"
 msgstr ""
 
@@ -2195,9 +2084,6 @@ msgstr ""
 msgid "Waiting for Upstream DNS"
 msgstr ""
 
-msgid "Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS."
-msgstr ""
-
 msgid "Waiting for Upstream DNS:"
 msgstr ""
 
@@ -2220,30 +2106,6 @@ msgid "Hijack LAN External DNS (Port 53)"
 msgstr ""
 
 msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices to router dnsmasq (:53). LAN/private DNS, router-local queries, and bypassed/blocked devices are unaffected."
-msgstr ""
-
-msgid "Profile \"%s\" uploaded and validated with sing-box. Reload service to apply changes."
-msgstr ""
-
-msgid "Profile \"%s\" uploaded and validated with sing-box."
-msgstr ""
-
-msgid "Profile \"%s\" uploaded (JSON syntax checked). Reload service to apply changes."
-msgstr ""
-
-msgid "Profile \"%s\" uploaded (JSON syntax checked)."
-msgstr ""
-
-msgid "Profile \"%s\" saved and validated with sing-box. Reload service to apply changes."
-msgstr ""
-
-msgid "Profile \"%s\" saved and validated with sing-box."
-msgstr ""
-
-msgid "Profile \"%s\" saved (JSON syntax checked). Reload service to apply changes."
-msgstr ""
-
-msgid "Profile \"%s\" saved (JSON syntax checked)."
 msgstr ""
 
 msgid "Content exceeds the 256 KiB inline transfer limit. Save locally and use \"Upload .json\" instead."
@@ -2294,12 +2156,6 @@ msgstr ""
 msgid "Update interval must be an integer between 1 and 720 hours."
 msgstr ""
 
-msgid "Subscription metadata updated."
-msgstr ""
-
-msgid "Subscription created."
-msgstr ""
-
 msgid "Edit Subscription: %s"
 msgstr ""
 
@@ -2324,19 +2180,10 @@ msgstr ""
 msgid "Subscription update finished: %d updated, %d unchanged, %d failed."
 msgstr ""
 
-msgid "Subscription update finished: %d updated, %d unchanged, service reloaded."
-msgstr ""
-
-msgid "Subscription update finished: %d updated, %d unchanged."
-msgstr ""
-
 msgid "Delete Profile"
 msgstr ""
 
 msgid "Delete profile \"%s\" (%s) and its configuration file?"
-msgstr ""
-
-msgid "Profile \"%s\" deleted."
 msgstr ""
 
 msgid "Update All Subscriptions"
@@ -2384,31 +2231,13 @@ msgstr ""
 msgid "Saving..."
 msgstr ""
 
-msgid "sing-box %s (%s) installed successfully."
-msgstr ""
-
-msgid "Core settings saved and service reloaded."
-msgstr ""
-
 msgid "Core directory updated. Install a sing-box binary into the new directory before reloading the service."
-msgstr ""
-
-msgid "Core settings saved."
-msgstr ""
-
-msgid "Switched active core to %s (%s) and reloaded service."
-msgstr ""
-
-msgid "Switched active core to %s (%s)."
 msgstr ""
 
 msgid "Delete Core Binary"
 msgstr ""
 
 msgid "Delete %s core binary (%s) to free disk space?"
-msgstr ""
-
-msgid "%s core binary deleted."
 msgstr ""
 
 msgid "No matching release"

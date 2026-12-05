@@ -185,16 +185,6 @@ function renderCountPill(text, opts) {
 	return E('span', spanAttrs, label);
 }
 
-function showModalError(errBox, msg) {
-	errBox.style.display = '';
-	dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
-}
-
-function hideModalError(errBox) {
-	errBox.style.display = 'none';
-	dom.content(errBox, '');
-}
-
 function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, rows) {
 	var textarea = E('textarea', {
 		'class': 'cbi-input-textarea',
@@ -224,7 +214,7 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 			if (!found)
 				return;
 			if (errBox)
-				hideModalError(errBox);
+				errBox.hide();
 			if (onApplySnippet)
 				onApplySnippet(found, textarea);
 		}
@@ -237,11 +227,11 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 			var parsed = snippets.parseJsonObject(textarea.value);
 			if (!parsed.ok) {
 				if (errBox)
-					showModalError(errBox, parsed.error);
+					errBox.show(parsed.error);
 				return;
 			}
 			if (errBox)
-				hideModalError(errBox);
+				errBox.hide();
 			textarea.value = snippets.prettyJson(parsed.value);
 		}
 	}, _('Format JSON'));
@@ -266,6 +256,7 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 }
 
 function showComposerPreviewModal(title, previewArgs) {
+	var copyErrBox = nimbusApi.createErrBox();
 	var bodyBox = E('div', {}, [
 		E('p', {}, E('span', { 'class': 'spinning' }, _('Synthesizing configuration and running sing-box check...')))
 	]);
@@ -277,17 +268,15 @@ function showComposerPreviewModal(title, previewArgs) {
 		'type': 'button',
 		'class': 'btn cbi-button cbi-button-action',
 		'disabled': 'disabled',
-		'click': function() {
+		'click': function(ev) {
 			var text = (previewTab === 'composed') ? composedText : effectiveText;
-			nimbusApi.copyToClipboard(text).then(function() {
-				nimbusApi.notifySuccess(_('JSON copied to clipboard.'));
-			}, function() {
-				nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-			});
+			copyErrBox.hide();
+			nimbusApi.copyWithFeedback(ev.currentTarget, text, copyErrBox.show);
 		}
 	}, _('Copy JSON'));
 
 	ui.showModal(title || _('Preview & Check'), [
+		copyErrBox.el,
 		bodyBox,
 		E('div', { 'class': 'right' }, [
 			copyBtn,
@@ -448,9 +437,17 @@ function renderWorkspace(opts) {
 	]);
 	var headerDescrEl = E('div', { 'class': 'cbi-section-descr' });
 	var headerActionsEl = E('div', { 'class': 'cbi-section-create' });
+	var headerErrBox = nimbusApi.createErrBox();
+
+	function showHeaderError(msg) {
+		headerErrBox.show(msg);
+		if (headerErrBox.el && typeof headerErrBox.el.scrollIntoView === 'function')
+			headerErrBox.el.scrollIntoView({ block: 'nearest' });
+	}
 
 	var headerBox = E('div', { 'class': 'cbi-section' }, [
 		E('h3', {}, _('Composer')),
+		headerErrBox.el,
 		headerMetaEl,
 		headerDescrEl,
 		headerActionsEl
@@ -467,6 +464,7 @@ function renderWorkspace(opts) {
 
 	nameInput.addEventListener('input', function() {
 		composerName = nameInput.value;
+		headerErrBox.hide();
 		markDirty({ skipTabRender: true });
 	});
 
@@ -663,14 +661,19 @@ function renderWorkspace(opts) {
 	}
 
 	function validateBeforeComposerSend() {
+		headerErrBox.hide();
 		if (overrideError) {
-			nimbusApi.notifyError(_('Override JSON contains syntax errors: %s').format(overrideError));
 			switchTab('override');
+			var ovTa = tabPanel.querySelector('textarea');
+			if (ovTa && typeof ovTa.focus === 'function')
+				ovTa.focus();
+			if (tabPanel && typeof tabPanel.scrollIntoView === 'function')
+				tabPanel.scrollIntoView({ block: 'nearest' });
 			return false;
 		}
 		var prettyStr = JSON.stringify(draft, null, 2) + '\n';
 		if (nimbusApi.utf8ByteLength(prettyStr) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-			nimbusApi.notifyError(_('Composer configuration exceeds the 256 KiB inline transfer limit.'));
+			showHeaderError(_('Composer configuration exceeds the 256 KiB inline transfer limit.'));
 			return false;
 		}
 		return JSON.stringify(draft);
@@ -795,9 +798,11 @@ function renderWorkspace(opts) {
 	function saveComposer(reload, saveOpts) {
 		if (busy)
 			return Promise.resolve(false);
+		headerErrBox.hide();
 		var trimmedName = String(composerName || '').trim();
 		if (!trimmedName) {
-			nimbusApi.notifyError(_('Configuration name cannot be empty.'));
+			showHeaderError(_('Configuration name cannot be empty.'));
+			nameInput.focus();
 			return Promise.resolve(false);
 		}
 		var jsonStr = validateBeforeComposerSend();
@@ -819,11 +824,14 @@ function renderWorkspace(opts) {
 				return false;
 			if (!res || res.ok === false) {
 				nimbusApi.notifyError(res);
-				if (res && Array.isArray(res.warnings) && res.warnings.length > 0) {
-					ui.addNotification(null, E('ul', {}, res.warnings.map(function(w) {
-						return E('li', {}, w);
-					})), 'warning');
-				}
+				if (res)
+					var extraWarnings = (Array.isArray(res.warnings) ? res.warnings : []).filter(function(w) {
+				if (reload && res.reloaded && res.state === 'waiting' &&
+					String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
+					return false;
+				return true;
+			});
+			nimbusApi.notifyWarnings(_('Composer Warnings:'), extraWarnings);
 				renderHeader();
 				return false;
 			}
@@ -840,27 +848,18 @@ function renderWorkspace(opts) {
 
 			if (!saveOpts || !saveOpts.silentSuccess) {
 				if (reload && res.reloaded && res.state === 'waiting')
-					ui.addNotification(null, E('p', _('Composer "%s" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(composerName)), 'warning');
-				else if (reload && res.reloaded)
-					nimbusApi.notifySuccess(_('Composer "%s" saved, validated, and applied.').format(composerName));
+					nimbusApi.notifyWarning(_('Composer "%s" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(composerName));
 				else if (reload && !isActive)
-					nimbusApi.notifySuccess(_('Composer "%s" saved and validated. Select it as Active Configuration in Settings to apply.').format(composerName));
-				else if (res.reload_required)
-					nimbusApi.notifySuccess(_('Composer "%s" saved and validated. Reload service to apply changes.').format(composerName));
-				else if (res.checked)
-					nimbusApi.notifySuccess(_('Composer "%s" saved and validated with sing-box.').format(composerName));
-				else
-					nimbusApi.notifySuccess(_('Composer "%s" saved.').format(composerName));
+					nimbusApi.notifyWarning(_('Composer "%s" saved and validated. Select it as Active Configuration in Settings to apply.').format(composerName));
 			}
 
-			if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-				ui.addNotification(null, E('div', {}, [
-					E('strong', {}, _('Composer Warnings:')),
-					E('ul', {}, res.warnings.map(function(w) {
-						return E('li', {}, w);
-					}))
-				]), 'warning');
-			}
+			var extraWarnings = (Array.isArray(res.warnings) ? res.warnings : []).filter(function(w) {
+				if (reload && res.reloaded && res.state === 'waiting' &&
+					String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
+					return false;
+				return true;
+			});
+			nimbusApi.notifyWarnings(_('Composer Warnings:'), extraWarnings);
 
 			renderHeader();
 			renderActiveTab();
@@ -880,6 +879,7 @@ function renderWorkspace(opts) {
 	function resetComposer() {
 		if (busy)
 			return Promise.resolve(false);
+		headerErrBox.hide();
 		busy = true;
 		renderHeader();
 
@@ -910,7 +910,6 @@ function renderWorkspace(opts) {
 			syncOverrideTextFromDraft();
 			dirty = false;
 			setBeforeUnload(false);
-			nimbusApi.notifySuccess(_('Unsaved changes discarded.'));
 			renderHeader();
 			renderActiveTab();
 			return true;
@@ -936,7 +935,7 @@ function renderWorkspace(opts) {
 	}
 
 	function openPresetsImportModal() {
-		var errBox = E('div', { 'style': 'display:none;' });
+		var errBox = nimbusApi.createErrBox();
 		var confirmBox = E('div', { 'style': 'display:none;' });
 		var pendingReplaceFn = null;
 
@@ -960,19 +959,11 @@ function renderWorkspace(opts) {
 			syncOverrideTextFromDraft();
 			markDirty();
 			ui.hideModal();
-			nimbusApi.notifySuccess(_('Composer draft replaced. Click "Save" or "Save & Apply" to persist changes.'));
-			if (Array.isArray(warnings) && warnings.length > 0) {
-				ui.addNotification(null, E('div', {}, [
-					E('strong', {}, _('Import Warnings:')),
-					E('ul', {}, warnings.map(function(w) {
-						return E('li', {}, w);
-					}))
-				]), 'warning');
-			}
+			nimbusApi.notifyWarnings(_('Import Warnings:'), warnings);
 		}
 
 		function requestReplace(actionLabel, executor) {
-			hideModalError(errBox);
+			errBox.hide();
 			if (!dirty) {
 				executor();
 				return;
@@ -1013,7 +1004,7 @@ function renderWorkspace(opts) {
 			'click': function() {
 				var pid = profileSelect.value;
 				if (!pid) {
-					showModalError(errBox, _('Please select a profile to import.'));
+					errBox.show(_('Please select a profile to import.'));
 					return;
 				}
 				requestReplace(_('Import Profile'), function() {
@@ -1024,13 +1015,13 @@ function renderWorkspace(opts) {
 					}).then(function(res) {
 						importProfBtn.disabled = false;
 						if (!res || res.ok === false) {
-							showModalError(errBox, nimbusApi.formatError(res));
+							errBox.show(nimbusApi.formatError(res));
 							return;
 						}
 						applyNewDraft(parseComposerFromPayload(res), res.warnings);
 					}).catch(function(err) {
 						importProfBtn.disabled = false;
-						showModalError(errBox, nimbusApi.formatError(err));
+						errBox.show(nimbusApi.formatError(err));
 					});
 				});
 			}
@@ -1042,16 +1033,16 @@ function renderWorkspace(opts) {
 			'click': function() {
 				var raw = rawTextarea.value;
 				if (!raw.trim()) {
-					showModalError(errBox, _('Please paste a sing-box JSON configuration.'));
+					errBox.show(_('Please paste a sing-box JSON configuration.'));
 					return;
 				}
 				if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-					showModalError(errBox, _('Content exceeds the 256 KiB inline transfer limit.'));
+					errBox.show(_('Content exceeds the 256 KiB inline transfer limit.'));
 					return;
 				}
 				var parsed = snippets.parseJsonObject(raw);
 				if (!parsed.ok) {
-					showModalError(errBox, parsed.error);
+					errBox.show(parsed.error);
 					return;
 				}
 				requestReplace(_('Import Raw JSON'), function() {
@@ -1062,20 +1053,20 @@ function renderWorkspace(opts) {
 					}).then(function(res) {
 						importJsonBtn.disabled = false;
 						if (!res || res.ok === false) {
-							showModalError(errBox, nimbusApi.formatError(res));
+							errBox.show(nimbusApi.formatError(res));
 							return;
 						}
 						applyNewDraft(parseComposerFromPayload(res), res.warnings);
 					}).catch(function(err) {
 						importJsonBtn.disabled = false;
-						showModalError(errBox, nimbusApi.formatError(err));
+						errBox.show(nimbusApi.formatError(err));
 					});
 				});
 			}
 		}, _('Import JSON'));
 
 		ui.showModal(_('Presets & Import'), [
-			errBox,
+			errBox.el,
 			confirmBox,
 			dirty ? E('div', { 'class': 'alert-message warning' },
 				_('Unsaved draft changes are present. Applying a preset or importing will replace the current draft.')) : '',
@@ -1293,7 +1284,7 @@ function renderWorkspace(opts) {
 		});
 	}
 
-	function openNodeSetModal(editIndex, seedItem) {
+	function openNodeSetModal(editIndex, seedItem, initialError) {
 		var isEdit = (editIndex != null && editIndex >= 0);
 		var base = isEdit
 			? defaultNodeSetConfig(draft.node_sets[editIndex])
@@ -1305,7 +1296,7 @@ function renderWorkspace(opts) {
 				enabled: true
 			});
 
-		var errBox = E('div', { 'style': 'display:none;' });
+		var errBox = nimbusApi.createErrBox();
 		var testResultBox = E('div', {});
 		var pmap = getProfileMap();
 		var lastAutoName = '';
@@ -1425,10 +1416,10 @@ function renderWorkspace(opts) {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-action',
 			'click': function() {
-				hideModalError(errBox);
+				errBox.hide();
 				var formRes = readNodeSetForm(true);
 				if (!formRes.ok) {
-					showModalError(errBox, formRes.error);
+					errBox.show(formRes.error);
 					return;
 				}
 				var tempDraft = snippets.deepClone(buildNodesProbePayload(draft));
@@ -1439,7 +1430,7 @@ function renderWorkspace(opts) {
 
 				var jsonStr = JSON.stringify(tempDraft);
 				if (nimbusApi.utf8ByteLength(jsonStr) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-					showModalError(errBox, _('Composer draft exceeds the 256 KiB inline transfer limit.'));
+					errBox.show(_('Composer draft exceeds the 256 KiB inline transfer limit.'));
 					return;
 				}
 
@@ -1455,7 +1446,7 @@ function renderWorkspace(opts) {
 				}).catch(function(err) {
 					testBtn.disabled = false;
 					dom.content(testResultBox, '');
-					showModalError(errBox, nimbusApi.formatError(err));
+					errBox.show(nimbusApi.formatError(err));
 				});
 			}
 		}, _('Test Extract'));
@@ -1464,10 +1455,10 @@ function renderWorkspace(opts) {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
 			'click': function() {
-				hideModalError(errBox);
+				errBox.hide();
 				var formRes = readNodeSetForm(false);
 				if (!formRes.ok) {
-					showModalError(errBox, formRes.error);
+					errBox.show(formRes.error);
 					return;
 				}
 				if (isEdit)
@@ -1504,10 +1495,10 @@ function renderWorkspace(opts) {
 								'click': function() {
 									var res = snippets.parseJsonObject(nodeOvTextarea.value);
 									if (!res.ok) {
-										showModalError(errBox, res.error);
+										errBox.show(res.error);
 										return;
 									}
-									hideModalError(errBox);
+									errBox.hide();
 									nodeOvTextarea.value = snippets.prettyJson(res.value);
 								}
 							}, _('Format JSON'))
@@ -1518,10 +1509,13 @@ function renderWorkspace(opts) {
 			])
 		]);
 
+		if (initialError)
+			errBox.show(initialError);
+
 		ui.showModal(
 			isEdit ? _('Edit Node Set: %s').format(base.name || base.id) : _('Add Node Set'),
 			[
-				errBox,
+				errBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
 					E('div', { 'class': 'cbi-value' }, [
 						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-enabled' }, _('Enabled')),
@@ -1583,7 +1577,7 @@ function renderWorkspace(opts) {
 		});
 	}
 
-	function openGroupModal(editIndex) {
+	function openGroupModal(editIndex, initialError) {
 		var isEdit = (editIndex != null && editIndex >= 0);
 		var defaultDirect = getDefaultDirectTag();
 		var g = isEdit
@@ -1599,7 +1593,7 @@ function renderWorkspace(opts) {
 				config: {}
 			};
 
-		var errBox = E('div', { 'style': 'display:none;' });
+		var errBox = nimbusApi.createErrBox();
 		var enabledCb = E('input', { 'id': 'nimbus-grp-enabled', 'type': 'checkbox', 'checked': g.enabled !== false ? 'checked' : null });
 		var curType = (g.type === 'urltest') ? 'urltest' : 'selector';
 		var typeSelect = E('select', { 'class': 'cbi-input-select' }, snippets.GROUP_TYPES.map(function(t) {
@@ -1757,21 +1751,21 @@ function renderWorkspace(opts) {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
 			'click': function() {
-				hideModalError(errBox);
+				errBox.hide();
 				var parsedCfg = jsonEditor.parse();
 				if (!parsedCfg.ok) {
-					showModalError(errBox, parsedCfg.error);
+					errBox.show(parsedCfg.error);
 					return;
 				}
 				var gtype = typeSelect.value;
 				var gtag = tagInput.value.trim();
 				if (enabledCb.checked) {
 					if (!gtype) {
-						showModalError(errBox, _('Group type is required when enabled.'));
+						errBox.show(_('Group type is required when enabled.'));
 						return;
 					}
 					if (!gtag) {
-						showModalError(errBox, _('Group tag is required when enabled.'));
+						errBox.show(_('Group tag is required when enabled.'));
 						return;
 					}
 				}
@@ -1802,8 +1796,11 @@ function renderWorkspace(opts) {
 				_('No node sets defined yet. Add one in the Subscription Node Sets section.')));
 		}
 
+		if (initialError)
+			errBox.show(initialError);
+
 		ui.showModal(isEdit ? _('Edit Outbound Group: %s').format(g.tag || g.id) : _('Add Outbound Group'), [
-			errBox,
+			errBox.el,
 			E('div', { 'class': 'cbi-section-node' }, [
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-enabled' }, _('Enabled')),
@@ -1869,7 +1866,7 @@ function renderWorkspace(opts) {
 			};
 		}
 
-		var errBox = E('div', { 'style': 'display:none;' });
+		var errBox = nimbusApi.createErrBox();
 		var enabledCb = E('input', { 'id': 'nimbus-item-enabled', 'type': 'checkbox', 'checked': item.enabled !== false ? 'checked' : null });
 		var typeCombo = snippets.createComboInput(item.type || '', cfg.typeSuggestions, null);
 		var formatCombo = cfg.showFormat
@@ -1963,21 +1960,21 @@ function renderWorkspace(opts) {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
 			'click': function() {
-				hideModalError(errBox);
+				errBox.hide();
 				var parsedCfg = jsonEditor.parse();
 				if (!parsedCfg.ok) {
-					showModalError(errBox, parsedCfg.error);
+					errBox.show(parsedCfg.error);
 					return;
 				}
 				var itype = typeCombo.getValue();
 				var itag = tagInput.value.trim();
 				if (enabledCb.checked) {
 					if (!itype) {
-						showModalError(errBox, _('Type is required when enabled.'));
+						errBox.show(_('Type is required when enabled.'));
 						return;
 					}
 					if (!itag) {
-						showModalError(errBox, _('Tag is required when enabled.'));
+						errBox.show(_('Tag is required when enabled.'));
 						return;
 					}
 				}
@@ -2029,8 +2026,11 @@ function renderWorkspace(opts) {
 			])
 		);
 
+		if (cfg.initialError)
+			errBox.show(cfg.initialError);
+
 		ui.showModal(isEdit ? cfg.editTitle.format(item.tag || item.id) : cfg.addTitle, [
-			errBox,
+			errBox.el,
 			E('div', { 'class': 'cbi-section-node' }, formRows),
 			E('div', { 'class': 'right' }, [
 				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
@@ -2054,7 +2054,7 @@ function renderWorkspace(opts) {
 		if (!isEdit)
 			rule[cfg.targetKey] = '';
 
-		var errBox = E('div', { 'style': 'display:none;' });
+		var errBox = nimbusApi.createErrBox();
 		var enabledCb = E('input', { 'id': 'nimbus-rule-item-enabled', 'type': 'checkbox', 'checked': rule.enabled !== false ? 'checked' : null });
 		var actionCombo = snippets.createComboInput(rule.action || '', cfg.actionSuggestions, null);
 		var targetCombo = snippets.createComboInput(rule[cfg.targetKey] || '', cfg.targetSuggestions, cfg.targetPlaceholder || '');
@@ -2086,10 +2086,10 @@ function renderWorkspace(opts) {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
 			'click': function() {
-				hideModalError(errBox);
+				errBox.hide();
 				var parsedCfg = jsonEditor.parse();
 				if (!parsedCfg.ok) {
-					showModalError(errBox, parsedCfg.error);
+					errBox.show(parsedCfg.error);
 					return;
 				}
 				var saved = {
@@ -2112,7 +2112,7 @@ function renderWorkspace(opts) {
 		}, _('Save'));
 
 		ui.showModal(isEdit ? cfg.editTitle : cfg.addTitle, [
-			errBox,
+			errBox.el,
 			E('div', { 'class': 'cbi-section-node' }, [
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-enabled' }, _('Enabled')),
@@ -2144,7 +2144,7 @@ function renderWorkspace(opts) {
 	}
 
 	function openExtraJsonModal(title, descr, currentObj, onApply) {
-		var errBox = E('div', { 'style': 'display:none;' });
+		var errBox = nimbusApi.createErrBox();
 		var textarea = E('textarea', {
 			'class': 'cbi-input-textarea',
 			'rows': '12',
@@ -2158,10 +2158,10 @@ function renderWorkspace(opts) {
 			'click': function() {
 				var parsed = snippets.parseJsonObject(textarea.value);
 				if (!parsed.ok) {
-					showModalError(errBox, parsed.error);
+					errBox.show(parsed.error);
 					return;
 				}
-				hideModalError(errBox);
+				errBox.hide();
 				textarea.value = snippets.prettyJson(parsed.value);
 			}
 		}, _('Format JSON'));
@@ -2170,10 +2170,10 @@ function renderWorkspace(opts) {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
 			'click': function() {
-				hideModalError(errBox);
+				errBox.hide();
 				var parsed = snippets.parseJsonObject(textarea.value);
 				if (!parsed.ok) {
-					showModalError(errBox, parsed.error);
+					errBox.show(parsed.error);
 					return;
 				}
 				onApply(parsed.value);
@@ -2183,7 +2183,7 @@ function renderWorkspace(opts) {
 		}, _('Save'));
 
 		ui.showModal(title, [
-			errBox,
+			errBox.el,
 			E('div', { 'class': 'cbi-section-descr' }, descr),
 			textarea,
 			E('div', { 'class': 'button-row' }, [
@@ -2265,8 +2265,7 @@ function renderWorkspace(opts) {
 					'change': function() {
 						if (enCb.checked && (!String(ns.name || '').trim() || !String(ns.profile_id || '').trim())) {
 							enCb.checked = false;
-							nimbusApi.notifyError(_('Please complete required fields before enabling.'));
-							openNodeSetModal(idx);
+							openNodeSetModal(idx, null, _('Please complete required fields before enabling.'));
 							return;
 						}
 						ns.enabled = enCb.checked;
@@ -2332,7 +2331,7 @@ function renderWorkspace(opts) {
 				var usedByCell = usedByNodes.length > 0 ? usedByNodes : '-';
 
 				nsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td', 'data-title': _('Order'), 'style': 'white-space:nowrap;' }, [
+					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button',
@@ -2434,8 +2433,7 @@ function renderWorkspace(opts) {
 					'change': function() {
 						if (enCb.checked && ((g.type !== 'selector' && g.type !== 'urltest') || !String(g.tag || '').trim())) {
 							enCb.checked = false;
-							nimbusApi.notifyError(_('Please complete required fields before enabling.'));
-							openGroupModal(idx);
+							openGroupModal(idx, _('Please complete required fields before enabling.'));
 							return;
 						}
 						g.enabled = enCb.checked;
@@ -2494,7 +2492,7 @@ function renderWorkspace(opts) {
 				}
 
 				grpRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td', 'data-title': _('Order'), 'style': 'white-space:nowrap;' }, [
+					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button',
@@ -2547,7 +2545,7 @@ function renderWorkspace(opts) {
 		]);
 
 		// Section C: Standalone Outbounds
-		function openManualOutboundModal(editIndex, seedItem) {
+		function openManualOutboundModal(editIndex, seedItem, initialError) {
 			openTypedItemModal({
 				addTitle: _('Add Standalone Outbound'),
 				editTitle: _('Edit Outbound: %s'),
@@ -2558,7 +2556,8 @@ function renderWorkspace(opts) {
 				defaultType: 'direct',
 				typeSuggestions: snippets.OUTBOUND_TYPES,
 				snippets: snippets.OUTBOUND_SNIPPETS,
-				tagPlaceholder: _('Enter unique outbound tag')
+				tagPlaceholder: _('Enter unique outbound tag'),
+				initialError: initialError
 			});
 		}
 
@@ -2594,8 +2593,7 @@ function renderWorkspace(opts) {
 					'change': function() {
 						if (enCb.checked && (!String(o.type || '').trim() || !String(o.tag || '').trim())) {
 							enCb.checked = false;
-							nimbusApi.notifyError(_('Please complete required fields before enabling.'));
-							openManualOutboundModal(idx);
+							openManualOutboundModal(idx, null, _('Please complete required fields before enabling.'));
 							return;
 						}
 						o.enabled = enCb.checked;
@@ -2971,7 +2969,7 @@ function renderWorkspace(opts) {
 				});
 
 				drRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td', 'data-title': _('Order'), 'style': 'white-space:nowrap;' }, [
+					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button',
@@ -3150,7 +3148,7 @@ function renderWorkspace(opts) {
 				});
 
 				rrRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td', 'data-title': _('Order'), 'style': 'white-space:nowrap;' }, [
+					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button',
@@ -3331,9 +3329,9 @@ function renderWorkspace(opts) {
 	}
 
 	function renderOverrideTab() {
-		var errBox = E('div', {
-			'style': overrideError ? '' : 'display:none;'
-		}, overrideError ? E('div', { 'class': 'alert-message error' }, overrideError) : '');
+		var errBox = nimbusApi.createErrBox();
+		if (overrideError)
+			errBox.show(overrideError);
 
 		var textarea = E('textarea', {
 			'class': 'cbi-input-textarea',
@@ -3348,10 +3346,10 @@ function renderWorkspace(opts) {
 			if (res.ok) {
 				draft.override = res.value;
 				overrideError = null;
-				hideModalError(errBox);
+				errBox.hide();
 			} else {
 				overrideError = res.error;
-				showModalError(errBox, res.error);
+				errBox.show(res.error);
 			}
 		}
 
@@ -3385,10 +3383,10 @@ function renderWorkspace(opts) {
 				var cur = snippets.parseJsonObject(textarea.value);
 				if (!cur.ok) {
 					overrideError = cur.error;
-					showModalError(errBox, cur.error);
+					errBox.show(cur.error);
 					return;
 				}
-				hideModalError(errBox);
+				errBox.hide();
 				draft.override = mergeOverridePatch(cur.value, resolveSnippetTags(found.patch || {}));
 				syncOverrideTextFromDraft();
 				textarea.value = overrideText;
@@ -3403,10 +3401,10 @@ function renderWorkspace(opts) {
 				var cur = snippets.parseJsonObject(textarea.value);
 				if (!cur.ok) {
 					overrideError = cur.error;
-					showModalError(errBox, cur.error);
+					errBox.show(cur.error);
 					return;
 				}
-				hideModalError(errBox);
+				errBox.hide();
 				draft.override = cur.value;
 				syncOverrideTextFromDraft();
 				textarea.value = overrideText;
@@ -3418,7 +3416,7 @@ function renderWorkspace(opts) {
 				E('h4', {}, _('Override')),
 				E('div', { 'class': 'cbi-section-descr' },
 					_('Top-level RFC 7396 JSON Merge Patch applied before dataplane synthesis (null deletes keys; arrays replace). Supports services (api, hysteria-realm), endpoints, http_clients, experimental, ntp, etc.')),
-				errBox,
+				errBox.el,
 				E('p', {}, textarea),
 				E('div', { 'class': 'cbi-section-create' }, [
 					mergeBtn,

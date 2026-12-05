@@ -1,5 +1,6 @@
 'use strict';
 'require baseclass';
+'require dom';
 'require rpc';
 'require ui';
 
@@ -691,11 +692,40 @@ return baseclass.extend({
 	},
 
 	notifyError: function(errOrRes) {
-		ui.addNotification(null, E('p', this.formatError(errOrRes)), 'danger');
+		ui.addNotification(null, E('p', this.formatError(errOrRes)), 'error');
 	},
 
-	notifySuccess: function(msg) {
-		ui.addNotification(null, E('p', msg), 'info');
+	notifyWarning: function(msgOrNode) {
+		var content = (typeof msgOrNode === 'string') ? E('p', msgOrNode) : msgOrNode;
+		ui.addNotification(null, content, 'warning');
+	},
+
+	notifyWarnings: function(title, warnings) {
+		if (!Array.isArray(warnings) || warnings.length === 0)
+			return;
+		this.notifyWarning(E('div', {}, [
+			E('strong', {}, title),
+			E('ul', {}, warnings.map(function(w) {
+				return E('li', {}, String(w));
+			}))
+		]));
+	},
+
+	createErrBox: function() {
+		var el = E('div', { 'class': 'alert-message error', 'style': 'display:none;' });
+		return {
+			el: el,
+			show: function(msgOrNode) {
+				el.style.display = '';
+				dom.content(el, (msgOrNode != null && (typeof msgOrNode === 'object' || Array.isArray(msgOrNode)))
+					? msgOrNode
+					: String(msgOrNode || ''));
+			},
+			hide: function() {
+				el.style.display = 'none';
+				dom.content(el, '');
+			}
+		};
 	},
 
 	confirmAction: function(title, message) {
@@ -736,6 +766,42 @@ return baseclass.extend({
 		if (host.indexOf(':') >= 0 && host.charAt(0) !== '[')
 			host = '[' + host + ']';
 		return '%s://%s:%d%s'.format(scheme, host, apiInfo.port, pathSuffix || '/');
+	},
+
+	copyWithFeedback: function(btn, text, onError) {
+		var self = this;
+		return this.copyToClipboard(text).then(function() {
+			if (btn) {
+				if (btn._nimbusCopyOrig == null)
+					btn._nimbusCopyOrig = btn.textContent;
+				if (btn._nimbusCopyTimer) {
+					clearTimeout(btn._nimbusCopyTimer);
+					btn._nimbusCopyTimer = null;
+				}
+				dom.content(btn, _('Copied!'));
+				btn._nimbusCopyTimer = setTimeout(function() {
+					btn._nimbusCopyTimer = null;
+					if (btn._nimbusCopyOrig != null)
+						dom.content(btn, btn._nimbusCopyOrig);
+				}, 1800);
+			}
+			return true;
+		}, function() {
+			var errMsg = _('Failed to copy to clipboard.');
+			if (btn) {
+				if (btn._nimbusCopyTimer) {
+					clearTimeout(btn._nimbusCopyTimer);
+					btn._nimbusCopyTimer = null;
+				}
+				if (btn._nimbusCopyOrig != null)
+					dom.content(btn, btn._nimbusCopyOrig);
+			}
+			if (typeof onError === 'function')
+				onError(errMsg);
+			else
+				self.notifyError(errMsg);
+			return false;
+		});
 	},
 
 	copyToClipboard: function(text) {

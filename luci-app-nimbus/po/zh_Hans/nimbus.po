@@ -112,8 +112,8 @@ msgstr "生效运行期 JSON（阶段 B）"
 msgid "Composed JSON (Stage A)"
 msgstr "编排合成 JSON（阶段 A）"
 
-msgid "JSON copied to clipboard."
-msgstr "JSON 已复制到剪贴板。"
+msgid "Copied!"
+msgstr "已复制"
 
 msgid "Failed to copy to clipboard."
 msgstr "复制到剪贴板失败。"
@@ -166,35 +166,17 @@ msgstr "自动跟随 OpenWrt 上游 DNS。当前尚未探测到上游 DNS，启�
 msgid "Override"
 msgstr "复写"
 
-msgid "Override JSON contains syntax errors: %s"
-msgstr "复写 JSON 存在语法错误: %s"
-
 msgid "Composer configuration exceeds the 256 KiB inline transfer limit."
 msgstr "编排配置超过 256 KiB 直接传输上限。"
 
 msgid "Configuration name cannot be empty."
 msgstr "配置名称不能为空。"
 
-msgid "Composer \"%s\" saved, validated, and applied."
-msgstr "编排配置“%s”已保存、校验并生效。"
-
 msgid "Composer \"%s\" saved and validated. Select it as Active Configuration in Settings to apply."
 msgstr "编排配置“%s”已保存并校验。请在“设置”中将其选为活动配置以生效。"
 
-msgid "Composer \"%s\" saved and validated. Reload service to apply changes."
-msgstr "编排配置“%s”已保存并校验，请重载服务使更改生效。"
-
-msgid "Composer \"%s\" saved and validated with sing-box."
-msgstr "编排配置“%s”已保存并通过 sing-box 校验。"
-
-msgid "Composer \"%s\" saved."
-msgstr "编排配置“%s”已保存。"
-
 msgid "Composer Warnings:"
 msgstr "编排配置警告:"
-
-msgid "Unsaved changes discarded."
-msgstr "已放弃未保存的更改。"
 
 msgid "Preview & Check: %s"
 msgstr "预览并校验：%s"
@@ -204,9 +186,6 @@ msgstr "-- 请选择配置 --"
 
 msgid "Paste full sing-box JSON object here..."
 msgstr "在此粘贴完整的 sing-box JSON 对象..."
-
-msgid "Composer draft replaced. Click \"Save\" or \"Save & Apply\" to persist changes."
-msgstr "编排草稿已替换。请点击“保存”或“保存并应用”以持久化更改。"
 
 msgid "Import Warnings:"
 msgstr "导入警告:"
@@ -1036,12 +1015,6 @@ msgstr "访问控制提示："
 msgid "Cron expression must have 5 valid fields (e.g. \"30 4 * * *\")."
 msgstr "Cron 表达式必须包含 5 个合法字段（例如 \"30 4 * * *\"）。"
 
-msgid "Access control policy saved and applied in kernel plane."
-msgstr "访问控制全局策略已保存并在内核态实时生效。"
-
-msgid "Access control policy saved."
-msgstr "访问控制全局策略已保存。"
-
 msgid "dnsmasq-full Required for Domain Bypass / Proxy:"
 msgstr "域名直连 / 代理规则需要 dnsmasq-full："
 
@@ -1141,12 +1114,6 @@ msgstr "请至少填写一个合法域名。"
 msgid "Please create a list source in the \"List Sources\" tab first."
 msgstr "请先在“列表源”标签页中创建一个列表源。"
 
-msgid "Traffic rule saved and hot-applied in kernel plane."
-msgstr "流量规则已保存并在内核态热更新生效。"
-
-msgid "Traffic rule saved."
-msgstr "流量规则已保存。"
-
 msgid "Edit Traffic Rule: %s"
 msgstr "编辑流量规则: %s"
 
@@ -1167,12 +1134,6 @@ msgstr "删除流量规则"
 
 msgid "Delete traffic rule \"%s\"?"
 msgstr "确认删除流量规则“%s”吗？"
-
-msgid "Traffic rule deleted and kernel rules updated."
-msgstr "流量规则已删除并已刷新内核规则。"
-
-msgid "Traffic rule deleted."
-msgstr "流量规则已删除。"
 
 msgid "Port"
 msgstr "端口"
@@ -1261,12 +1222,6 @@ msgstr "-- 从已发现的局域网设备快速填充 --"
 msgid "Specify at least a MAC address or an IP/CIDR."
 msgstr "MAC 地址与 IP/CIDR 至少需填写一项。"
 
-msgid "LAN device rule saved and applied."
-msgstr "局域网设备规则已保存并实时生效。"
-
-msgid "LAN device rule saved."
-msgstr "局域网设备规则已保存。"
-
 msgid "Discovered Hosts"
 msgstr "局域网在线主机"
 
@@ -1293,12 +1248,6 @@ msgstr "删除设备控制规则"
 
 msgid "Delete LAN device rule \"%s\"?"
 msgstr "确认删除设备控制规则“%s”吗？"
-
-msgid "LAN device rule deleted and kernel rules updated."
-msgstr "设备控制规则已删除并已刷新内核规则。"
-
-msgid "LAN device rule deleted."
-msgstr "设备控制规则已删除。"
 
 msgid "Proxy Unmatched Devices (Default)"
 msgstr "代理未匹配设备（默认）"
@@ -1329,18 +1278,6 @@ msgstr "暂无局域网设备控制规则。"
 
 msgid "LAN Device Rules"
 msgstr "局域网设备分流规则"
-
-msgid "Saved \"%s\" (%d domains) and hot-applied access control."
-msgstr "已保存 \"%s\"（%d 条域名）并实时热更新访问控制。"
-
-msgid "Saved \"%s\" (%d domains)."
-msgstr "已保存 \"%s\"（%d 条域名）。"
-
-msgid "Saved \"%s\" (%d IPv4, %d IPv6) and atomically hot-reloaded nftables."
-msgstr "已保存 \"%s\"（%d 条 IPv4、%d 条 IPv6）并原子热更新 nftables 集合。"
-
-msgid "Saved \"%s\" (%d IPv4, %d IPv6)."
-msgstr "已保存 \"%s\"（%d 条 IPv4、%d 条 IPv6）。"
 
 msgid "Validation Failed: %s"
 msgstr "校验失败: %s"
@@ -1414,12 +1351,6 @@ msgstr "文件名必须匹配 ^[A-Za-z0-9._-]+\\.txt$（禁止路径分隔符或
 msgid "Remote source requires a valid http:// or https:// URL."
 msgstr "远程列表源必须提供合法的 http:// 或 https:// 地址。"
 
-msgid "List source saved and hot-applied."
-msgstr "列表源已保存并实时热更新生效。"
-
-msgid "List source saved."
-msgstr "列表源已保存。"
-
 msgid "Edit List Source: %s"
 msgstr "编辑列表源: %s"
 
@@ -1441,26 +1372,11 @@ msgstr "远程列表源更新结束：%d 个已更新，%d 个无变化，%d 个
 msgid "Remote list update finished: %d updated, %d unchanged, %d failed."
 msgstr "远程列表源更新结束：%d 个已更新，%d 个无变化，%d 个失败。"
 
-msgid "Remote lists updated: %d updated, %d unchanged, kernel sets hot-reloaded."
-msgstr "远程列表源更新完成：%d 个已更新，%d 个无变化，内核集合已热更新。"
-
-msgid "Remote lists updated: %d updated, %d unchanged."
-msgstr "远程列表源更新完成：%d 个已更新，%d 个无变化。"
-
 msgid "Delete List Source"
 msgstr "删除列表源"
 
 msgid "Delete list source \"%s\" and its associated file/cache?"
 msgstr "确认删除列表源“%s”及其关联的本地文件/缓存吗？"
-
-msgid "List source deleted and kernel rules updated."
-msgstr "列表源已删除并已刷新内核规则。"
-
-msgid "List source deleted."
-msgstr "列表源已删除。"
-
-msgid "Remote list update schedule saved."
-msgstr "远程列表自动更新计划已保存。"
 
 msgid "Save Schedule"
 msgstr "保存计划"
@@ -1552,12 +1468,6 @@ msgstr "配置名称不能为空。"
 msgid "Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or \"..\")."
 msgstr "文件名必须匹配 ^[A-Za-z0-9._-]+\\.json$（禁止路径分隔符或 \"..\"）。"
 
-msgid "Composer \"%s\" cloned."
-msgstr "编排配置“%s”已复制。"
-
-msgid "Composer \"%s\" created."
-msgstr "编排配置“%s”已创建。"
-
 msgid "Stored under /etc/nimbus/composers/. Leave empty to auto-generate."
 msgstr "保存在 /etc/nimbus/composers/ 下，留空则按名称自动生成。"
 
@@ -1578,9 +1488,6 @@ msgstr "删除编排配置"
 
 msgid "Delete Composer \"%s\" (%s) and its JSON file?"
 msgstr "确定删除编排配置“%s”（%s）及其 JSON 文件吗？"
-
-msgid "Composer \"%s\" deleted."
-msgstr "编排配置“%s”已删除。"
 
 msgid "Add Composer"
 msgstr "新建编排配置"
@@ -1656,9 +1563,6 @@ msgstr "失败"
 
 msgid "Unknown"
 msgstr "未知"
-
-msgid "sing-box core %s installed successfully."
-msgstr "sing-box 内核 %s 安装成功。"
 
 msgid "Core installation failed."
 msgstr "内核安装失败。"
@@ -1762,9 +1666,6 @@ msgstr "清空日志"
 msgid "Truncate /var/log/nimbus.log to 0 bytes?"
 msgstr "确定将 /var/log/nimbus.log 清空为 0 字节吗？"
 
-msgid "Log file cleared."
-msgstr "日志已清空。"
-
 msgid "Nimbus Logs"
 msgstr "Nimbus 运行日志"
 
@@ -1789,9 +1690,6 @@ msgstr "已停止"
 msgid "Endpoint URL"
 msgstr "接口地址 (URL)"
 
-msgid "Endpoint URL copied to clipboard."
-msgstr "接口地址已复制到剪贴板。"
-
 msgid "Copy"
 msgstr "复制"
 
@@ -1804,20 +1702,11 @@ msgstr "显示"
 msgid "Hide"
 msgstr "隐藏"
 
-msgid "API secret copied to clipboard."
-msgstr "API 密钥已复制到剪贴板。"
-
 msgid "Secret is not available in the current runtime configuration."
 msgstr "当前运行配置中未找到密钥。"
 
 msgid "No API secret is configured."
 msgstr "未配置 API 密钥。"
-
-msgid "Service did not start because it is disabled in Settings (global.enabled)."
-msgstr "服务未启动，因为当前在设置中已禁用（global.enabled）。"
-
-msgid "Service action \"%s\" completed."
-msgstr "服务操作 \"%s\" 已完成。"
 
 msgid "sing-box Native API Credentials"
 msgstr "sing-box 原生 API 连接凭据"
@@ -1839,6 +1728,9 @@ msgstr "当前 DNS 模式为 \"dnsmasq_singbox\"，为防止 DNS 泄漏，dnsmas
 
 msgid "Last Error:"
 msgstr "最近错误:"
+
+msgid "Service Prerequisites Missing:"
+msgstr "服务前置条件未满足:"
 
 msgid "Nimbus service is currently disabled in Settings."
 msgstr "Nimbus 服务当前在设置中处于禁用状态。"
@@ -2068,9 +1960,6 @@ msgstr "打开 External UI"
 msgid "Nimbus Overview"
 msgstr "Nimbus 运行概览"
 
-msgid "Configuration applied and data plane reloaded."
-msgstr "配置已保存并重载数据面。"
-
 msgid "Nimbus Settings"
 msgstr "Nimbus 基础设置"
 
@@ -2200,9 +2089,6 @@ msgstr "DNS 上游条目不能为空且不可包含空格。"
 msgid "Waiting for Upstream DNS"
 msgstr "等待上游 DNS"
 
-msgid "Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS."
-msgstr "服务正在等待上游 DNS 就绪，网络接口获取到 DNS 后将自动启动。"
-
 msgid "Waiting for Upstream DNS:"
 msgstr "正在等待上游 DNS："
 
@@ -2226,30 +2112,6 @@ msgstr "劫持 LAN 外部 DNS (53 端口)"
 
 msgid "Redirect external TCP/UDP port 53 queries from proxied LAN devices to router dnsmasq (:53). LAN/private DNS, router-local queries, and bypassed/blocked devices are unaffected."
 msgstr "将受代理局域网设备发往外部的 TCP/UDP 53 端口查询重定向至路由器本机 dnsmasq（53 端口）。内网/私有地址 DNS、路由器本机查询以及直连/阻断设备均不受影响。"
-
-msgid "Profile \"%s\" uploaded and validated with sing-box. Reload service to apply changes."
-msgstr "配置 \"%s\" 已上传并通过 sing-box 校验。重载服务后生效。"
-
-msgid "Profile \"%s\" uploaded and validated with sing-box."
-msgstr "配置 \"%s\" 已上传并通过 sing-box 校验。"
-
-msgid "Profile \"%s\" uploaded (JSON syntax checked). Reload service to apply changes."
-msgstr "配置 \"%s\" 已上传（已校验 JSON 语法）。重载服务后生效。"
-
-msgid "Profile \"%s\" uploaded (JSON syntax checked)."
-msgstr "配置 \"%s\" 已上传（已通过 JSON 语法校验）。"
-
-msgid "Profile \"%s\" saved and validated with sing-box. Reload service to apply changes."
-msgstr "配置 \"%s\" 已保存并通过 sing-box 校验。重载服务后生效。"
-
-msgid "Profile \"%s\" saved and validated with sing-box."
-msgstr "配置 \"%s\" 已保存并通过 sing-box 校验。"
-
-msgid "Profile \"%s\" saved (JSON syntax checked). Reload service to apply changes."
-msgstr "配置 \"%s\" 已保存（已校验 JSON 语法）。重载服务后生效。"
-
-msgid "Profile \"%s\" saved (JSON syntax checked)."
-msgstr "配置 \"%s\" 已保存（已通过 JSON 语法校验）。"
 
 msgid "Content exceeds the 256 KiB inline transfer limit. Save locally and use \"Upload .json\" instead."
 msgstr "文本大小超过 256 KiB 直接传输上限，请保存为本地文件后点击“上传 .json”。"
@@ -2299,12 +2161,6 @@ msgstr "订阅配置必须提供合法的 http:// 或 https:// 地址。"
 msgid "Update interval must be an integer between 1 and 720 hours."
 msgstr "更新周期必须是 1 到 720 之间的整数。"
 
-msgid "Subscription metadata updated."
-msgstr "订阅元信息已更新。"
-
-msgid "Subscription created."
-msgstr "订阅已创建。"
-
 msgid "Edit Subscription: %s"
 msgstr "编辑订阅: %s"
 
@@ -2329,20 +2185,11 @@ msgstr "订阅更新完成：%d 个已更新，%d 个无变化，%d 个失败，
 msgid "Subscription update finished: %d updated, %d unchanged, %d failed."
 msgstr "订阅更新完成：%d 个已更新，%d 个无变化，%d 个失败。"
 
-msgid "Subscription update finished: %d updated, %d unchanged, service reloaded."
-msgstr "订阅更新完成：%d 个已更新，%d 个无变化，已平滑重载服务。"
-
-msgid "Subscription update finished: %d updated, %d unchanged."
-msgstr "订阅更新完成：%d 个已更新，%d 个无变化。"
-
 msgid "Delete Profile"
 msgstr "删除配置"
 
 msgid "Delete profile \"%s\" (%s) and its configuration file?"
 msgstr "确认删除配置 \"%s\" (%s) 及其原始配置文件吗？"
-
-msgid "Profile \"%s\" deleted."
-msgstr "配置 \"%s\" 已删除。"
 
 msgid "Update All Subscriptions"
 msgstr "更新全部订阅"
@@ -2389,32 +2236,14 @@ msgstr "存储目录必须是合法的绝对目录路径（例如 /etc/nimbus/bi
 msgid "Saving..."
 msgstr "保存中..."
 
-msgid "sing-box %s (%s) installed successfully."
-msgstr "sing-box %s（%s）安装成功。"
-
-msgid "Core settings saved and service reloaded."
-msgstr "内核设置已保存并重载服务。"
-
 msgid "Core directory updated. Install a sing-box binary into the new directory before reloading the service."
 msgstr "存储目录已更新。请先在新目录中安装 sing-box 内核后再重载服务。"
-
-msgid "Core settings saved."
-msgstr "内核设置已保存。"
-
-msgid "Switched active core to %s (%s) and reloaded service."
-msgstr "已切换为%s（%s）并平滑重载服务。"
-
-msgid "Switched active core to %s (%s)."
-msgstr "已切换使用%s（%s）。"
 
 msgid "Delete Core Binary"
 msgstr "删除内核文件"
 
 msgid "Delete %s core binary (%s) to free disk space?"
 msgstr "确认删除%s内核文件（%s）以释放存储空间吗？"
-
-msgid "%s core binary deleted."
-msgstr "%s内核文件已删除。"
 
 msgid "No matching release"
 msgstr "暂无匹配发行包"

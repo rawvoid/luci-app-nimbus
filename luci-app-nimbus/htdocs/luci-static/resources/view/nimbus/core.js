@@ -2,7 +2,6 @@
 'require view';
 'require dom';
 'require poll';
-'require ui';
 'require nimbus.api as nimbusApi';
 
 var ACTIVE_STATES = [
@@ -108,6 +107,13 @@ return view.extend({
 		var channelsSection = E('div', { 'class': 'cbi-section cbi-tblsection' });
 		var settingsSection = E('div', { 'class': 'cbi-section' });
 		var progressBox = E('div', { 'style': 'display:none;' });
+		var settingsErrBox = nimbusApi.createErrBox();
+
+		function showSettingsError(msg) {
+			settingsErrBox.show(msg);
+			if (settingsErrBox.el && typeof settingsErrBox.el.scrollIntoView === 'function')
+				settingsErrBox.el.scrollIntoView({ block: 'nearest' });
+		}
 
 		var dirInput = E('input', {
 			'type': 'text',
@@ -127,15 +133,23 @@ return view.extend({
 			'value': savedSettings.mirror_prefix,
 			'placeholder': 'https://ghfast.top'
 		});
+		[ dirInput, repoInput, mirrorInput ].forEach(function(inp) {
+			inp.addEventListener('input', function() {
+				settingsErrBox.hide();
+			});
+		});
 		var proxyCb = E('input', {
 			'id': 'nimbus-core-via-proxy',
 			'type': 'checkbox',
 			'checked': savedSettings.download_via_proxy ? 'checked' : null
 		});
+		proxyCb.addEventListener('change', function() {
+			settingsErrBox.hide();
+		});
 		var settingsSaveBtn = E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
-			'click': function() { handleSaveSettings(true); }
+			'click': function() { handleSaveSettings(); }
 		}, _('Save Settings'));
 
 		function normalizeLoadedSettings(raw) {
@@ -252,20 +266,11 @@ return view.extend({
 					renderProgress();
 					if (!isTaskActive(st.state)) {
 						stopTaskPolling();
-						refreshInfo(false).then(function() {
-							renderChannelsSection();
-							syncSettingsButtonState();
-						});
-						var chLabel = st.channel ? formatChannelName(st.channel) : '';
 						if (st.state === 'done') {
-							nimbusApi.notifySuccess(
-								chLabel
-									? _('sing-box %s (%s) installed successfully.').format(st.installed_version || '', chLabel)
-									: _('sing-box core %s installed successfully.').format(st.installed_version || '')
-							);
-						} else if (st.state === 'failed') {
-							nimbusApi.notifyError(st.error || _('Core installation failed.'));
+							showTaskBanner = false;
+							renderProgress();
 						}
+						refreshInfo(false);
 					}
 				}, function() {
 					taskPollInFlight = false;
@@ -275,14 +280,13 @@ return view.extend({
 			poll.add(taskPollFn, 1);
 		}
 
-		function ensureSettingsSaved() {
-			if (!isSettingsDirty())
-				return Promise.resolve(true);
-
+		function commitSettings(opts) {
+			var o = opts || {};
+			settingsErrBox.hide();
 			var cur = readFormSettings();
 			var vErr = validateFormSettings(cur);
 			if (vErr) {
-				nimbusApi.notifyError(vErr);
+				showSettingsError(vErr);
 				return Promise.resolve(false);
 			}
 
@@ -299,7 +303,7 @@ return view.extend({
 				savingSettings = false;
 				syncSettingsButtonState();
 				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
+					showSettingsError(nimbusApi.formatError(res));
 					renderChannelsSection();
 					return false;
 				}
@@ -308,80 +312,40 @@ return view.extend({
 					updatesByChannel.stable = null;
 					updatesByChannel.prerelease = null;
 				}
-				return refreshInfo(false).then(function() {
+				if (o.warnOnState) {
+					if (res.reloaded && res.state === 'waiting') {
+						nimbusApi.notifyWarning(
+							_('Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available.')
+						);
+					} else if (res.core_missing) {
+						nimbusApi.notifyWarning(
+							_('Core directory updated. Install a sing-box binary into the new directory before reloading the service.')
+						);
+					}
+				}
+				return refreshInfo(Boolean(o.syncInputs)).then(function() {
 					return true;
 				});
 			}).catch(function(err) {
 				savingSettings = false;
 				syncSettingsButtonState();
 				renderChannelsSection();
-				nimbusApi.notifyError(err);
+				showSettingsError(nimbusApi.formatError(err));
 				return false;
 			});
 		}
 
-		function handleSaveSettings(showToast) {
+		function ensureSettingsSaved() {
+			settingsErrBox.hide();
+			if (!isSettingsDirty())
+				return Promise.resolve(true);
+			return commitSettings({ syncInputs: false, warnOnState: false });
+		}
+
+		function handleSaveSettings() {
 			if (isAnyBusy())
 				return Promise.resolve(false);
-
-			var cur = readFormSettings();
-			var vErr = validateFormSettings(cur);
-			if (vErr) {
-				nimbusApi.notifyError(vErr);
-				return Promise.resolve(false);
-			}
-
-			var invalidateUpdates = (
-				cur.bin_dir !== savedSettings.bin_dir ||
-				cur.repo !== savedSettings.repo ||
-				cur.mirror_prefix !== savedSettings.mirror_prefix
-			);
-			savingSettings = true;
-			renderChannelsSection();
-			syncSettingsButtonState();
-
-			return nimbusApi.coreSettingsSave(cur).then(function(res) {
-				savingSettings = false;
-				syncSettingsButtonState();
-				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					renderChannelsSection();
-					return false;
-				}
-				savedSettings = normalizeLoadedSettings(cur);
-				if (invalidateUpdates) {
-					updatesByChannel.stable = null;
-					updatesByChannel.prerelease = null;
-				}
-				if (showToast) {
-					if (res.reloaded && res.state === 'waiting') {
-						ui.addNotification(
-							null,
-							E('p', _('Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available.')),
-							'warning'
-						);
-					} else if (res.reloaded) {
-						nimbusApi.notifySuccess(_('Core settings saved and service reloaded.'));
-					} else if (res.core_missing) {
-						ui.addNotification(
-							null,
-							E('p', _('Core directory updated. Install a sing-box binary into the new directory before reloading the service.')),
-							'warning'
-						);
-					} else {
-						nimbusApi.notifySuccess(_('Core settings saved.'));
-					}
-				}
-				return refreshInfo(true).then(function() {
-					return true;
-				});
-			}).catch(function(err) {
-				savingSettings = false;
-				syncSettingsButtonState();
-				renderChannelsSection();
-				nimbusApi.notifyError(err);
-				return false;
-			});
+			return commitSettings({ syncInputs: true, warnOnState: true });
 		}
 
 		function handleCheckUpdates() {
@@ -495,16 +459,8 @@ return view.extend({
 				}
 				var label = formatChannelName(channel);
 				if (res.reloaded && res.state === 'waiting') {
-					ui.addNotification(
-						null,
-						E('p', _('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(label, res.version || '')),
-						'warning'
-					);
-				} else {
-					nimbusApi.notifySuccess(
-						res.reloaded
-							? _('Switched active core to %s (%s) and reloaded service.').format(label, res.version || '')
-							: _('Switched active core to %s (%s).').format(label, res.version || '')
+					nimbusApi.notifyWarning(
+						_('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(label, res.version || '')
 					);
 				}
 				return refreshInfo(false);
@@ -540,7 +496,6 @@ return view.extend({
 						syncSettingsButtonState();
 						return;
 					}
-					nimbusApi.notifySuccess(_('%s core binary deleted.').format(label));
 					return refreshInfo(false);
 				});
 			}).catch(function(err) {
@@ -577,7 +532,7 @@ return view.extend({
 					}, [
 						E('div', { 'style': 'width:%d%%;'.format(pct) })
 					]),
-					isErr && task.error ? E('p', {}, task.error) : ''
+					isErr ? E('p', {}, task.error || _('Core installation failed.')) : ''
 				])
 			]);
 		}
@@ -782,6 +737,7 @@ return view.extend({
 		function renderSettingsSection() {
 			dom.content(settingsSection, [
 				E('h3', {}, _('Core Download & Path Settings')),
+				settingsErrBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
 					cbiRow(
 						_('Core Directory'),

@@ -13,6 +13,7 @@ function isValidComposerFilename(name) {
 }
 
 function showStandalonePreviewModal(profile) {
+	var copyErrBox = nimbusApi.createErrBox();
 	var bodyBox = E('div', {}, [
 		E('p', {}, E('span', { 'class': 'spinning' }, _('Synthesizing configuration and running sing-box check...')))
 	]);
@@ -21,16 +22,14 @@ function showStandalonePreviewModal(profile) {
 		'type': 'button',
 		'class': 'btn cbi-button cbi-button-action',
 		'disabled': 'disabled',
-		'click': function() {
-			nimbusApi.copyToClipboard(effectiveText).then(function() {
-				nimbusApi.notifySuccess(_('JSON copied to clipboard.'));
-			}, function() {
-				nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-			});
+		'click': function(ev) {
+			copyErrBox.hide();
+			nimbusApi.copyWithFeedback(ev.currentTarget, effectiveText, copyErrBox.show);
 		}
 	}, _('Copy JSON'));
 
 	ui.showModal(_('Preview & Check: %s').format(profile.name || profile.id), [
+		copyErrBox.el,
 		bodyBox,
 		E('div', { 'class': 'right' }, [
 			copyBtn,
@@ -272,7 +271,7 @@ return view.extend({
 			var opts = presetOpts || {};
 			var isClone = Boolean(opts.cloneFrom);
 			var allProfiles = profileListData.profiles || [];
-			var errBox = E('div', { 'style': 'display:none;' });
+			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -329,28 +328,23 @@ return view.extend({
 			initSelect.addEventListener('change', syncModeRows);
 			syncModeRows();
 
-			function showFormErr(msg) {
-				errBox.style.display = '';
-				dom.content(errBox, E('div', { 'class': 'alert-message error' }, msg));
-			}
-
 			var createBtn = E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-save'
 			}, isClone ? _('Clone') : _('Create'));
 
 			createBtn.addEventListener('click', function() {
-				errBox.style.display = 'none';
+				errBox.hide();
 				var name = nameInput.value.trim();
 				var fname = fileInput.value.trim();
 				var mode = isClone ? 'clone' : initSelect.value;
 
 				if (!name) {
-					showFormErr(_('Configuration name is required.'));
+					errBox.show(_('Configuration name is required.'));
 					return;
 				}
 				if (fname && !isValidComposerFilename(fname)) {
-					showFormErr(_('Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or "..").'));
+					errBox.show(_('Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or "..").'));
 					return;
 				}
 
@@ -365,23 +359,23 @@ return view.extend({
 				} else if (mode === 'import_profile') {
 					var pid = profSelect.value;
 					if (!pid) {
-						showFormErr(_('Please select a profile to import.'));
+						errBox.show(_('Please select a profile to import.'));
 						return;
 					}
 					payload.import_profile_id = pid;
 				} else if (mode === 'import_json') {
 					var raw = jsonTextarea.value;
 					if (!raw.trim()) {
-						showFormErr(_('Please paste a sing-box JSON configuration.'));
+						errBox.show(_('Please paste a sing-box JSON configuration.'));
 						return;
 					}
 					if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-						showFormErr(_('Content exceeds the 256 KiB inline transfer limit.'));
+						errBox.show(_('Content exceeds the 256 KiB inline transfer limit.'));
 						return;
 					}
 					var parsed = snippets.parseJsonObject(raw);
 					if (!parsed.ok) {
-						showFormErr(parsed.error);
+						errBox.show(parsed.error);
 						return;
 					}
 					payload.content = raw;
@@ -391,29 +385,19 @@ return view.extend({
 				nimbusApi.composerCreate(payload).then(function(res) {
 					createBtn.disabled = false;
 					if (!res || res.ok === false) {
-						showFormErr(nimbusApi.formatError(res));
+						errBox.show(nimbusApi.formatError(res));
 						return;
 					}
 					ui.hideModal();
-					if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-						ui.addNotification(null, E('div', {}, [
-							E('strong', {}, _('Import Warnings:')),
-							E('ul', {}, res.warnings.map(function(w) {
-								return E('li', {}, w);
-							}))
-						]), 'warning');
-					}
-					if (isClone) {
-						nimbusApi.notifySuccess(_('Composer "%s" cloned.').format(res.name || name));
+					nimbusApi.notifyWarnings(_('Import Warnings:'), res.warnings);
+					if (isClone)
 						return refreshLists();
-					}
-					nimbusApi.notifySuccess(_('Composer "%s" created.').format(res.name || name));
 					return refreshLists().then(function() {
 						return openEditor(res.section_id);
 					});
 				}).catch(function(err) {
 					createBtn.disabled = false;
-					showFormErr(nimbusApi.formatError(err));
+					errBox.show(nimbusApi.formatError(err));
 				});
 			});
 
@@ -450,7 +434,7 @@ return view.extend({
 					? _('Clone Composer: %s').format(opts.cloneSourceName || opts.cloneFrom)
 					: _('Add Composer Configuration'),
 				[
-					errBox,
+					errBox.el,
 					E('div', { 'class': 'cbi-section-node' }, formRows),
 					E('div', { 'class': 'right' }, [
 						E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
@@ -472,8 +456,6 @@ return view.extend({
 				return nimbusApi.composerDelete(comp.id).then(function(res) {
 					if (!res || res.ok === false)
 						nimbusApi.notifyError(res);
-					else
-						nimbusApi.notifySuccess(_('Composer "%s" deleted.').format(comp.name || comp.id));
 					return refreshLists();
 				});
 			}).catch(function(err) {

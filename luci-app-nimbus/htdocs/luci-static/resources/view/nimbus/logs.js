@@ -108,8 +108,6 @@ return view.extend({
 					return nimbusApi.logClear().then(function(res) {
 						if (!res || res.ok === false)
 							nimbusApi.notifyError(res);
-						else
-							nimbusApi.notifySuccess(_('Log file cleared.'));
 						return refreshLog();
 					});
 				}).catch(function(err) {

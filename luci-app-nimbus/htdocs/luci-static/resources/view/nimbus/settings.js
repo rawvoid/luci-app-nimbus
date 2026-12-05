@@ -32,9 +32,7 @@ function reloadWithRetry(attemptsLeft) {
 		if (!res || res.ok === false)
 			nimbusApi.notifyError(res);
 		else if (res && res.state === 'waiting')
-			nimbusApi.notifySuccess(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
-		else
-			nimbusApi.notifySuccess(_('Configuration applied and data plane reloaded.'));
+			nimbusApi.notifyWarning(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
 	}).catch(function(err) {
 		nimbusApi.notifyError(err);
 	});
@@ -49,11 +47,8 @@ function waitForProcdReload(attemptsLeft) {
 		if (st && st.state === 'lockdown' && st.last_error)
 			nimbusApi.notifyError(st.last_error);
 		else if (st && st.state === 'waiting')
-			nimbusApi.notifySuccess(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
-		else
-			nimbusApi.notifySuccess(_('Configuration applied and data plane reloaded.'));
+			nimbusApi.notifyWarning(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
 	}).catch(function() {
-		nimbusApi.notifySuccess(_('Configuration applied and data plane reloaded.'));
 	});
 }
 

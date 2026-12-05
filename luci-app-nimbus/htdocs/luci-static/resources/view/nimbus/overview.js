@@ -34,6 +34,7 @@ function renderKeyValueRows(rows) {
 function showSecretModal(title, url, secretVal, hasSecret) {
 	var masked = true;
 	var secretText = secretVal || '';
+	var errBox = nimbusApi.createErrBox();
 	var secretInput = E('input', {
 		'id': 'nimbus-api-secret',
 		'type': 'password',
@@ -50,12 +51,9 @@ function showSecretModal(title, url, secretVal, hasSecret) {
 		urlFieldChildren.push(' ', E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-action',
-			'click': function() {
-				nimbusApi.copyToClipboard(url).then(function() {
-					nimbusApi.notifySuccess(_('Endpoint URL copied to clipboard.'));
-				}, function() {
-					nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-				});
+			'click': function(ev) {
+				errBox.hide();
+				nimbusApi.copyWithFeedback(ev.currentTarget, url, errBox.show);
 			}
 		}, _('Copy')));
 	}
@@ -85,12 +83,9 @@ function showSecretModal(title, url, secretVal, hasSecret) {
 					E('button', {
 						'type': 'button',
 						'class': 'btn cbi-button cbi-button-action',
-						'click': function() {
-							nimbusApi.copyToClipboard(secretText).then(function() {
-								nimbusApi.notifySuccess(_('API secret copied to clipboard.'));
-							}, function() {
-								nimbusApi.notifyError(_('Failed to copy to clipboard.'));
-							});
+						'click': function(ev) {
+							errBox.hide();
+							nimbusApi.copyWithFeedback(ev.currentTarget, secretText, errBox.show);
 						}
 					}, _('Copy'))
 				])
@@ -105,6 +100,7 @@ function showSecretModal(title, url, secretVal, hasSecret) {
 	}
 
 	ui.showModal(title, [
+		errBox.el,
 		E('div', { 'class': 'cbi-section-node' }, rows),
 		E('div', { 'class': 'right' }, [
 			E('button', {
@@ -129,6 +125,7 @@ return view.extend({
 		var status = initialStatus || {};
 		var actionPending = false;
 		var pollInFlight = false;
+		var showStartPrereqAlerts = false;
 
 		var alertsBox = E('div', { 'id': 'nimbus-alerts', 'style': 'display:none;' });
 		var controlBox = E('div', { 'class': 'cbi-section' });
@@ -137,23 +134,73 @@ return view.extend({
 		var countersBox = E('div', { 'class': 'cbi-section' });
 		var apisBox = E('div', { 'class': 'cbi-section' });
 
+		function getMissingPrereqs(st) {
+			var core = (st && st.core) || {};
+			var missing = [];
+			if (!st || !st.enabled) {
+				missing.push(E('li', {}, [
+					E('span', {}, _('Nimbus service is currently disabled in Settings.')),
+					' ',
+					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'settings') }, _('Go to Settings'))
+				]));
+			}
+			if (!core.installed) {
+				missing.push(E('li', {}, [
+					E('span', {}, _('sing-box core binary is not installed yet.')),
+					' ',
+					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'core') }, _('Go to Core Management'))
+				]));
+			}
+			if (!st || !st.active_profile) {
+				missing.push(E('li', {}, [
+					E('span', {}, _('No active sing-box configuration is selected.')),
+					' ',
+					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'settings') }, _('Go to Settings'))
+				]));
+			} else if (st.active_kind === 'composer' && !(st.composer && st.composer.initialized)) {
+				missing.push(E('li', {}, [
+					E('span', {}, _('Selected Composer configuration file is missing or not initialized.')),
+					' ',
+					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'config') }, _('Go to Config'))
+				]));
+			}
+			return missing;
+		}
+
 		function runAction(action) {
 			if (actionPending)
 				return;
 			actionPending = true;
+			if (action === 'stop')
+				showStartPrereqAlerts = false;
 			renderAll(status);
 
-			nimbusApi.serviceAction(action).then(function(res) {
-				actionPending = false;
-				if (!res || res.ok === false)
-					nimbusApi.notifyError(res);
-				else if ((action === 'start' || action === 'restart') && res && res.state === 'stopped')
-					ui.addNotification(null, E('p', _('Service did not start because it is disabled in Settings (global.enabled).')), 'warning');
-				else if (action !== 'stop' && res && res.state === 'waiting')
-					ui.addNotification(null, E('p', _('Service is waiting for upstream DNS and will start automatically once network interfaces obtain DNS.')), 'info');
-				else
-					nimbusApi.notifySuccess(_('Service action "%s" completed.').format(action));
-				return refreshStatus();
+			var prep = (action === 'stop')
+				? Promise.resolve(null)
+				: nimbusApi.status().catch(function() { return null; });
+
+			prep.then(function(fresh) {
+				var cur = (fresh && fresh.ok !== false) ? fresh : status;
+				if (action !== 'stop') {
+					var missing = getMissingPrereqs(cur);
+					if (missing.length > 0) {
+						actionPending = false;
+						showStartPrereqAlerts = true;
+						renderAll(cur);
+						return;
+					}
+					showStartPrereqAlerts = false;
+				}
+				return nimbusApi.serviceAction(action).then(function(res) {
+					actionPending = false;
+					return refreshStatus().then(function() {
+						if (!res || res.ok === false) {
+							var errText = (res && res.error) ? String(res.error) : '';
+							if (!errText || status.last_error !== errText)
+								nimbusApi.notifyError(res);
+						}
+					});
+				});
 			}).catch(function(err) {
 				actionPending = false;
 				nimbusApi.notifyError(err);
@@ -178,7 +225,6 @@ return view.extend({
 		function renderAlerts(st) {
 			var nodes = [];
 			var eff = st.effective || {};
-			var core = st.core || {};
 			var isLockdownDns = (st.state === 'lockdown' && eff.dns_mode === 'dnsmasq_singbox');
 			var isWaiting = (st.state === 'waiting');
 
@@ -233,33 +279,13 @@ return view.extend({
 				]));
 			}
 
-			if (!st.enabled) {
+			var missingPrereqs = getMissingPrereqs(st);
+			if (missingPrereqs.length === 0)
+				showStartPrereqAlerts = false;
+			if (showStartPrereqAlerts && missingPrereqs.length > 0) {
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('Nimbus service is currently disabled in Settings.')),
-					' ',
-					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'settings') }, _('Go to Settings'))
-				]));
-			}
-
-			if (!core.installed) {
-				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('sing-box core binary is not installed yet.')),
-					' ',
-					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'core') }, _('Go to Core Management'))
-				]));
-			}
-
-			if (!st.active_profile) {
-				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('No active sing-box configuration is selected.')),
-					' ',
-					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'settings') }, _('Go to Settings'))
-				]));
-			} else if (st.active_kind === 'composer' && !(st.composer && st.composer.initialized)) {
-				nodes.push(E('div', { 'class': 'alert-message warning' }, [
-					E('span', {}, _('Selected Composer configuration file is missing or not initialized.')),
-					' ',
-					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'config') }, _('Go to Config'))
+					E('strong', {}, _('Service Prerequisites Missing:')),
+					E('ul', {}, missingPrereqs)
 				]));
 			}
 

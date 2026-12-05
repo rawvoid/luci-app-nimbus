@@ -76,28 +76,26 @@ function summarizeArrayPreview(items, maxShown) {
 	return head;
 }
 
-function renderInvalidLinesBox(res) {
+function renderInvalidLinesContent(res) {
 	var items = (res && Array.isArray(res.invalid_lines)) ? res.invalid_lines : [];
 	if (items.length === 0)
-		return E('div', { 'class': 'alert-message error' }, nimbusApi.formatError(res));
+		return nimbusApi.formatError(res);
 
-	return E('div', { 'class': 'alert-message error' }, [
+	return [
 		E('strong', {}, nimbusApi.formatError(res)),
 		E('ul', {}, items.map(function(item) {
 			return E('li', {}, _('Line %d: "%s" — %s').format(item.line || 0, item.text || '', item.reason || _('invalid entry')));
 		}))
-	]);
+	];
+}
+
+function renderInvalidLinesBox(res) {
+	return E('div', { 'class': 'alert-message error' }, renderInvalidLinesContent(res));
 }
 
 function notifyReloadWarnings(res) {
-	if (res && Array.isArray(res.warnings) && res.warnings.length > 0) {
-		ui.addNotification(null, E('div', {}, [
-			E('strong', {}, _('Access Control Warnings:')),
-			E('ul', {}, res.warnings.map(function(w) {
-				return E('li', {}, String(w));
-			}))
-		]), 'warning');
-	}
+	if (res && Array.isArray(res.warnings) && res.warnings.length > 0)
+		nimbusApi.notifyWarnings(_('Access Control Warnings:'), res.warnings);
 }
 
 return view.extend({
@@ -136,6 +134,13 @@ return view.extend({
 		var activeTab = 'rules';
 		var busy = false;
 		var policyDraft = {};
+		var tabErrBox = nimbusApi.createErrBox();
+
+		function showTabError(msg) {
+			tabErrBox.show(msg);
+			if (tabErrBox.el && typeof tabErrBox.el.scrollIntoView === 'function')
+				tabErrBox.el.scrollIntoView({ block: 'nearest' });
+		}
 
 		var bannerBox = E('div', { 'style': 'display:none;' });
 		var tabMenu = E('ul', { 'class': 'cbi-tabmenu' });
@@ -159,43 +164,10 @@ return view.extend({
 			return null;
 		}
 
-		function makeErrBox() {
-			var el = E('div', { 'style': 'display:none;' });
-			return {
-				el: el,
-				showNode: function(node) {
-					el.style.display = '';
-					dom.content(el, node);
-				},
-				showMsg: function(msg) {
-					el.style.display = '';
-					dom.content(el, E('div', { 'class': 'alert-message error' }, msg));
-				},
-				hide: function() {
-					el.style.display = 'none';
-				}
-			};
-		}
-
-		function refreshStatus() {
-			return nimbusApi.accessStatus().then(function(res) {
-				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					renderAll();
-					return;
-				}
-				statusData = res;
-				policyDraft = {};
-				renderAll();
-			}).catch(function(err) {
-				nimbusApi.notifyError(err);
-				renderAll();
-			});
-		}
-
 		function runBusyMutation(rpcFn) {
 			if (busy)
 				return;
+			tabErrBox.hide();
 			busy = true;
 			renderActiveTab();
 			rpcFn().then(function(res) {
@@ -230,22 +202,21 @@ return view.extend({
 			});
 		}
 
-		function confirmAndDelete(title, message, rpcFn, hotMsg, plainMsg) {
+		function confirmAndDelete(title, message, rpcFn) {
 			if (busy)
 				return;
 			nimbusApi.confirmAction(title, message).then(function(yes) {
 				if (!yes || busy)
 					return;
+				tabErrBox.hide();
 				busy = true;
 				renderActiveTab();
 				return rpcFn().then(function(res) {
 					busy = false;
-					if (!res || res.ok === false) {
+					if (!res || res.ok === false)
 						nimbusApi.notifyError(res);
-					} else {
+					else
 						notifyReloadWarnings(res);
-						nimbusApi.notifySuccess(res.hot_reloaded ? hotMsg : plainMsg);
-					}
 					return refreshStatus();
 				});
 			}).catch(function(err) {
@@ -255,16 +226,19 @@ return view.extend({
 			});
 		}
 
-		function savePolicyPatch(patch, successMsg) {
+		function savePolicyPatch(patch, focusEl) {
 			if (busy)
 				return Promise.resolve(false);
 
+			tabErrBox.hide();
 			var cur = statusData.access || {};
 			var cronExpr = ('update_cron' in patch)
 				? String(patch.update_cron || '').trim()
 				: String(cur.update_cron || '30 4 * * *').trim();
 			if (!cronExpr) {
-				nimbusApi.notifyError(_('Cron expression must have 5 valid fields (e.g. "30 4 * * *").'));
+				showTabError(_('Cron expression must have 5 valid fields (e.g. "30 4 * * *").'));
+				if (focusEl && typeof focusEl.focus === 'function')
+					focusEl.focus();
 				return Promise.resolve(false);
 			}
 
@@ -285,22 +259,19 @@ return view.extend({
 			return nimbusApi.accessPolicySave(next).then(function(res) {
 				busy = false;
 				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
 					renderActiveTab();
+					showTabError(nimbusApi.formatError(res));
 					return false;
 				}
 				Object.keys(patch).forEach(function(k) {
 					delete policyDraft[k];
 				});
 				notifyReloadWarnings(res);
-				nimbusApi.notifySuccess(successMsg || (res.hot_reloaded
-					? _('Access control policy saved and applied in kernel plane.')
-					: _('Access control policy saved.')));
 				return refreshStatus().then(function() { return true; });
 			}).catch(function(err) {
 				busy = false;
-				nimbusApi.notifyError(err);
 				renderActiveTab();
+				showTabError(nimbusApi.formatError(err));
 				return false;
 			});
 		}
@@ -356,6 +327,7 @@ return view.extend({
 							ev.preventDefault();
 							if (activeTab !== t.id) {
 								activeTab = t.id;
+								tabErrBox.hide();
 								renderTabMenu();
 								renderActiveTab();
 							}
@@ -371,7 +343,7 @@ return view.extend({
 			var isEdit = Boolean(existing && existing.id);
 			var r = existing || {};
 			var sources = statusData.sources || [];
-			var errBox = makeErrBox();
+			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -527,7 +499,7 @@ return view.extend({
 				var policy = policySelect.value;
 
 				if (!name) {
-					errBox.showMsg(_('Rule name is required.'));
+					errBox.show(_('Rule name is required.'));
 					return;
 				}
 
@@ -536,19 +508,19 @@ return view.extend({
 				var domTokens = splitTokens(domainsArea.value);
 
 				if ((mtype === 'ip' || mtype === 'ip_port') && ipsTokens.length === 0) {
-					errBox.showMsg(_('Enter at least one IPv4/IPv6 address or CIDR.'));
+					errBox.show(_('Enter at least one IPv4/IPv6 address or CIDR.'));
 					return;
 				}
 				if ((mtype === 'port' || mtype === 'ip_port') && portsTokens.length === 0) {
-					errBox.showMsg(_('Enter at least one port or port range (1–65535).'));
+					errBox.show(_('Enter at least one port or port range (1–65535).'));
 					return;
 				}
 				if (mtype === 'domain' && domTokens.length === 0) {
-					errBox.showMsg(_('Enter at least one valid domain name.'));
+					errBox.show(_('Enter at least one valid domain name.'));
 					return;
 				}
 				if (mtype === 'list' && !listSelect.value) {
-					errBox.showMsg(_('Please create a list source in the "List Sources" tab first.'));
+					errBox.show(_('Please create a list source in the "List Sources" tab first.'));
 					return;
 				}
 
@@ -567,18 +539,16 @@ return view.extend({
 				}).then(function(res) {
 					saveBtn.disabled = false;
 					if (!res || res.ok === false) {
-						errBox.showMsg(nimbusApi.formatError(res));
+						errBox.show(nimbusApi.formatError(res));
 						return;
 					}
 					ui.hideModal();
+					tabErrBox.hide();
 					notifyReloadWarnings(res);
-					nimbusApi.notifySuccess(res.hot_reloaded
-						? _('Traffic rule saved and hot-applied in kernel plane.')
-						: _('Traffic rule saved.'));
 					return refreshStatus();
 				}).catch(function(err) {
 					saveBtn.disabled = false;
-					errBox.showMsg(nimbusApi.formatError(err));
+					errBox.show(nimbusApi.formatError(err));
 				});
 			});
 
@@ -624,9 +594,7 @@ return view.extend({
 			confirmAndDelete(
 				_('Delete Traffic Rule'),
 				_('Delete traffic rule "%s"?').format(rule.name || rule.id),
-				function() { return nimbusApi.accessRuleDelete(rule.id); },
-				_('Traffic rule deleted and kernel rules updated.'),
-				_('Traffic rule deleted.')
+				function() { return nimbusApi.accessRuleDelete(rule.id); }
 			);
 		}
 
@@ -672,11 +640,11 @@ return view.extend({
 				'id': 'nimbus-rules-enabled',
 				'type': 'checkbox',
 				'checked': effEnabled ? 'checked' : null,
-				'change': function() { policyDraft.enabled = enabledCb.checked; }
+				'change': function() { policyDraft.enabled = enabledCb.checked; tabErrBox.hide(); }
 			});
 			var defaultPolicySel = E('select', {
 				'class': 'cbi-input-select',
-				'change': function() { policyDraft.default_policy = defaultPolicySel.value; }
+				'change': function() { policyDraft.default_policy = defaultPolicySel.value; tabErrBox.hide(); }
 			}, [
 				E('option', { 'value': 'proxy', 'selected': effDefPol === 'proxy' ? 'selected' : null }, _('Proxy (Default)')),
 				E('option', { 'value': 'bypass', 'selected': effDefPol === 'bypass' ? 'selected' : null }, _('Bypass (Direct)')),
@@ -687,12 +655,9 @@ return view.extend({
 				'class': 'btn cbi-button cbi-button-save',
 				'disabled': busy ? 'disabled' : null,
 				'click': function() {
-					savePolBtn.disabled = true;
 					savePolicyPatch({
 						enabled: enabledCb.checked,
 						default_policy: defaultPolicySel.value
-					}).then(function() {
-						savePolBtn.disabled = false;
 					});
 				}
 			}, _('Save Policy'));
@@ -789,6 +754,7 @@ return view.extend({
 
 			dom.content(tabPanel, [
 				E('h4', {}, _('Global Traffic Policy')),
+				tabErrBox.el,
 				policyNode,
 				E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 					E('h4', {}, _('Ordered Traffic Rules')),
@@ -807,7 +773,7 @@ return view.extend({
 		function openDeviceModal(existing) {
 			var isEdit = Boolean(existing && existing.id);
 			var d = existing || {};
-			var errBox = makeErrBox();
+			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -871,7 +837,7 @@ return view.extend({
 				var ipTokens = splitTokens(ipInput.value);
 
 				if (macTokens.length === 0 && ipTokens.length === 0) {
-					errBox.showMsg(_('Specify at least a MAC address or an IP/CIDR.'));
+					errBox.show(_('Specify at least a MAC address or an IP/CIDR.'));
 					return;
 				}
 
@@ -886,18 +852,16 @@ return view.extend({
 				}).then(function(res) {
 					saveBtn.disabled = false;
 					if (!res || res.ok === false) {
-						errBox.showMsg(nimbusApi.formatError(res));
+						errBox.show(nimbusApi.formatError(res));
 						return;
 					}
 					ui.hideModal();
+					tabErrBox.hide();
 					notifyReloadWarnings(res);
-					nimbusApi.notifySuccess(res.hot_reloaded
-						? _('LAN device rule saved and applied.')
-						: _('LAN device rule saved.'));
 					return refreshStatus();
 				}).catch(function(err) {
 					saveBtn.disabled = false;
-					errBox.showMsg(nimbusApi.formatError(err));
+					errBox.show(nimbusApi.formatError(err));
 				});
 			});
 
@@ -945,9 +909,7 @@ return view.extend({
 			confirmAndDelete(
 				_('Delete LAN Device Rule'),
 				_('Delete LAN device rule "%s"?').format(dev.name || dev.mac || dev.ip || dev.id),
-				function() { return nimbusApi.accessDeviceDelete(dev.id); },
-				_('LAN device rule deleted and kernel rules updated.'),
-				_('LAN device rule deleted.')
+				function() { return nimbusApi.accessDeviceDelete(dev.id); }
 			);
 		}
 
@@ -958,7 +920,7 @@ return view.extend({
 
 			var modeSelect = E('select', {
 				'class': 'cbi-input-select',
-				'change': function() { policyDraft.lan_device_mode = modeSelect.value; }
+				'change': function() { policyDraft.lan_device_mode = modeSelect.value; tabErrBox.hide(); }
 			}, [
 				E('option', { 'value': 'default_proxy', 'selected': effMode === 'default_proxy' ? 'selected' : null }, _('Proxy Unmatched Devices (Default)')),
 				E('option', { 'value': 'default_bypass', 'selected': effMode === 'default_bypass' ? 'selected' : null }, _('Bypass Unmatched Devices (Direct)'))
@@ -968,10 +930,7 @@ return view.extend({
 				'class': 'btn cbi-button cbi-button-save',
 				'disabled': busy ? 'disabled' : null,
 				'click': function() {
-					saveDevModeBtn.disabled = true;
-					savePolicyPatch({ lan_device_mode: modeSelect.value }).then(function() {
-						saveDevModeBtn.disabled = false;
-					});
+					savePolicyPatch({ lan_device_mode: modeSelect.value });
 				}
 			}, _('Save Policy'));
 
@@ -1059,6 +1018,7 @@ return view.extend({
 
 			dom.content(tabPanel, [
 				E('h4', {}, _('Default LAN Device Policy')),
+				tabErrBox.el,
 				modeNode,
 				E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 					E('h4', {}, _('LAN Device Rules')),
@@ -1073,18 +1033,6 @@ return view.extend({
 		}
 
 		// ---------------- Tab 3: List Sources ----------------
-
-		function formatSavedListNotice(filename, res) {
-			var fmt = (res && res.format === 'domain') ? 'domain' : 'ip';
-			if (fmt === 'domain') {
-				return res.hot_reloaded
-					? _('Saved "%s" (%d domains) and hot-applied access control.').format(filename, res.domain_count || 0)
-					: _('Saved "%s" (%d domains).').format(filename, res.domain_count || 0);
-			}
-			return res.hot_reloaded
-				? _('Saved "%s" (%d IPv4, %d IPv6) and atomically hot-reloaded nftables.').format(filename, res.v4_count || 0, res.v6_count || 0)
-				: _('Saved "%s" (%d IPv4, %d IPv6).').format(filename, res.v4_count || 0, res.v6_count || 0);
-		}
 
 		function showInvalidUploadModal(filename, res) {
 			ui.showModal(_('Validation Failed: %s').format(filename), [
@@ -1123,7 +1071,6 @@ return view.extend({
 					return;
 				}
 				notifyReloadWarnings(res);
-				nimbusApi.notifySuccess(formatSavedListNotice(src.filename, res));
 				return refreshStatus().then(function() {
 					if (onDone)
 						onDone(res);
@@ -1149,7 +1096,7 @@ return view.extend({
 				}
 
 				var isDomain = (src.format === 'domain');
-				var errBox = makeErrBox();
+				var errBox = nimbusApi.createErrBox();
 				var textarea = E('textarea', {
 					'class': 'cbi-input-textarea',
 					'rows': '16',
@@ -1181,7 +1128,7 @@ return view.extend({
 					errBox.hide();
 					var raw = textarea.value;
 					if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-						errBox.showMsg(_('Content exceeds the 256 KiB inline transfer limit. Use "Upload .txt File" instead.'));
+						errBox.show(_('Content exceeds the 256 KiB inline transfer limit. Use "Upload .txt File" instead.'));
 						return;
 					}
 
@@ -1195,17 +1142,17 @@ return view.extend({
 						busy = false;
 						saveBtn.disabled = false;
 						if (!sres || sres.ok === false) {
-							errBox.showNode(renderInvalidLinesBox(sres));
+							errBox.show(renderInvalidLinesContent(sres));
 							return;
 						}
 						ui.hideModal();
+						tabErrBox.hide();
 						notifyReloadWarnings(sres);
-						nimbusApi.notifySuccess(formatSavedListNotice(src.filename, sres));
 						return refreshStatus();
 					}).catch(function(err) {
 						busy = false;
 						saveBtn.disabled = false;
-						errBox.showMsg(nimbusApi.formatError(err));
+						errBox.show(nimbusApi.formatError(err));
 					});
 				});
 
@@ -1238,7 +1185,7 @@ return view.extend({
 		function openSourceModal(existing) {
 			var isEdit = Boolean(existing && existing.id);
 			var s = existing || {};
-			var errBox = makeErrBox();
+			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
 				'type': 'text',
@@ -1318,15 +1265,15 @@ return view.extend({
 				var url = urlInput.value.trim();
 
 				if (!name) {
-					errBox.showMsg(_('Source name is required.'));
+					errBox.show(_('Source name is required.'));
 					return;
 				}
 				if (ltype === 'local' && !isValidListFilename(fname)) {
-					errBox.showMsg(_('Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or "..").'));
+					errBox.show(_('Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or "..").'));
 					return;
 				}
 				if (ltype === 'url' && !isHttpUrl(url)) {
-					errBox.showMsg(_('Remote source requires a valid http:// or https:// URL.'));
+					errBox.show(_('Remote source requires a valid http:// or https:// URL.'));
 					return;
 				}
 
@@ -1344,18 +1291,16 @@ return view.extend({
 				}).then(function(res) {
 					saveBtn.disabled = false;
 					if (!res || res.ok === false) {
-						errBox.showNode(renderInvalidLinesBox(res));
+						errBox.show(renderInvalidLinesContent(res));
 						return;
 					}
 					ui.hideModal();
+					tabErrBox.hide();
 					notifyReloadWarnings(res);
-					nimbusApi.notifySuccess(res.hot_reloaded
-						? _('List source saved and hot-applied.')
-						: _('List source saved.'));
 					return refreshStatus();
 				}).catch(function(err) {
 					saveBtn.disabled = false;
-					errBox.showMsg(nimbusApi.formatError(err));
+					errBox.show(nimbusApi.formatError(err));
 				});
 			});
 
@@ -1382,6 +1327,7 @@ return view.extend({
 		function runListUpdate(sectionId) {
 			if (busy)
 				return;
+			tabErrBox.hide();
 			busy = true;
 			renderActiveTab();
 
@@ -1408,11 +1354,7 @@ return view.extend({
 					var warnNode = errs.length
 						? E('div', {}, [ E('p', {}, warnSummary), E('p', {}, errs.join('; ')) ])
 						: E('p', {}, warnSummary);
-					ui.addNotification(null, warnNode, 'warning');
-				} else {
-					nimbusApi.notifySuccess(res.hot_reloaded
-						? _('Remote lists updated: %d updated, %d unchanged, kernel sets hot-reloaded.').format(updated, unchanged)
-						: _('Remote lists updated: %d updated, %d unchanged.').format(updated, unchanged));
+					nimbusApi.notifyWarning(warnNode);
 				}
 				return refreshStatus();
 			}).catch(function(err) {
@@ -1426,9 +1368,7 @@ return view.extend({
 			confirmAndDelete(
 				_('Delete List Source'),
 				_('Delete list source "%s" and its associated file/cache?').format(src.name || src.id),
-				function() { return nimbusApi.listDelete(src.id); },
-				_('List source deleted and kernel rules updated.'),
-				_('List source deleted.')
+				function() { return nimbusApi.listDelete(src.id); }
 			);
 		}
 
@@ -1443,27 +1383,24 @@ return view.extend({
 				'id': 'nimbus-src-auto',
 				'type': 'checkbox',
 				'checked': effAuto ? 'checked' : null,
-				'change': function() { policyDraft.auto_update = autoCb.checked; }
+				'change': function() { policyDraft.auto_update = autoCb.checked; tabErrBox.hide(); }
 			});
 			var cronInput = E('input', {
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': effCron,
 				'placeholder': '30 4 * * *',
-				'input': function() { policyDraft.update_cron = cronInput.value; }
+				'input': function() { policyDraft.update_cron = cronInput.value; tabErrBox.hide(); }
 			});
 			var saveSchedBtn = E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-save',
 				'disabled': busy ? 'disabled' : null,
 				'click': function() {
-					saveSchedBtn.disabled = true;
 					savePolicyPatch({
 						auto_update: autoCb.checked,
 						update_cron: cronInput.value.trim()
-					}, _('Remote list update schedule saved.')).then(function() {
-						saveSchedBtn.disabled = false;
-					});
+					}, cronInput);
 				}
 			}, _('Save Schedule'));
 
@@ -1599,6 +1536,7 @@ return view.extend({
 
 			dom.content(tabPanel, [
 				E('h4', {}, _('Remote List Auto-Update')),
+				tabErrBox.el,
 				scheduleNode,
 				E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 					E('h4', {}, _('List Sources (.txt)')),

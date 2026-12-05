@@ -1,6 +1,6 @@
 # LuCI UI & Multi-Theme Specification — `luci-app-nimbus`
 
-本文档是 `luci-app-nimbus` 前端（`luci-app-nimbus/htdocs/luci-static/resources/`）的开发约定。核心目标只有一个：**所有页面元素、表单控件、交互反馈与布局结构都遵循 OpenWrt LuCI 官方标准**，将视觉细节交由当前主题接管，从而在 **Bootstrap**（官方默认）、**Argon** 与 **Vantage** 等主流主题下保持一致、不易走样。
+本文档是 `luci-app-nimbus` 前端（`luci-app-nimbus/htdocs/luci-static/resources/`）的开发约定。核心目标只有一个：**所有页面元素、表单控件、交互反馈与布局结构都严格遵循 OpenWrt LuCI 官方标准**，将视觉细节交由主题接管，不迁就破坏官方 CSS/DOM 约定的第三方主题，从而在 **Bootstrap**（官方默认）与 **Vantage** 等遵循 LuCI 官方标准的主题下一致、稳健、不走样。
 
 ---
 
@@ -14,10 +14,11 @@
    - 不写装饰性内联 `style`（如颜色、背景、边框、圆角、阴影、字号、内外边距、`display:flex` / `display:grid` 排版）；配色、间距与响应式折叠统一交给路由器激活的 LuCI 主题处理。
    - 仅在标准 LuCI 类无法表达的纯功能性场景下按第 4 节原则使用少量内联样式。
 3. **跨主题与移动端兼容**：
-   - 页面结构需同时兼顾桌面端对齐与移动端响应式（`data-title` 折叠），在 Bootstrap、Argon、Vantage 下无遮挡、无错位、无对比度异常。
+   - 页面结构需同时兼顾桌面端对齐与移动端响应式（`data-title` 折叠），在 Bootstrap、Vantage 等官方及标准主题下无遮挡、无错位、无对比度异常。
 4. **交互克制与敏感信息边界**：
    - 已有自动刷新或后台轮询的页面不堆砌冗余手动 `Refresh` 按钮（实时日志页 `logs.js` 除外）。
    - `overview.js` 自动识别并展示 `services[].type == "api"`（sing-box 原生 API 与内置 Dashboard）及 `experimental.clash_api` 快捷入口；不常驻明文渲染 API `secret`，仅在用户主动查看/复制时按需调用写权限 RPC `api_secret`。
+   - **提示与告警分级**：常规操作成功静默完成（靠界面刷新体现，不自造定时横幅），仅失败、异常或警告时使用 `ui.addNotification`（`.error` / `.warning`，避免与页内告警栏或进度框重复）；复制等按钮微交互采用就地文案反馈；表单与弹窗校验失败由所属容器内 `errBox` 就地承接；概览页未启用或缺少核心/配置等前置条件仅在尝试启动/重启时按需提示，不在停止态常驻展示。
 
 ---
 
@@ -60,7 +61,7 @@ E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 ```
 
   - 非操作列 `<td>` 声明 `data-title` 以适配移动端折叠视图；空表占位行使用 `tr.tr.placeholder > td.td.center[colspan]`。
-  - 数据列 `<td>` 优先使用行内元素（`<strong>`、`<span>`、`<code>`、`<small>`、`<em>`、`<a>`）与 `<br>`，或直接放置标准控件（如 `.cbi-checkbox`、排序 `<button>`），**避免用任意块级 `<div>` 包裹单元格文本**（防止触发主题针对 `.td > div:first-child` 的特殊排版规则）。
+  - 数据列 `<td>` 优先使用行内元素（`<strong>`、`<span>`、`<code>`、`<small>`、`<em>`、`<a>`）与 `<br>`，或直接放置标准控件（如 `.cbi-checkbox`、排序 `<button>`），避免无意义的块级 `<div>` 嵌套。
 - **两列键值状态表**（如 `overview.js`）：可沿用 LuCI 官方状态页惯例，在 `.cbi-section` 内使用无表头的两列 `table.table`（`tr.tr` + `td.td.left`）。
 
 ### 2.3 表单行与标准控件
@@ -85,9 +86,9 @@ E('div', { 'class': 'cbi-checkbox' }, [
 ### 2.4 按钮、链接、提示框与状态元素
 
 - **按钮**：非表单提交按钮声明 `'type': 'button'`，按动作语义选用 LuCI 标准按钮类（`.btn.cbi-button` 及 `cbi-button-add` / `save` / `apply` / `action` / `edit` / `neutral` / `negative` / `reset`）；操作栏使用 `.cbi-section-create`、`.button-row` 或模态框底部 `.right`。
-- **导航链接**：避免使用普通 `<a class="btn cbi-button">`，页面间跳转放入 `.cbi-section-descr` 或 `.alert-message` 中作普通 `<a href>` 文本链接；确需主色强调的独立外链（如 Overview 中的 Dashboard 入口）附带 `.cbi-button-apply`。
+- **导航链接**：页面间跳转放入 `.cbi-section-descr` 或 `.alert-message` 中作普通 `<a href>` 文本链接；独立外链动作按钮（如 Overview 中的 Dashboard 入口）使用 `.btn.cbi-button.cbi-button-apply`。
 - **告警、状态徽标与进度条**：
-  - 告警框使用 `div.alert-message`（`.error` / `.warning` / `.notice`，不使用非标准的 `.danger`）。
+  - 告警框使用 `div.alert-message`（`.error` / `.warning` / `.notice`）。
   - 状态标签使用 `.label`（正常/运行）、`.label.notice`（准备中/等待/信息）、`.label.warning`（`lockdown` / 警告）。
   - 进度条使用 `.cbi-progressbar > div[style="width:<pct>%;"]`。
 
@@ -95,19 +96,16 @@ E('div', { 'class': 'cbi-checkbox' }, [
 
 ## 3. 多主题常见踩坑备忘
 
-以下问题已在 **Bootstrap**、**Argon** 与 **Vantage** 三套主题实测复现，开发与评审时注意规避：
+以下问题已在 OpenWrt 官方主题 **Bootstrap** 与 **Vantage** 下实测核验，开发与评审时注意遵循：
 
 | 现象 / 陷阱 | 主题 CSS 根因 | 推荐做法 |
 | :--- | :--- | :--- |
-| `<a class="btn cbi-button">` 文字变蓝且基线偏高 | Argon `a:link, a:visited, a:active`（权重 `0,1,1`）覆盖 `.btn`（权重 `0,1,0`）文字色 | 跨页入口改用 `.cbi-section-descr` / `.alert-message` 内的普通 `<a>`；主色外链附带 `.cbi-button-apply` |
 | 带表头的列表表格首行被表头遮挡 | Vantage 对普通 `.table` 启用 sticky `<th>`，仅对 `.cbi-tblsection` 保持 `position: static` 并提供横向滚动 | 所有带 `<th>` 的列表表格均包在 `.cbi-section.cbi-tblsection` 内 |
-| 表格首列内容左偏、其余列居中 | Argon 通过 `.td > div:first-child` 特殊处理单元格内首层块级元素 | 数据列 `<td>` 避免用块级 `<div>` 包裹文本，改用行内元素 + `<br>` |
 | 多卡片页顶部缺少标题栏与底边线 | Vantage 仅对 `.cbi-section > h3:first-child` 渲染完整卡片头部栏 | 顶层卡片首子元素使用 `<h3>`，内部子分区用 `<h4>` |
 | Tab 内多个子模块视觉割裂 | 平铺多张顶层卡片或 `div.cbi-map` 会生成重复外框；单一 `div.cbi-section` 内嵌套子 `.cbi-section` 可由主题自动合并外框并补分隔线 | Tab 内容根容器固定为单一 `div.cbi-section` |
 | 裸 `<input type="checkbox">` 错位或移动端不可见 | 主题依赖 `.cbi-checkbox input + label::before` 自绘或对齐 | 使用 `.cbi-checkbox` + 唯一 `id`/`for` 空 `<label>` |
 | 工具栏内独立 `<select>` 被拉满整行 | Vantage `.vt-main select` 全局设为 `width: 100%` | 行内工具栏 `<select>` 可设 `width:auto;` |
-| 多行代码/JSON `<textarea>` 宽度塌缩 | Argon 对 `.cbi-value textarea` 设为 `width: auto` | 代码/JSON/日志 `<textarea>` 可设 `width:100%;` |
-| 排序箭头列（`↑ ↓`）在窄列内折行 | Argon `.nowrap` 对 `.td` 存在限制 | 排序操作列 `<td>` 可设 `white-space:nowrap;` |
+| 多行代码/JSON `<textarea>` 宽度受限 | Bootstrap 默认将通用 `<textarea>` 设为 `width: 210px`，Vantage 表单区域受 `--field-max`（`360px`）约束 | 代码/JSON/日志 `<textarea>` 使用 `.cbi-input-textarea` 并设 `width:100%;` |
 
 ---
 
@@ -117,7 +115,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 
 - **显隐控制**：初始 `display:none;` 及运行时 `.style.display` 切换。
 - **代码 / JSON / 秘钥等宽与可调高度**：多行 `<textarea>` 的 `width:100%;font-family:monospace;resize:vertical;` 及秘钥框的 `font-family:monospace;`。
-- **跨主题表单/表格防变形**：工具栏独立 `<select>` 的 `width:auto;`、排序按钮列的 `white-space:nowrap;`。
+- **跨主题控件防变形**：工具栏独立 `<select>` 的 `width:auto;`。
 - **文本断行与长 URL 截断**：报错 `<pre>` 的 `white-space:pre-wrap;word-break:break-word;`、长路径 `<code>` 的 `word-break:break-all;`、表格长 URL 单行省略（配 `title`）。
 - **滚动容器与进度条**：弹窗内预览列表容器的 `max-height` / `overflow-y:auto`、`.cbi-progressbar` 填充条的 `width:<pct>%;`。
 - **非展示辅助 DOM**：如剪贴板降级使用的临时离屏元素定位。

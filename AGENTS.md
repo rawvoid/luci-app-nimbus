@@ -157,7 +157,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
   - Shebang 固定使用 `#!/bin/sh`（`init.d` 使用 `#!/bin/sh /etc/rc.common`），严禁出现 bashism（如 `[[ ]]`、数组、`local -a`）。
   - 保持薄壳原则：复杂逻辑全部下沉给 `/usr/share/nimbus/*.uc` 执行，Shell 脚本只负责 `procd` 声明与触发调用。
 - **LuCI JS**：
-  - 严格遵守 OpenWrt LuCI 官方标准与 `docs/luci-ui-spec.md`：优先使用原生 `form.Map` / `ui.*` 组件与标准语义 DOM 布局，不引入自定义 CSS 与装饰性内联 `style`，确保在 Bootstrap / Argon / Vantage 等主题下不走样。
+  - 严格遵守 OpenWrt LuCI 官方标准与 `docs/luci-ui-spec.md`：优先使用原生 `form.Map` / `ui.*` 组件与标准语义 DOM 布局，不引入自定义 CSS 与装饰性内联 `style`，确保在 Bootstrap / Vantage 等遵循 OpenWrt LuCI 官方规范的主题下表现一致。
   - 所有用户可见文本必须用 `_('...')` 包裹，且严禁包含首尾空格或多余连续空白（连接空格置外）。
   - 状态页自动识别并展示 `services[].type == "api"`（sing-box 原生 API 与内置 Dashboard）以及 `experimental.clash_api` 快捷入口。
 - **Git 提交规范**：

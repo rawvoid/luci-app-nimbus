@@ -16,7 +16,7 @@
 3. **跨主题与移动端兼容**：
    - 页面结构需同时兼顾桌面端对齐与移动端响应式（`data-title` 折叠），在 Bootstrap、Vantage 等官方及标准主题下无遮挡、无错位、无对比度异常。
 4. **交互克制与敏感信息边界**：
-   - 已有自动刷新或后台轮询的页面不堆砌冗余手动 `Refresh` 按钮（实时日志页 `logs.js` 除外）。
+   - 已有自动刷新或后台轮询的页面统一复用 LuCI 顶栏原生轮询开关（`poll-status`），不堆砌冗余手动 `Refresh` / `Pause` 按钮。
    - `overview.js` 自动识别并展示 `services[].type == "api"`（sing-box 原生 API 与内置 Dashboard）及 `experimental.clash_api` 快捷入口；不常驻明文渲染 API `secret`，仅在用户主动查看/复制时按需调用写权限 RPC `api_secret`。
    - **提示与告警分级**：常规操作成功静默完成（靠界面刷新体现，不自造定时横幅），仅失败、异常或警告时使用 `ui.addNotification`（`.error` / `.warning`，避免与页内告警栏或进度框重复）；复制等按钮微交互采用就地文案反馈；表单与弹窗校验失败由所属容器内 `errBox` 就地承接；概览页未启用或缺少核心/配置等前置条件仅在尝试启动/重启时按需提示，不在停止态常驻展示。
 
@@ -129,6 +129,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
   OpenWrt 官方编译工具 `po2lmo`（C 实现，SDK 打包 `.ipk`/`.apk` 时由 `luci.mk` 调用）对 `msgid` **原样计算哈希**；而运行时查找（浏览器 `cbi.js` 的 `trimws()` 与服务端 `lib/lmo.c` 的 `lmo_canon_hash()`）会折叠连续空白并裁剪首尾空白。因此：
   - **禁止在 `_('...')` 与 `.pot`/`.po` 的 `msgid` 中包含首尾空格、多余连续空格或换行**（禁用 `_('File: ')`），连接空格必须放在 `_('...')` 外部（如 `[ _('File:'), ' ', filenameCode ]`）。
   - `scripts/deploy-ui.sh` 中的 Python `.lmo` 编译器必须与官方 `po2lmo` 保持一致（原样哈希，不隐式归一化兜底），防止本地热部署掩盖正式打包后的翻译失效问题。
+- **避免与系统词库 `msgid` 冲突**：LuCI 运行时将 `base.*.lmo` 等系统词库与插件词库合并查找，裸泛化单词容易命中系统已有译文（例如 `Source` 在 `luci-base` 中译为网络语义的“源地址”）。遇到多义短词应使用带语境的短语（如 `Initialization`、`Source Profile`）。
 - **翻译同步与静态校验**：
   - 每次变更 `_('...')` 文案，必须同步更新 `luci-app-nimbus/po/templates/nimbus.pot` 与 `luci-app-nimbus/po/zh_Hans/nimbus.po`，确保双方 `msgid` 集合一致、无非法空白，并通过 `msgfmt --check -o /dev/null` 校验。
 - **热更新与浏览器缓存**：

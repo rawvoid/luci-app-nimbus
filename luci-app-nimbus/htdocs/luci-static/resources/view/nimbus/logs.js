@@ -14,11 +14,18 @@ return view.extend({
 	},
 
 	render: function(initialData) {
-		var logData = initialData || { ok: true, content: '', size_bytes: 0, truncated: false };
+		if (initialData && initialData.ok === false)
+			nimbusApi.notifyError(initialData);
+
+		var logData = (initialData && initialData.ok !== false)
+			? initialData
+			: { ok: true, content: '', size_bytes: 0, truncated: false };
 		var lineCount = 200;
-		var paused = false;
 		var autoScroll = true;
 		var inFlight = false;
+		var pendingRefresh = false;
+		var pendingNotify = false;
+		var clearing = false;
 
 		var metaLabel = E('div', { 'class': 'cbi-section-descr' });
 		var logPre = E('textarea', {
@@ -38,15 +45,33 @@ return view.extend({
 			E('option', { 'value': '2000' }, _('Last 2000 lines'))
 		]);
 
-		var pauseBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral' }, _('Pause'));
 		var scrollCb = E('input', { 'id': 'nimbus-log-autoscroll', 'type': 'checkbox', 'checked': 'checked' });
 
-		function renderLogContent(res) {
+		function scrollToBottom() {
+			logPre.scrollTop = logPre.scrollHeight;
+		}
+
+		function renderLogContent(res, isInitial) {
 			logData = res || { ok: true, content: '', size_bytes: 0, truncated: false };
-			var text = logData.content || '';
-			logPre.value = text || _('(Log file is empty)');
-			if (autoScroll)
-				logPre.scrollTop = logPre.scrollHeight;
+			var nextText = logData.content || _('(Log file is empty)');
+
+			if (logPre.value !== nextText) {
+				var prevTop = logPre.scrollTop;
+				logPre.value = nextText;
+				if (autoScroll)
+					scrollToBottom();
+				else
+					logPre.scrollTop = prevTop;
+			} else if (autoScroll && isInitial) {
+				scrollToBottom();
+			}
+
+			if (isInitial && autoScroll && typeof window.requestAnimationFrame === 'function') {
+				window.requestAnimationFrame(function() {
+					if (autoScroll)
+						scrollToBottom();
+				});
+			}
 
 			var meta = _('File size: %s').format(nimbusApi.formatBytes(logData.size_bytes || 0));
 			if (logData.truncated)
@@ -54,20 +79,38 @@ return view.extend({
 			dom.content(metaLabel, meta);
 		}
 
-		function refreshLog() {
-			if (inFlight)
+		function finishRefresh() {
+			inFlight = false;
+			if (pendingRefresh) {
+				var nextNotify = pendingNotify;
+				pendingRefresh = false;
+				pendingNotify = false;
+				return refreshLog(nextNotify, false);
+			}
+		}
+
+		function refreshLog(notifyErrors, queueIfBusy) {
+			if (inFlight) {
+				if (queueIfBusy) {
+					pendingRefresh = true;
+					if (notifyErrors)
+						pendingNotify = true;
+				}
 				return Promise.resolve();
+			}
 			inFlight = true;
 			return nimbusApi.logRead(lineCount).then(function(res) {
-				inFlight = false;
 				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
-					return;
+					if (notifyErrors)
+						nimbusApi.notifyError(res);
+				} else {
+					renderLogContent(res, false);
 				}
-				renderLogContent(res);
+				return finishRefresh();
 			}, function(err) {
-				inFlight = false;
-				nimbusApi.notifyError(err);
+				if (notifyErrors)
+					nimbusApi.notifyError(err);
+				return finishRefresh();
 			});
 		}
 
@@ -75,60 +118,48 @@ return view.extend({
 			var n = parseInt(linesSelect.value, 10);
 			if (!isNaN(n) && n >= 1 && n <= 2000)
 				lineCount = n;
-			refreshLog();
-		});
-
-		pauseBtn.addEventListener('click', function() {
-			paused = !paused;
-			dom.content(pauseBtn, paused ? _('Resume') : _('Pause'));
+			refreshLog(true, true);
 		});
 
 		scrollCb.addEventListener('change', function() {
 			autoScroll = scrollCb.checked;
 			if (autoScroll)
-				logPre.scrollTop = logPre.scrollHeight;
+				scrollToBottom();
 		});
-
-		var refreshBtn = E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button cbi-button-action',
-			'click': refreshLog
-		}, _('Refresh'));
 
 		var clearBtn = E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-negative',
 			'click': function() {
+				if (clearing)
+					return;
 				nimbusApi.confirmAction(
 					_('Clear Logs'),
 					_('Truncate /var/log/nimbus.log to 0 bytes?')
 				).then(function(yes) {
-					if (!yes)
+					if (!yes || clearing)
 						return;
+					clearing = true;
+					clearBtn.disabled = true;
 					return nimbusApi.logClear().then(function(res) {
+						clearing = false;
+						clearBtn.disabled = false;
 						if (!res || res.ok === false)
 							nimbusApi.notifyError(res);
-						return refreshLog();
+						return refreshLog(true, true);
 					});
 				}).catch(function(err) {
+					clearing = false;
+					clearBtn.disabled = false;
 					nimbusApi.notifyError(err);
 				});
 			}
 		}, _('Clear Logs'));
 
-		renderLogContent(logData);
+		renderLogContent(logData, true);
 
 		poll.add(function() {
-			if (paused || inFlight)
-				return Promise.resolve();
-			inFlight = true;
-			return nimbusApi.logRead(lineCount).then(function(res) {
-				inFlight = false;
-				if (res && res.ok !== false)
-					renderLogContent(res);
-			}, function() {
-				inFlight = false;
-			});
+			return refreshLog(false, false);
 		}, 3);
 
 		return E('div', { 'class': 'cbi-map' }, [
@@ -139,10 +170,8 @@ return view.extend({
 				metaLabel,
 				E('p', {}, logPre),
 				E('div', { 'class': 'cbi-section-create' }, [
-					pauseBtn,
-					refreshBtn,
-					clearBtn,
 					linesSelect,
+					clearBtn,
 					E('div', { 'class': 'cbi-checkbox' }, [
 						scrollCb,
 						E('label', { 'for': 'nimbus-log-autoscroll' })

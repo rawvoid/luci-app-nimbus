@@ -936,10 +936,18 @@ function renderWorkspace(opts) {
 
 	function openPresetsImportModal() {
 		var errBox = nimbusApi.createErrBox();
-		var confirmBox = E('div', { 'style': 'display:none;' });
-		var pendingReplaceFn = null;
+		var inFlight = false;
+		var cancelled = false;
 
-		var profileSelect = E('select', { 'class': 'cbi-input-select' }, [
+		var modeSelect = E('select', { 'id': 'nimbus-preset-mode', 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'standard', 'selected': 'selected' }, _('Standard Router Split')),
+			E('option', { 'value': 'blank' }, _('Blank Canvas')),
+			E('option', { 'value': 'import_profile' }, _('Import from Subscription / Local File')),
+			E('option', { 'value': 'import_json' }, _('Import from Raw sing-box JSON'))
+		]);
+		var modeHint = E('div', { 'class': 'cbi-value-description' });
+
+		var profileSelect = E('select', { 'id': 'nimbus-preset-profile', 'class': 'cbi-input-select' }, [
 			E('option', { 'value': '' }, _('-- Select Profile --'))
 		].concat(profiles.map(function(p) {
 			var label = p.name ? '%s (%s)'.format(p.name, p.filename) : p.id;
@@ -947,12 +955,56 @@ function renderWorkspace(opts) {
 		})));
 
 		var rawTextarea = E('textarea', {
+			'id': 'nimbus-preset-json',
 			'class': 'cbi-input-textarea',
 			'rows': '8',
 			'spellcheck': 'false',
 			'placeholder': _('Paste full sing-box JSON object here...'),
 			'style': 'width:100%;font-family:monospace;resize:vertical;'
 		});
+
+		var profileFieldChildren = [ profileSelect ];
+		if (profiles.length === 0) {
+			profileFieldChildren.push(E('div', { 'class': 'cbi-value-description' },
+				_('No subscriptions or local profiles available yet.')));
+		}
+
+		var importProfRow = E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-preset-profile' }, _('Source Profile')),
+			E('div', { 'class': 'cbi-value-field' }, profileFieldChildren)
+		]);
+		var importJsonRow = E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-preset-json' }, _('sing-box JSON')),
+			E('div', { 'class': 'cbi-value-field' }, rawTextarea)
+		]);
+
+		var submitBtn = E('button', {
+			'type': 'button',
+			'class': dirty ? 'btn cbi-button cbi-button-negative' : 'btn cbi-button cbi-button-apply'
+		}, dirty ? _('Overwrite Draft') : _('Apply'));
+
+		function syncModeUI() {
+			var mode = modeSelect.value;
+			errBox.hide();
+			importProfRow.style.display = (mode === 'import_profile') ? '' : 'none';
+			importJsonRow.style.display = (mode === 'import_json') ? '' : 'none';
+
+			if (mode === 'standard' || mode === 'blank') {
+				dom.content(modeHint, _('Load a clean sing-box composer blueprint.'));
+			} else if (mode === 'import_profile') {
+				dom.content(modeHint, _('Parse an existing subscription or local sing-box JSON file into structured composer items.'));
+			} else {
+				dom.content(modeHint, _('Convert a raw sing-box JSON configuration into structured composer items.'));
+			}
+
+			if (!dirty) {
+				var isImport = (mode === 'import_profile' || mode === 'import_json');
+				dom.content(submitBtn, isImport ? _('Import') : _('Apply'));
+			}
+		}
+
+		modeSelect.addEventListener('change', syncModeUI);
+		syncModeUI();
 
 		function applyNewDraft(newDraft, warnings) {
 			draft = normalizeDraft(newDraft);
@@ -962,155 +1014,123 @@ function renderWorkspace(opts) {
 			nimbusApi.notifyWarnings(_('Import Warnings:'), warnings);
 		}
 
-		function requestReplace(actionLabel, executor) {
-			errBox.hide();
-			if (!dirty) {
-				executor();
-				return;
-			}
-			pendingReplaceFn = executor;
-			confirmBox.style.display = '';
-			dom.content(confirmBox, E('div', { 'class': 'alert-message warning' }, [
-				E('p', {},
-					_('You have unsaved changes. Confirm "%s" to overwrite the current draft?').format(actionLabel)),
-				E('div', { 'class': 'cbi-section-create' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-negative',
-						'click': function() {
-							confirmBox.style.display = 'none';
-							var fn = pendingReplaceFn;
-							pendingReplaceFn = null;
-							if (fn)
-								fn();
-						}
-					}, _('Overwrite Draft')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button',
-						'click': function() {
-							confirmBox.style.display = 'none';
-							pendingReplaceFn = null;
-						}
-					}, _('Cancel'))
-				])
-			]));
+		function setBusy(state) {
+			inFlight = state;
+			submitBtn.disabled = state;
+			modeSelect.disabled = state;
+			profileSelect.disabled = state;
+			rawTextarea.disabled = state;
 		}
 
-		var importProfBtn = E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button cbi-button-action',
-			'disabled': profiles.length === 0 ? 'disabled' : null,
-			'click': function() {
+		submitBtn.addEventListener('click', function() {
+			if (inFlight)
+				return;
+			errBox.hide();
+			var mode = modeSelect.value;
+
+			if (mode === 'standard') {
+				applyNewDraft(snippets.createStandardPreset(), []);
+				return;
+			}
+			if (mode === 'blank') {
+				applyNewDraft(snippets.createBlankPreset(), []);
+				return;
+			}
+			if (mode === 'import_profile') {
 				var pid = profileSelect.value;
 				if (!pid) {
 					errBox.show(_('Please select a profile to import.'));
 					return;
 				}
-				requestReplace(_('Import Profile'), function() {
-					importProfBtn.disabled = true;
-					nimbusApi.composerImport({
-						source: 'profile',
-						profile_id: pid
-					}).then(function(res) {
-						importProfBtn.disabled = false;
-						if (!res || res.ok === false) {
-							errBox.show(nimbusApi.formatError(res));
-							return;
-						}
-						applyNewDraft(parseComposerFromPayload(res), res.warnings);
-					}).catch(function(err) {
-						importProfBtn.disabled = false;
-						errBox.show(nimbusApi.formatError(err));
-					});
+				setBusy(true);
+				nimbusApi.composerImport({
+					source: 'profile',
+					profile_id: pid
+				}).then(function(res) {
+					if (cancelled)
+						return;
+					setBusy(false);
+					if (!res || res.ok === false) {
+						errBox.show(nimbusApi.formatError(res));
+						return;
+					}
+					applyNewDraft(parseComposerFromPayload(res), res.warnings);
+				}).catch(function(err) {
+					if (cancelled)
+						return;
+					setBusy(false);
+					errBox.show(nimbusApi.formatError(err));
 				});
+				return;
 			}
-		}, _('Import Profile'));
 
-		var importJsonBtn = E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button cbi-button-action',
-			'click': function() {
-				var raw = rawTextarea.value;
-				if (!raw.trim()) {
-					errBox.show(_('Please paste a sing-box JSON configuration.'));
-					return;
-				}
-				if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-					errBox.show(_('Content exceeds the 256 KiB inline transfer limit.'));
-					return;
-				}
-				var parsed = snippets.parseJsonObject(raw);
-				if (!parsed.ok) {
-					errBox.show(parsed.error);
-					return;
-				}
-				requestReplace(_('Import Raw JSON'), function() {
-					importJsonBtn.disabled = true;
-					nimbusApi.composerImport({
-						source: 'json',
-						content: raw
-					}).then(function(res) {
-						importJsonBtn.disabled = false;
-						if (!res || res.ok === false) {
-							errBox.show(nimbusApi.formatError(res));
-							return;
-						}
-						applyNewDraft(parseComposerFromPayload(res), res.warnings);
-					}).catch(function(err) {
-						importJsonBtn.disabled = false;
-						errBox.show(nimbusApi.formatError(err));
-					});
-				});
+			var raw = rawTextarea.value;
+			if (!raw.trim()) {
+				errBox.show(_('Please paste a sing-box JSON configuration.'));
+				return;
 			}
-		}, _('Import JSON'));
+			if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
+				errBox.show(_('Content exceeds the 256 KiB inline transfer limit.'));
+				return;
+			}
+			var parsed = snippets.parseJsonObject(raw);
+			if (!parsed.ok) {
+				errBox.show(parsed.error);
+				return;
+			}
+			setBusy(true);
+			nimbusApi.composerImport({
+				source: 'json',
+				content: raw
+			}).then(function(res) {
+				if (cancelled)
+					return;
+				setBusy(false);
+				if (!res || res.ok === false) {
+					errBox.show(nimbusApi.formatError(res));
+					return;
+				}
+				applyNewDraft(parseComposerFromPayload(res), res.warnings);
+			}).catch(function(err) {
+				if (cancelled)
+					return;
+				setBusy(false);
+				errBox.show(nimbusApi.formatError(err));
+			});
+		});
 
-		ui.showModal(_('Presets & Import'), [
-			errBox.el,
-			confirmBox,
-			dirty ? E('div', { 'class': 'alert-message warning' },
-				_('Unsaved draft changes are present. Applying a preset or importing will replace the current draft.')) : '',
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Starter Presets')),
-				E('div', { 'class': 'cbi-section-descr' },
-					_('Load a clean sing-box composer blueprint.')),
-				E('div', { 'class': 'cbi-section-create' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-apply',
-						'click': function() {
-							requestReplace(_('Standard Router Split'), function() {
-								applyNewDraft(snippets.createStandardPreset(), []);
-							});
-						}
-					}, _('Standard Router Split')),
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button',
-						'click': function() {
-							requestReplace(_('Blank Canvas'), function() {
-								applyNewDraft(snippets.createBlankPreset(), []);
-							});
-						}
-					}, _('Blank Canvas'))
-				])
-			]),
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Import from Existing Profile')),
-				E('div', { 'class': 'control-group' }, [
-					profileSelect,
-					importProfBtn
-				])
-			]),
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Import from Raw sing-box JSON')),
-				E('p', {}, rawTextarea),
-				E('div', { 'class': 'cbi-section-create' }, [ importJsonBtn ])
+		var modalNodes = [ errBox.el ];
+		if (dirty) {
+			modalNodes.push(E('div', { 'class': 'alert-message warning' },
+				_('Unsaved draft changes are present. Applying a preset or importing will replace the current draft.')));
+		}
+		modalNodes.push(
+			E('div', { 'class': 'cbi-section-node' }, [
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-preset-mode' }, _('Initialization')),
+					E('div', { 'class': 'cbi-value-field' }, [
+						modeSelect,
+						modeHint
+					])
+				]),
+				importProfRow,
+				importJsonRow
 			]),
 			E('div', { 'class': 'right' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button',
+					'click': function() {
+						cancelled = true;
+						ui.hideModal();
+					}
+				}, _('Cancel')),
+				' ',
+				submitBtn
 			])
-		], 'cbi-modal');
+		);
+
+		ui.showModal(_('Presets & Import'), modalNodes, 'cbi-modal');
 	}
 
 	function renderHeader() {
@@ -1156,7 +1176,7 @@ function renderWorkspace(opts) {
 				'class': 'btn cbi-button',
 				'disabled': busy ? 'disabled' : null,
 				'click': openPresetsImportModal
-			}, _('Presets / Import')),
+			}, _('Presets & Import')),
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-action',

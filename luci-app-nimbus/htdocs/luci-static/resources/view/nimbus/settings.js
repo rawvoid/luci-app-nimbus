@@ -228,8 +228,8 @@ return view.extend({
 		o.default = '100';
 		o.rmempty = false;
 
-		// 3. DNS Takeover (dnsmasq)
-		var sDns = m.section(form.NamedSection, 'dns', 'dns', _('DNS Takeover (dnsmasq)'));
+		// 3. DNS Management
+		var sDns = m.section(form.NamedSection, 'dns', 'dns', _('DNS Management'));
 		sDns.anonymous = true;
 		sDns.addremove = false;
 

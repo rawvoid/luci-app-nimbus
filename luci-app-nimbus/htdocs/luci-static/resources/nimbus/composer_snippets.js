@@ -39,6 +39,161 @@ var RULE_SET_FORMATS = [ 'binary', 'source' ];
 
 var DNS_STRATEGIES = [ '', 'prefer_ipv4', 'prefer_ipv6', 'ipv4_only', 'ipv6_only' ];
 
+var RULE_PROTOCOLS = [
+	'dns', 'quic', 'tls', 'http', 'bittorrent', 'stun', 'ssh', 'dtls', 'rdp', 'ntp'
+];
+
+var DNS_QUERY_TYPES = [
+	'A', 'AAAA', 'HTTPS', 'SVCB', 'CNAME', 'TXT', 'MX', 'NS', 'PTR', 'SRV', 'SOA'
+];
+
+var CLASH_MODES = [ 'Rule', 'Global', 'Direct' ];
+
+var TARGETLESS_ROUTE_ACTIONS = [ 'sniff', 'hijack-dns', 'reject', 'route-options', 'resolve' ];
+var TARGETLESS_DNS_ACTIONS = [ 'reject', 'respond', 'predefined', 'route-options' ];
+
+var RULE_MATCH_GROUPS = [
+	{ id: 'common', label: _('Common') },
+	{ id: 'domain', label: _('Domain') },
+	{ id: 'network', label: _('IP & Port') },
+	{ id: 'source', label: _('Source & Context') }
+];
+
+var RULE_MATCH_FIELDS = [
+	{
+		key: 'rule_set',
+		label: _('Rule Sets'),
+		group: 'common',
+		kind: 'dropdown',
+		scopes: [ 'dns', 'route' ],
+		provider: 'rule_sets',
+		create: true,
+		placeholder: _('Select or enter rule set tags'),
+		customPlaceholder: _('Add rule set tag...')
+	},
+	{
+		key: 'protocol',
+		label: _('Protocol'),
+		group: 'common',
+		kind: 'dropdown',
+		scopes: [ 'route' ],
+		provider: 'protocols',
+		create: true,
+		placeholder: _('Select or enter protocols'),
+		customPlaceholder: _('Add protocol...')
+	},
+	{
+		key: 'query_type',
+		label: _('Query Type'),
+		group: 'common',
+		kind: 'dropdown',
+		scopes: [ 'dns' ],
+		provider: 'query_types',
+		create: true,
+		placeholder: _('Select or enter DNS query types'),
+		customPlaceholder: _('Add query type...')
+	},
+	{
+		key: 'ip_is_private',
+		label: _('Match Private IP'),
+		group: 'common',
+		kind: 'boolean',
+		scopes: [ 'route' ]
+	},
+	{
+		key: 'clash_mode',
+		label: _('Clash Mode'),
+		group: 'common',
+		kind: 'combo',
+		scopes: [ 'dns', 'route' ],
+		provider: 'clash_modes',
+		placeholder: _('Select or enter Clash mode')
+	},
+	{
+		key: 'domain_suffix',
+		label: _('Domain Suffix'),
+		group: 'domain',
+		kind: 'string_list',
+		scopes: [ 'dns', 'route' ],
+		placeholder: 'google.com, github.com'
+	},
+	{
+		key: 'domain',
+		label: _('Exact Domain'),
+		group: 'domain',
+		kind: 'string_list',
+		scopes: [ 'dns', 'route' ],
+		placeholder: 'example.com, api.example.com'
+	},
+	{
+		key: 'domain_keyword',
+		label: _('Domain Keyword'),
+		group: 'domain',
+		kind: 'string_list',
+		scopes: [ 'dns', 'route' ],
+		placeholder: 'google, openai'
+	},
+	{
+		key: 'domain_regex',
+		label: _('Domain Regex'),
+		group: 'domain',
+		kind: 'string_list',
+		scopes: [ 'dns', 'route' ],
+		placeholder: '^ads\\..*'
+	},
+	{
+		key: 'ip_cidr',
+		label: _('Destination IP / CIDR'),
+		group: 'network',
+		kind: 'string_list',
+		scopes: [ 'route' ],
+		placeholder: '1.1.1.1/32, 8.8.4.0/24'
+	},
+	{
+		key: 'port',
+		label: _('Destination Port'),
+		group: 'network',
+		kind: 'int_list',
+		scopes: [ 'route' ],
+		placeholder: '53, 80, 443'
+	},
+	{
+		key: 'source_ip_cidr',
+		label: _('Source IP / CIDR'),
+		group: 'source',
+		kind: 'dropdown',
+		scopes: [ 'dns', 'route' ],
+		provider: 'lan_ips',
+		create: true,
+		placeholder: _('Select or enter IP/CIDR'),
+		customPlaceholder: _('Add IP or CIDR...'),
+		description: _('Choose discovered LAN subnets or devices, or enter custom source IP/CIDR entries.')
+	},
+	{
+		key: 'source_mac_address',
+		label: _('Source MAC Address'),
+		group: 'source',
+		kind: 'dropdown',
+		scopes: [ 'dns', 'route' ],
+		provider: 'lan_macs',
+		create: true,
+		placeholder: _('Select or enter MAC'),
+		customPlaceholder: _('Add MAC address...'),
+		description: _('Choose discovered LAN devices or enter custom source MAC addresses.')
+	},
+	{
+		key: 'inbound',
+		label: _('Inbound'),
+		group: 'source',
+		kind: 'dropdown',
+		scopes: [ 'dns', 'route' ],
+		provider: 'inbounds',
+		create: true,
+		placeholder: _('Select or enter inbound tags'),
+		customPlaceholder: _('Add inbound tag...')
+	}
+];
+
 var INBOUND_SNIPPETS = [
 	{
 		id: 'mixed',
@@ -331,7 +486,7 @@ var ROUTE_RULE_SNIPPETS = [
 		label: _('Rule Set -> Direct'),
 		action: 'route',
 		outbound: DEFAULT_DIRECT_TAG,
-		remark: _('China Traffic Direct'),
+		remark: _('Rule Set Direct'),
 		config: {
 			rule_set: [ 'geosite-cn', 'geoip-cn' ]
 		}
@@ -571,6 +726,283 @@ function createComboInput(value, suggestions, placeholder) {
 			el.addEventListener('cbi-dropdown-change', fn);
 		}
 	};
+}
+
+function normalizeStringList(raw) {
+	var src = Array.isArray(raw) ? raw : (raw != null && raw !== '' ? [ raw ] : []);
+	var seen = {};
+	var out = [];
+	src.forEach(function(item) {
+		if (item == null)
+			return;
+		var s = String(item).trim();
+		if (s && !seen[s]) {
+			seen[s] = true;
+			out.push(s);
+		}
+	});
+	return out;
+}
+
+function createMultiDropdown(values, suggestions, opts) {
+	var o = opts || {};
+	var choices = {};
+	var order = [];
+
+	function addChoiceEntry(val, lbl) {
+		var v = (val != null) ? String(val).trim() : '';
+		if (!v || Object.prototype.hasOwnProperty.call(choices, v))
+			return;
+		choices[v] = (lbl != null && String(lbl).trim()) ? String(lbl) : v;
+		order.push(v);
+	}
+
+	(Array.isArray(suggestions) ? suggestions : []).forEach(function(item) {
+		if (item && typeof item === 'object')
+			addChoiceEntry(item.value, item.label);
+		else
+			addChoiceEntry(item, item);
+	});
+
+	var initVals = normalizeStringList(values);
+	initVals.forEach(function(v) {
+		addChoiceEntry(v, v);
+	});
+
+	var ddOpts = {
+		multiple: true,
+		create: o.create !== false,
+		optional: true,
+		sort: order.slice(),
+		display_items: o.displayItems || 4
+	};
+	if (o.placeholder)
+		ddOpts.select_placeholder = String(o.placeholder);
+	if (o.customPlaceholder)
+		ddOpts.custom_placeholder = String(o.customPlaceholder);
+
+	var widget = new ui.Dropdown(initVals, choices, ddOpts);
+	var el = widget.render();
+
+	return {
+		container: el,
+		widget: widget,
+		getValue: function() {
+			return normalizeStringList(widget.getValue());
+		}
+	};
+}
+
+function ruleActionNeedsTarget(scope, action) {
+	var act = String(action || '').trim();
+	if (!act)
+		return true;
+	var targetless = (scope === 'dns') ? TARGETLESS_DNS_ACTIONS : TARGETLESS_ROUTE_ACTIONS;
+	return targetless.indexOf(act) < 0;
+}
+
+function getRuleMatchFields(scope) {
+	var s = (scope === 'dns') ? 'dns' : 'route';
+	return RULE_MATCH_FIELDS.filter(function(f) {
+		return f.scopes.indexOf(s) >= 0;
+	});
+}
+
+function splitRuleConfig(configObj, scope) {
+	var src = (configObj && typeof configObj === 'object' && !Array.isArray(configObj))
+		? deepClone(configObj)
+		: {};
+	if (src.type === 'logical') {
+		return {
+			isLogical: true,
+			values: {},
+			extra: src
+		};
+	}
+
+	var fields = getRuleMatchFields(scope);
+	var managed = {};
+	var values = {};
+
+	fields.forEach(function(f) {
+		managed[f.key] = true;
+		if (!Object.prototype.hasOwnProperty.call(src, f.key) || src[f.key] == null)
+			return;
+		var raw = src[f.key];
+		var val;
+		if (f.kind === 'boolean') {
+			val = (raw === true);
+		} else if (f.kind === 'combo') {
+			val = (typeof raw === 'string') ? raw.trim() : String(raw).trim();
+		} else if (f.kind === 'int_list') {
+			var arr = Array.isArray(raw) ? raw : [ raw ];
+			val = arr
+				.map(function(n) { return parseInt(n, 10); })
+				.filter(function(n) { return !isNaN(n); });
+		} else {
+			val = normalizeStringList(raw);
+		}
+
+		var nonEmpty = (f.kind === 'boolean')
+			? val === true
+			: (Array.isArray(val) ? val.length > 0 : Boolean(val));
+		if (nonEmpty)
+			values[f.key] = val;
+	});
+
+	var extra = {};
+	Object.keys(src).forEach(function(k) {
+		if (!managed[k])
+			extra[k] = src[k];
+	});
+
+	return {
+		isLogical: false,
+		values: values,
+		extra: extra
+	};
+}
+
+function mergeRuleConfig(values, extraObj, scope, isLogical) {
+	var extra = (extraObj && typeof extraObj === 'object' && !Array.isArray(extraObj))
+		? deepClone(extraObj)
+		: {};
+	if (isLogical)
+		return { ok: true, value: extra };
+
+	var fields = getRuleMatchFields(scope);
+	var vals = (values && typeof values === 'object') ? values : {};
+	var hasAnyNative = false;
+	var merged = {};
+
+	for (var i = 0; i < fields.length; i++) {
+		var f = fields[i];
+		if (Object.prototype.hasOwnProperty.call(extra, f.key)) {
+			return {
+				ok: false,
+				error: _('Field "%s" has a native match condition; add it from Add Condition instead of Extra Match JSON.').format(f.key)
+			};
+		}
+		var v = vals[f.key];
+		if (f.kind === 'boolean') {
+			if (v === true) {
+				merged[f.key] = true;
+				hasAnyNative = true;
+			}
+		} else if (f.kind === 'combo') {
+			var s = (v != null) ? String(v).trim() : '';
+			if (s) {
+				merged[f.key] = s;
+				hasAnyNative = true;
+			}
+		} else if (f.kind === 'int_list') {
+			if (Array.isArray(v) && v.length > 0) {
+				merged[f.key] = v.slice();
+				hasAnyNative = true;
+			}
+		} else {
+			var list = normalizeStringList(v);
+			if (list.length > 0) {
+				merged[f.key] = list;
+				hasAnyNative = true;
+			}
+		}
+	}
+
+	if (extra.type === 'logical' && hasAnyNative) {
+		return {
+			ok: false,
+			error: _('Logical rules cannot be combined with top-level match fields; clear the match fields above or edit as a logical rule.')
+		};
+	}
+
+	Object.keys(extra).forEach(function(k) {
+		merged[k] = extra[k];
+	});
+
+	return { ok: true, value: merged };
+}
+
+function extractRuleSetRefs(configObj) {
+	var out = [];
+	var seen = {};
+	function walk(node) {
+		if (!node || typeof node !== 'object')
+			return;
+		if (Object.prototype.hasOwnProperty.call(node, 'rule_set')) {
+			normalizeStringList(node.rule_set).forEach(function(tag) {
+				if (!seen[tag]) {
+					seen[tag] = true;
+					out.push(tag);
+				}
+			});
+		}
+		if (Array.isArray(node.rules))
+			node.rules.forEach(walk);
+	}
+	walk(configObj);
+	return out;
+}
+
+function removeRuleSetRef(configObj, tagToRemove) {
+	var target = String(tagToRemove || '').trim();
+	var changed = false;
+
+	function walk(node) {
+		if (!node || typeof node !== 'object' || Array.isArray(node))
+			return node;
+		var copy = deepClone(node);
+		if (target && Object.prototype.hasOwnProperty.call(copy, 'rule_set')) {
+			var cur = normalizeStringList(copy.rule_set);
+			var next = cur.filter(function(t) { return t !== target; });
+			if (next.length !== cur.length) {
+				changed = true;
+				if (next.length === 0)
+					delete copy.rule_set;
+				else
+					copy.rule_set = next;
+			}
+		}
+		if (Array.isArray(copy.rules)) {
+			copy.rules = copy.rules.map(walk);
+		}
+		return copy;
+	}
+
+	var result = walk(configObj);
+	return { changed: changed, config: result };
+}
+
+function resolveRuleSetSnippetConfig(configObj, existingTags) {
+	var tags = normalizeStringList(existingTags);
+	var known = {};
+	tags.forEach(function(t) { known[t] = true; });
+
+	function walk(node, isSubRule) {
+		if (!node || typeof node !== 'object' || Array.isArray(node))
+			return node;
+		var copy = deepClone(node);
+		if (Object.prototype.hasOwnProperty.call(copy, 'rule_set')) {
+			var filtered = normalizeStringList(copy.rule_set).filter(function(t) {
+				return Boolean(known[t]);
+			});
+			if (filtered.length > 0) {
+				copy.rule_set = filtered;
+			} else if (isSubRule && tags.length > 0) {
+				copy.rule_set = [ tags[0] ];
+			} else {
+				delete copy.rule_set;
+			}
+		}
+		if (Array.isArray(copy.rules)) {
+			copy.rules = copy.rules.map(function(sub) {
+				return walk(sub, true);
+			});
+		}
+		return copy;
+	}
+
+	return walk(configObj, false);
 }
 
 function createBlankPreset() {
@@ -911,9 +1343,9 @@ function summarizeRule(rule) {
 	if (keys.length === 0)
 		return _('All');
 	var preferred = [
-		'inbound', 'protocol', 'network', 'query_type', 'rule_set',
+		'inbound', 'clash_mode', 'protocol', 'network', 'query_type', 'rule_set',
 		'domain', 'domain_suffix', 'domain_keyword', 'domain_regex',
-		'ip_cidr', 'ip_is_private', 'port', 'port_range', 'source_ip_cidr'
+		'ip_cidr', 'ip_is_private', 'port', 'port_range', 'source_ip_cidr', 'source_mac_address'
 	];
 	var ordered = [];
 	preferred.forEach(function(k) {
@@ -964,6 +1396,11 @@ return baseclass.extend({
 	RULE_SET_TYPES: RULE_SET_TYPES,
 	RULE_SET_FORMATS: RULE_SET_FORMATS,
 	DNS_STRATEGIES: DNS_STRATEGIES,
+	RULE_PROTOCOLS: RULE_PROTOCOLS,
+	DNS_QUERY_TYPES: DNS_QUERY_TYPES,
+	CLASH_MODES: CLASH_MODES,
+	RULE_MATCH_GROUPS: RULE_MATCH_GROUPS,
+	RULE_MATCH_FIELDS: RULE_MATCH_FIELDS,
 
 	INBOUND_SNIPPETS: INBOUND_SNIPPETS,
 	OUTBOUND_SNIPPETS: OUTBOUND_SNIPPETS,
@@ -977,6 +1414,15 @@ return baseclass.extend({
 	createBlankPreset: createBlankPreset,
 	createStandardPreset: createStandardPreset,
 	createComboInput: createComboInput,
+	createMultiDropdown: createMultiDropdown,
+	normalizeStringList: normalizeStringList,
+	ruleActionNeedsTarget: ruleActionNeedsTarget,
+	getRuleMatchFields: getRuleMatchFields,
+	splitRuleConfig: splitRuleConfig,
+	mergeRuleConfig: mergeRuleConfig,
+	extractRuleSetRefs: extractRuleSetRefs,
+	removeRuleSetRef: removeRuleSetRef,
+	resolveRuleSetSnippetConfig: resolveRuleSetSnippetConfig,
 	prettyJson: prettyJson,
 	parseJsonObject: parseJsonObject,
 	summarizeInbound: summarizeInbound,

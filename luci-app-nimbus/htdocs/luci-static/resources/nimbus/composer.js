@@ -255,6 +255,62 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 	};
 }
 
+function createModalTabs(tabDefs, initialId) {
+	var tabs = Array.isArray(tabDefs) ? tabDefs : [];
+	var activeId = initialId || (tabs[0] ? tabs[0].id : '');
+	var liMap = {};
+	var panelMap = {};
+
+	function applyActive(id) {
+		activeId = id;
+		tabs.forEach(function(t) {
+			var isAct = (t.id === activeId);
+			if (liMap[t.id])
+				liMap[t.id].className = isAct ? 'cbi-tab' : 'cbi-tab-disabled';
+			if (panelMap[t.id]) {
+				panelMap[t.id].setAttribute('data-tab-active', isAct ? 'true' : 'false');
+				panelMap[t.id].style.display = isAct ? '' : 'none';
+			}
+		});
+	}
+
+	var menuEl = E('ul', { 'class': 'cbi-tabmenu' }, tabs.map(function(t) {
+		var li = E('li', { 'class': 'cbi-tab-disabled', 'data-tab': t.id }, [
+			E('a', {
+				'href': '#',
+				'click': function(ev) {
+					ev.preventDefault();
+					applyActive(t.id);
+				}
+			}, t.label)
+		]);
+		liMap[t.id] = li;
+		return li;
+	}));
+
+	var containerEl = E('div', { 'class': 'cbi-section-node cbi-section-node-tabbed' }, tabs.map(function(t) {
+		var panel = E('div', {
+			'data-tab': t.id,
+			'data-tab-title': t.label,
+			'data-tab-active': 'false',
+			'style': 'display:none;'
+		}, t.content || []);
+		panelMap[t.id] = panel;
+		return panel;
+	}));
+
+	applyActive(activeId);
+
+	return {
+		menuEl: menuEl,
+		containerEl: containerEl,
+		setActive: function(id) {
+			if (panelMap[id])
+				applyActive(id);
+		}
+	};
+}
+
 function showComposerPreviewModal(title, previewArgs) {
 	var copyErrBox = nimbusApi.createErrBox();
 	var bodyBox = E('div', {}, [
@@ -374,7 +430,7 @@ function showComposerPreviewModal(title, previewArgs) {
 		}
 
 		blocks.push(E('ul', { 'class': 'cbi-tabmenu' }, [ effLi, compLi ]));
-		blocks.push(E('p', {}, previewTextarea));
+		blocks.push(E('div', { 'class': 'cbi-section-node cbi-section-node-tabbed' }, previewTextarea));
 
 		dom.content(bodyBox, blocks);
 	}).catch(function(err) {
@@ -403,6 +459,8 @@ function renderWorkspace(opts) {
 		singbox_dns_port: 5353
 	};
 	var upstreamDns = initComp.upstream_dns || null;
+	var hostHints = (options.initialHostHints && typeof options.initialHostHints === 'object') ? options.initialHostHints : {};
+	var networkInterfaces = Array.isArray(options.initialInterfaces) ? options.initialInterfaces : [];
 
 	var savedExists = Boolean(initComp.exists);
 	var savedMtime = initComp.mtime || null;
@@ -454,12 +512,10 @@ function renderWorkspace(opts) {
 	]);
 	var tabMenu = E('ul', { 'class': 'cbi-tabmenu' });
 	var tabPanel = E('div', { 'class': 'cbi-section' });
-	var rootEl = E('div', { 'class': 'cbi-map nimbus-composer-workspace' }, [
+	var rootEl = E('div', {}, [
 		headerBox,
-		E('div', {}, [
-			tabMenu,
-			tabPanel
-		])
+		tabMenu,
+		tabPanel
 	]);
 
 	nameInput.addEventListener('input', function() {
@@ -628,6 +684,263 @@ function renderWorkspace(opts) {
 				map[ns.id] = ns;
 		});
 		return map;
+	}
+
+	function ipv4ToNetworkCidr(ip, mask) {
+		var m = parseInt(mask, 10);
+		if (isNaN(m) || m < 0 || m > 32)
+			return null;
+		var parts = String(ip || '').trim().split('.');
+		if (parts.length !== 4)
+			return null;
+		var num = 0;
+		for (var i = 0; i < 4; i++) {
+			if (!/^[0-9]+$/.test(parts[i]))
+				return null;
+			var oct = parseInt(parts[i], 10);
+			if (isNaN(oct) || oct < 0 || oct > 255)
+				return null;
+			num = ((num << 8) | oct) >>> 0;
+		}
+		var maskBits = (m === 0) ? 0 : ((0xFFFFFFFF << (32 - m)) >>> 0);
+		var net = (num & maskBits) >>> 0;
+		return [
+			(net >>> 24) & 255,
+			(net >>> 16) & 255,
+			(net >>> 8) & 255,
+			net & 255
+		].join('.') + '/' + m;
+	}
+
+	function isLinkLocalOrLoopbackIp(ip) {
+		var s = String(ip || '').trim().toLowerCase();
+		if (!s || s === '::1' || s.indexOf('127.') === 0)
+			return true;
+		return /^fe[89ab][0-9a-f]:/.test(s);
+	}
+
+	function getLanIpSuggestions() {
+		var out = [];
+		var seen = {};
+		function add(val, label) {
+			var v = String(val || '').trim();
+			if (!v || seen[v])
+				return;
+			seen[v] = true;
+			out.push({ value: v, label: label || v });
+		}
+
+		networkInterfaces.forEach(function(iface) {
+			if (!iface || !iface.interface || iface.interface === 'lo' || /^wan/i.test(iface.interface))
+				return;
+			(Array.isArray(iface['ipv4-address']) ? iface['ipv4-address'] : []).forEach(function(a) {
+				if (!a || !a.address || isLinkLocalOrLoopbackIp(a.address))
+					return;
+				var cidr = ipv4ToNetworkCidr(a.address, a.mask);
+				if (cidr)
+					add(cidr, '%s (%s)'.format(cidr, iface.interface));
+			});
+			(Array.isArray(iface['ipv6-prefix-assignment']) ? iface['ipv6-prefix-assignment'] : []).forEach(function(p) {
+				if (!p || !p.address || p.mask == null || isLinkLocalOrLoopbackIp(p.address))
+					return;
+				var cidr6 = '%s/%s'.format(p.address, p.mask);
+				add(cidr6, '%s (%s)'.format(cidr6, iface.interface));
+			});
+		});
+
+		Object.keys(hostHints).sort().forEach(function(mac) {
+			var info = hostHints[mac] || {};
+			var meta = [];
+			if (info.name)
+				meta.push(info.name);
+			meta.push(mac.toUpperCase());
+			var suffix = meta.join(' · ');
+
+			(Array.isArray(info.ipaddrs) ? info.ipaddrs : []).forEach(function(ip) {
+				if (!isLinkLocalOrLoopbackIp(ip))
+					add(ip, '%s (%s)'.format(ip, suffix));
+			});
+			(Array.isArray(info.ip6addrs) ? info.ip6addrs : []).forEach(function(ip6) {
+				if (!isLinkLocalOrLoopbackIp(ip6))
+					add(ip6, '%s (%s)'.format(ip6, suffix));
+			});
+		});
+
+		return out;
+	}
+
+	function getLanMacSuggestions(selectedMacs) {
+		var out = [];
+		var seenLower = {};
+		var selectedByLower = {};
+		snippets.normalizeStringList(selectedMacs).forEach(function(m) {
+			var low = m.toLowerCase();
+			if (!selectedByLower[low])
+				selectedByLower[low] = m;
+		});
+		Object.keys(hostHints).sort().forEach(function(mac) {
+			var up = String(mac || '').trim().toUpperCase();
+			var low = up.toLowerCase();
+			if (!up || seenLower[low])
+				return;
+			seenLower[low] = true;
+			var val = selectedByLower[low] || up;
+			var info = hostHints[mac] || {};
+			var meta = [];
+			if (info.name)
+				meta.push(info.name);
+			if (Array.isArray(info.ipaddrs) && info.ipaddrs.length > 0)
+				meta.push(info.ipaddrs[0]);
+			out.push({
+				value: val,
+				label: meta.length ? '%s (%s)'.format(val, meta.join(' · ')) : val
+			});
+		});
+		return out;
+	}
+
+	function getRuleSetMap() {
+		var map = {};
+		draft.rule_sets.forEach(function(rs) {
+			if (!rs || !rs.tag)
+				return;
+			if (!map[rs.tag] || rs.enabled !== false)
+				map[rs.tag] = rs;
+		});
+		return map;
+	}
+
+	function getEnabledRuleSetTags() {
+		var tags = [];
+		var seen = {};
+		draft.rule_sets.forEach(function(rs) {
+			if (rs && rs.enabled !== false && rs.tag && !seen[rs.tag]) {
+				seen[rs.tag] = true;
+				tags.push(rs.tag);
+			}
+		});
+		return tags;
+	}
+
+	function getRuleSetSuggestions(selectedTags) {
+		var out = [];
+		var seen = {};
+		draft.rule_sets.forEach(function(rs) {
+			if (!rs || !rs.tag || seen[rs.tag])
+				return;
+			seen[rs.tag] = true;
+			var lbl = rs.remark ? '%s (%s)'.format(rs.tag, rs.remark) : rs.tag;
+			if (rs.enabled === false)
+				lbl += ' [' + _('Disabled') + ']';
+			out.push({ value: rs.tag, label: lbl });
+		});
+		snippets.normalizeStringList(selectedTags).forEach(function(tag) {
+			if (!seen[tag]) {
+				seen[tag] = true;
+				out.push({ value: tag, label: '%s [%s]'.format(tag, _('Missing')) });
+			}
+		});
+		return out;
+	}
+
+	function getInboundSuggestions(selectedTags) {
+		var out = [];
+		var seen = {};
+		draft.inbounds.forEach(function(inb) {
+			if (!inb || !inb.tag || seen[inb.tag])
+				return;
+			seen[inb.tag] = true;
+			var lbl = inb.remark ? '%s (%s)'.format(inb.tag, inb.remark) : inb.tag;
+			if (inb.enabled === false)
+				lbl += ' [' + _('Disabled') + ']';
+			out.push({ value: inb.tag, label: lbl });
+		});
+		snippets.normalizeStringList(selectedTags).forEach(function(tag) {
+			if (!seen[tag]) {
+				seen[tag] = true;
+				out.push({ value: tag, label: tag });
+			}
+		});
+		return out;
+	}
+
+	function getClashModeSuggestions(currentMode) {
+		var out = [];
+		var seen = {};
+		function add(m) {
+			var s = String(m || '').trim();
+			if (s && !seen[s]) {
+				seen[s] = true;
+				out.push(s);
+			}
+		}
+		var clashApi = draft.override && draft.override.experimental && draft.override.experimental.clash_api;
+		if (clashApi && typeof clashApi.default_mode === 'string')
+			add(clashApi.default_mode);
+		snippets.CLASH_MODES.forEach(add);
+		add(currentMode);
+		return out;
+	}
+
+	function getRulesUsingRuleSet(tag) {
+		var t = String(tag || '').trim();
+		if (!t)
+			return [];
+		var used = [];
+		function scan(list, scope) {
+			var prefix = (scope === 'dns') ? 'DNS' : 'Route';
+			(Array.isArray(list) ? list : []).forEach(function(r, idx) {
+				var refs = snippets.extractRuleSetRefs(r && r.config);
+				if (refs.indexOf(t) >= 0) {
+					var label = r.remark
+						? '%s: %s'.format(prefix, r.remark)
+						: '%s #%d'.format(prefix, idx + 1);
+					used.push({
+						scope: scope,
+						index: idx,
+						label: label,
+						enabled: r.enabled !== false
+					});
+				}
+			});
+		}
+		scan(draft.dns.rules, 'dns');
+		scan(draft.route.rules, 'route');
+		return used;
+	}
+
+	function renderRuleMatchSummary(rule) {
+		var summary = snippets.summarizeRule(rule);
+		var refs = snippets.extractRuleSetRefs(rule && rule.config);
+		if (refs.length === 0)
+			return summary;
+
+		var rsMap = getRuleSetMap();
+		var missing = [];
+		var disabled = [];
+		refs.forEach(function(tag) {
+			var rs = rsMap[tag];
+			if (!rs)
+				missing.push(tag);
+			else if (rs.enabled === false && rule.enabled !== false)
+				disabled.push(tag);
+		});
+
+		if (missing.length === 0 && disabled.length === 0)
+			return summary;
+
+		var nodes = [ E('span', {}, summary) ];
+		if (missing.length > 0) {
+			nodes.push(E('br'));
+			nodes.push(E('span', { 'class': 'label warning' },
+				_('Missing rule set: %s').format(missing.join(', '))));
+		}
+		if (disabled.length > 0) {
+			nodes.push(E('br'));
+			nodes.push(E('span', { 'class': 'label warning' },
+				_('Disabled rule set: %s').format(disabled.join(', '))));
+		}
+		return nodes;
 	}
 
 	function getGroupsUsingNodeSet(nodeSetId, isSetEnabled) {
@@ -1403,17 +1716,17 @@ function renderWorkspace(opts) {
 		function readNodeSetForm(forTest) {
 			var ov = snippets.parseJsonObject(nodeOvTextarea.value);
 			if (!ov.ok)
-				return { ok: false, error: ov.error };
+				return { ok: false, error: ov.error, tab: 'advanced' };
 			var nameVal = nsNameInput.value.trim();
 			var pidVal = profileSelect.value.trim();
 			if (forTest) {
 				if (!pidVal)
-					return { ok: false, error: _('Please select a subscription first.') };
+					return { ok: false, error: _('Please select a subscription first.'), tab: 'general' };
 			} else if (enabledCb.checked) {
 				if (!nameVal)
-					return { ok: false, error: _('Node set name is required when enabled.') };
+					return { ok: false, error: _('Node set name is required when enabled.'), tab: 'general' };
 				if (!pidVal)
-					return { ok: false, error: _('Subscription is required when enabled.') };
+					return { ok: false, error: _('Subscription is required when enabled.'), tab: 'general' };
 			}
 			return {
 				ok: true,
@@ -1432,6 +1745,8 @@ function renderWorkspace(opts) {
 			};
 		}
 
+		var nodeSetTabs = null;
+
 		var testBtn = E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-action',
@@ -1439,6 +1754,8 @@ function renderWorkspace(opts) {
 				errBox.hide();
 				var formRes = readNodeSetForm(true);
 				if (!formRes.ok) {
+					if (nodeSetTabs && formRes.tab)
+						nodeSetTabs.setActive(formRes.tab);
 					errBox.show(formRes.error);
 					return;
 				}
@@ -1478,6 +1795,8 @@ function renderWorkspace(opts) {
 				errBox.hide();
 				var formRes = readNodeSetForm(false);
 				if (!formRes.ok) {
+					if (nodeSetTabs && formRes.tab)
+						nodeSetTabs.setActive(formRes.tab);
 					errBox.show(formRes.error);
 					return;
 				}
@@ -1490,53 +1809,25 @@ function renderWorkspace(opts) {
 			}
 		}, _('Save'));
 
-		var advancedDetails = E('details', {
-			'open': hasCustomAdvanced ? 'open' : null
-		}, [
-			E('summary', {}, E('strong', {}, _('Advanced Extraction Options'))),
-			E('div', { 'class': 'cbi-section-node' }, [
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Exclude Types (CSV)')),
-					E('div', { 'class': 'cbi-value-field' }, excTypesInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Strip Fields (CSV)')),
-					E('div', { 'class': 'cbi-value-field' }, stripInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Node Override (JSON)')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						nodeOvTextarea,
-						E('br'),
-						E('div', { 'class': 'control-group' }, [
-							E('button', {
-								'type': 'button',
-								'class': 'btn cbi-button',
-								'click': function() {
-									var res = snippets.parseJsonObject(nodeOvTextarea.value);
-									if (!res.ok) {
-										errBox.show(res.error);
-										return;
-									}
-									errBox.hide();
-									nodeOvTextarea.value = snippets.prettyJson(res.value);
-								}
-							}, _('Format JSON'))
-						]),
-						E('div', { 'class': 'cbi-value-description' }, _('RFC 7396 Merge Patch applied to every extracted node (null deletes a field).'))
-					])
-				])
-			])
-		]);
+		var nsFormatBtn = E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button',
+			'click': function() {
+				var res = snippets.parseJsonObject(nodeOvTextarea.value);
+				if (!res.ok) {
+					errBox.show(res.error);
+					return;
+				}
+				errBox.hide();
+				nodeOvTextarea.value = snippets.prettyJson(res.value);
+			}
+		}, _('Format JSON'));
 
-		if (initialError)
-			errBox.show(initialError);
-
-		ui.showModal(
-			isEdit ? _('Edit Node Set: %s').format(base.name || base.id) : _('Add Node Set'),
-			[
-				errBox.el,
-				E('div', { 'class': 'cbi-section-node' }, [
+		nodeSetTabs = createModalTabs([
+			{
+				id: 'general',
+				label: _('General Settings'),
+				content: [
 					E('div', { 'class': 'cbi-value' }, [
 						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-enabled' }, _('Enabled')),
 						E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-ns-enabled' }) ]))
@@ -1564,8 +1855,41 @@ function renderWorkspace(opts) {
 						E('label', { 'class': 'cbi-value-title' }, _('Tag Prefix')),
 						E('div', { 'class': 'cbi-value-field' }, prefixInput)
 					])
-				]),
-				advancedDetails,
+				]
+			},
+			{
+				id: 'advanced',
+				label: hasCustomAdvanced ? ('%s *'.format(_('Advanced Extraction Options'))) : _('Advanced Extraction Options'),
+				content: [
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, _('Exclude Types (CSV)')),
+						E('div', { 'class': 'cbi-value-field' }, excTypesInput)
+					]),
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, _('Strip Fields (CSV)')),
+						E('div', { 'class': 'cbi-value-field' }, stripInput)
+					]),
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, _('Node Override (JSON)')),
+						E('div', { 'class': 'cbi-value-field' }, [
+							nodeOvTextarea,
+							E('div', {}, nsFormatBtn),
+							E('div', { 'class': 'cbi-value-description' }, _('RFC 7396 Merge Patch applied to every extracted node (null deletes a field).'))
+						])
+					])
+				]
+			}
+		], 'general');
+
+		if (initialError)
+			errBox.show(initialError);
+
+		ui.showModal(
+			isEdit ? _('Edit Node Set: %s').format(base.name || base.id) : _('Add Node Set'),
+			[
+				errBox.el,
+				nodeSetTabs.menuEl,
+				nodeSetTabs.containerEl,
 				testResultBox,
 				E('div', { 'class': 'button-row' }, [
 					testBtn,
@@ -1585,6 +1909,26 @@ function renderWorkspace(opts) {
 		arr[idx] = arr[nextIdx];
 		arr[nextIdx] = tmp;
 		markDirty();
+	}
+
+	function renderOrderCell(arr, idx) {
+		return E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-neutral',
+				'title': _('Move Up'),
+				'disabled': idx === 0 ? 'disabled' : null,
+				'click': function() { moveArrayItem(arr, idx, -1); }
+			}, '↑'),
+			' ',
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-neutral',
+				'title': _('Move Down'),
+				'disabled': idx === arr.length - 1 ? 'disabled' : null,
+				'click': function() { moveArrayItem(arr, idx, 1); }
+			}, '↓')
+		]);
 	}
 
 	function confirmDeleteRow(title, label, onConfirmed) {
@@ -2061,6 +2405,7 @@ function renderWorkspace(opts) {
 	}
 
 	function openRuleItemModal(cfg) {
+		var scope = cfg.scope || (cfg.targetKey === 'server' ? 'dns' : 'route');
 		var isEdit = (cfg.editIndex != null && cfg.editIndex >= 0);
 		var rule = isEdit
 			? snippets.deepClone(cfg.list[cfg.editIndex])
@@ -2074,52 +2419,411 @@ function renderWorkspace(opts) {
 		if (!isEdit)
 			rule[cfg.targetKey] = '';
 
+		var initialSplit = snippets.splitRuleConfig(rule.config || {}, scope);
+		var isLogical = initialSplit.isLogical;
+		var fields = snippets.getRuleMatchFields(scope);
+		var fieldByKey = {};
+		fields.forEach(function(f) {
+			fieldByKey[f.key] = f;
+		});
+
 		var errBox = nimbusApi.createErrBox();
+		function showModalError(msg) {
+			errBox.show(msg);
+			if (errBox.el && typeof errBox.el.scrollIntoView === 'function')
+				errBox.el.scrollIntoView({ block: 'nearest' });
+		}
 		var enabledCb = E('input', { 'id': 'nimbus-rule-item-enabled', 'type': 'checkbox', 'checked': rule.enabled !== false ? 'checked' : null });
 		var actionCombo = snippets.createComboInput(rule.action || '', cfg.actionSuggestions, null);
 		var targetCombo = snippets.createComboInput(rule[cfg.targetKey] || '', cfg.targetSuggestions, cfg.targetPlaceholder || '');
 		var remarkInput = E('input', {
+			'id': 'nimbus-rule-item-remark',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': rule.remark || '',
 			'placeholder': _('Optional remark')
 		});
 
+		var targetRow = E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, cfg.targetLabel),
+			E('div', { 'class': 'cbi-value-field' }, targetCombo.container)
+		]);
+
+		function syncTargetVisibility() {
+			targetRow.style.display = snippets.ruleActionNeedsTarget(scope, actionCombo.getValue()) ? '' : 'none';
+		}
+		actionCombo.onChange(syncTargetVisibility);
+		syncTargetVisibility();
+
+		var providerCache = {
+			protocols: snippets.RULE_PROTOCOLS,
+			query_types: snippets.DNS_QUERY_TYPES,
+			lan_ips: getLanIpSuggestions()
+		};
+
+		function getSuggestionsForField(f, curVal) {
+			if (f.provider === 'rule_sets')
+				return getRuleSetSuggestions(curVal);
+			if (f.provider === 'inbounds')
+				return getInboundSuggestions(curVal);
+			if (f.provider === 'clash_modes')
+				return getClashModeSuggestions(curVal);
+			if (f.provider === 'lan_macs')
+				return getLanMacSuggestions(curVal);
+			return providerCache[f.provider] || [];
+		}
+
+		var activeKeys = [];
+		var fieldCtrls = {};
+		var showExtraJson = !isLogical && Object.keys(initialSplit.extra || {}).length > 0;
+
+		var conditionsHeading = E('h5', {}, _('Match Conditions'));
+		var logicalNoticeRow = E('div', { 'class': 'alert-message notice' },
+			_('This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template.'));
+		var emptyHintDescr = E('div', { 'class': 'cbi-section-descr' },
+			_('No match conditions (matches all traffic).'));
+
+		var extraTextarea = E('textarea', {
+			'id': 'nimbus-rule-item-extra',
+			'class': 'cbi-input-textarea',
+			'rows': isLogical ? '10' : '6',
+			'spellcheck': 'false',
+			'style': 'width:100%;font-family:monospace;resize:vertical;'
+		}, snippets.prettyJson(initialSplit.extra));
+
+		var formatBtn = E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button',
+			'click': function() {
+				var parsed = snippets.parseJsonObject(extraTextarea.value);
+				if (!parsed.ok) {
+					showModalError(parsed.error);
+					return;
+				}
+				errBox.hide();
+				extraTextarea.value = snippets.prettyJson(parsed.value);
+			}
+		}, _('Format JSON'));
+
+		var extraRemoveBtn = E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-negative',
+			'click': function() {
+				errBox.hide();
+				showExtraJson = false;
+				extraTextarea.value = '{}';
+				renderConditions();
+			}
+		}, _('Remove'));
+
+		var extraJsonLabel = E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-extra' }, isLogical ? _('Match Config JSON') : _('Extra Match JSON'));
+		var extraJsonDescr = E('div', { 'class': 'cbi-value-description' },
+			_('Additional sing-box rule fields not listed above (e.g. invert, network, port_range, disable_cache, rewrite_ttl).'));
+
+		var extraJsonRow = E('div', { 'class': 'cbi-value' }, [
+			extraJsonLabel,
+			E('div', { 'class': 'cbi-value-field' }, [
+				extraTextarea,
+				E('div', {}, [ formatBtn, ' ', extraRemoveBtn ]),
+				extraJsonDescr
+			])
+		]);
+
+		var addCondSelect = E('select', {
+			'id': 'nimbus-rule-item-add-cond',
+			'class': 'cbi-input-select',
+			'change': function() {
+				var picked = addCondSelect.value;
+				addCondSelect.value = '';
+				if (!picked)
+					return;
+				errBox.hide();
+				if (picked === '__extra_json__') {
+					showExtraJson = true;
+					renderConditions();
+					if (typeof extraTextarea.focus === 'function')
+						extraTextarea.focus();
+					return;
+				}
+				var f = fieldByKey[picked];
+				if (!f || activeKeys.indexOf(picked) >= 0)
+					return;
+				var defaultVal = (f.kind === 'boolean') ? true : undefined;
+				fieldCtrls[picked] = createConditionCtrl(f, defaultVal);
+				activeKeys.push(picked);
+				renderConditions();
+				if (fieldCtrls[picked] && typeof fieldCtrls[picked].focus === 'function')
+					fieldCtrls[picked].focus();
+			}
+		});
+
+		var addCondRow = E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-add-cond' }, _('Add Condition')),
+			E('div', { 'class': 'cbi-value-field' }, addCondSelect)
+		]);
+
+		var conditionsNode = E('div', { 'class': 'cbi-section-node' });
+
+		function removeConditionKey(key) {
+			errBox.hide();
+			var pos = activeKeys.indexOf(key);
+			if (pos >= 0)
+				activeKeys.splice(pos, 1);
+			delete fieldCtrls[key];
+			renderConditions();
+		}
+
+		function createConditionCtrl(f, initVal) {
+			var removeBtn = E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-negative',
+				'click': function() { removeConditionKey(f.key); }
+			}, _('Remove'));
+
+			var readFn;
+			var focusFn;
+			var fieldBody;
+			var labelFor = null;
+			var inputId = 'nimbus-rf-' + f.key;
+
+			if (f.kind === 'dropdown') {
+				var dd = snippets.createMultiDropdown(initVal || [], getSuggestionsForField(f, initVal), {
+					create: f.create !== false,
+					placeholder: f.placeholder,
+					customPlaceholder: f.customPlaceholder
+				});
+				readFn = function() { return { ok: true, value: dd.getValue() }; };
+				focusFn = function() {
+					if (dd.container && typeof dd.container.focus === 'function')
+						dd.container.focus();
+				};
+				fieldBody = E('div', { 'class': 'control-group' }, [ dd.container, removeBtn ]);
+			} else if (f.kind === 'combo') {
+				var cb = snippets.createComboInput(initVal || '', getSuggestionsForField(f, initVal), f.placeholder);
+				readFn = function() { return { ok: true, value: cb.getValue() }; };
+				focusFn = function() {
+					if (cb.container && typeof cb.container.focus === 'function')
+						cb.container.focus();
+				};
+				fieldBody = E('div', { 'class': 'control-group' }, [ cb.container, removeBtn ]);
+			} else if (f.kind === 'boolean') {
+				var chk = E('input', { 'id': inputId, 'type': 'checkbox', 'checked': initVal === true ? 'checked' : null });
+				labelFor = inputId;
+				readFn = function() { return { ok: true, value: chk.checked }; };
+				focusFn = function() { chk.focus(); };
+				fieldBody = [
+					E('div', { 'class': 'cbi-checkbox' }, [ chk, E('label', { 'for': inputId }) ]),
+					' ',
+					removeBtn
+				];
+			} else {
+				var textInput = E('input', {
+					'id': inputId,
+					'type': 'text',
+					'class': 'cbi-input-text',
+					'value': Array.isArray(initVal) ? initVal.join(', ') : '',
+					'placeholder': f.placeholder || ''
+				});
+				labelFor = inputId;
+				focusFn = function() { textInput.focus(); };
+				fieldBody = E('div', { 'class': 'control-group' }, [ textInput, removeBtn ]);
+				if (f.kind === 'int_list') {
+					readFn = function() {
+						var tokens = parseUniqueList(textInput.value);
+						var nums = [];
+						for (var i = 0; i < tokens.length; i++) {
+							if (!/^[0-9]+$/.test(tokens[i]))
+								return { ok: false, error: _('%s contains invalid port "%s" (expected 0-65535).').format(f.label, tokens[i]) };
+							var n = parseInt(tokens[i], 10);
+							if (isNaN(n) || n < 0 || n > 65535)
+								return { ok: false, error: _('%s contains invalid port "%s" (expected 0-65535).').format(f.label, tokens[i]) };
+							nums.push(n);
+						}
+						return { ok: true, value: nums };
+					};
+				} else {
+					readFn = function() { return { ok: true, value: parseUniqueList(textInput.value) }; };
+				}
+			}
+
+			var fieldChildren = [ E('div', {}, fieldBody) ];
+			var descr = f.description || '';
+			if (f.key === 'rule_set' && draft.rule_sets.length === 0)
+				descr = _('No rule sets defined yet. Add one in the Rule Sets tab.');
+			if (descr)
+				fieldChildren.push(E('div', { 'class': 'cbi-value-description' }, descr));
+
+			return {
+				read: readFn,
+				focus: focusFn,
+				row: E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title', 'for': labelFor }, f.label),
+					E('div', { 'class': 'cbi-value-field' }, fieldChildren)
+				])
+			};
+		}
+
+		function rebuildAddSelect() {
+			var nodes = [ E('option', { 'value': '' }, _('+ Add Match Condition...')) ];
+			var hasAvailable = false;
+
+			snippets.RULE_MATCH_GROUPS.forEach(function(grp) {
+				var opts = [];
+				fields.forEach(function(f) {
+					if (f.group === grp.id && activeKeys.indexOf(f.key) < 0)
+						opts.push(E('option', { 'value': f.key }, f.label));
+				});
+				if (opts.length > 0) {
+					hasAvailable = true;
+					nodes.push(E('optgroup', { 'label': grp.label }, opts));
+				}
+			});
+
+			if (!showExtraJson) {
+				hasAvailable = true;
+				nodes.push(E('optgroup', { 'label': _('Advanced') }, [
+					E('option', { 'value': '__extra_json__' }, _('Extra Match JSON'))
+				]));
+			}
+
+			dom.content(addCondSelect, nodes);
+			addCondSelect.value = '';
+			return hasAvailable;
+		}
+
+		function renderConditions() {
+			dom.content(extraJsonLabel, isLogical ? _('Match Config JSON') : _('Extra Match JSON'));
+			extraJsonDescr.style.display = isLogical ? 'none' : '';
+			extraRemoveBtn.style.display = isLogical ? 'none' : '';
+			extraTextarea.rows = isLogical ? 10 : 6;
+
+			var children = [ conditionsHeading ];
+			if (isLogical) {
+				children.push(logicalNoticeRow);
+				children.push(extraJsonRow);
+			} else {
+				if (activeKeys.length === 0 && !showExtraJson)
+					children.push(emptyHintDescr);
+				activeKeys.forEach(function(k) {
+					if (fieldCtrls[k] && fieldCtrls[k].row)
+						children.push(fieldCtrls[k].row);
+				});
+				if (showExtraJson)
+					children.push(extraJsonRow);
+				if (rebuildAddSelect())
+					children.push(addCondRow);
+			}
+			dom.content(conditionsNode, children);
+		}
+
+		function loadSplitIntoConditions(splitObj, forceKeys) {
+			isLogical = splitObj.isLogical;
+			activeKeys = [];
+			fieldCtrls = {};
+			if (!isLogical) {
+				var forced = Array.isArray(forceKeys) ? forceKeys : [];
+				fields.forEach(function(f) {
+					var hasVal = Object.prototype.hasOwnProperty.call(splitObj.values, f.key);
+					if (hasVal || forced.indexOf(f.key) >= 0) {
+						fieldCtrls[f.key] = createConditionCtrl(f, hasVal ? splitObj.values[f.key] : undefined);
+						activeKeys.push(f.key);
+					}
+				});
+			}
+			extraTextarea.value = snippets.prettyJson(splitObj.extra);
+			showExtraJson = !isLogical && Object.keys(splitObj.extra || {}).length > 0;
+			renderConditions();
+		}
+
+		loadSplitIntoConditions(initialSplit);
+
+		// Top Quick Fill (Snippet) bar
 		var lastSnipRemark = null;
-		var jsonEditor = buildSnippetTextarea(
-			rule.config || {},
-			cfg.snippets,
-			function(snip, ta) {
-				actionCombo.setValue(snip.action || '');
-				targetCombo.setValue(resolveSnippetTags(snip[cfg.targetKey] || ''));
+		var snipSelect = E('select', { 'id': 'nimbus-rule-item-snippet', 'class': 'cbi-input-select' }, [
+			E('option', { 'value': '' }, _('-- Select Snippet --'))
+		].concat((cfg.snippets || []).map(function(s) {
+			return E('option', { 'value': s.id }, s.label);
+		})));
+
+		var applySnipBtn = E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-action',
+			'click': function() {
+				var sid = snipSelect.value;
+				if (!sid)
+					return;
+				var found = null;
+				(cfg.snippets || []).forEach(function(s) {
+					if (s.id === sid)
+						found = s;
+				});
+				if (!found)
+					return;
+				errBox.hide();
+				actionCombo.setValue(found.action || '');
+				targetCombo.setValue(resolveSnippetTags(found[cfg.targetKey] || ''));
+				syncTargetVisibility();
 				if (!isEdit && (!remarkInput.value.trim() || remarkInput.value === lastSnipRemark)) {
-					remarkInput.value = snip.remark || '';
+					remarkInput.value = found.remark || '';
 					lastSnipRemark = remarkInput.value;
 				}
-				ta.value = snippets.prettyJson(resolveSnippetTags(snip.config || {}));
-			},
-			errBox,
-			10
-		);
+				var resolvedCfg = snippets.resolveRuleSetSnippetConfig(
+					resolveSnippetTags(found.config || {}),
+					getEnabledRuleSetTags()
+				);
+				var nextSplit = snippets.splitRuleConfig(resolvedCfg, scope);
+				var keepEmptyRuleSet = !nextSplit.isLogical &&
+					found.config && Object.prototype.hasOwnProperty.call(found.config, 'rule_set') &&
+					fieldByKey.rule_set && !Object.prototype.hasOwnProperty.call(nextSplit.values, 'rule_set');
+				loadSplitIntoConditions(nextSplit, keepEmptyRuleSet ? [ 'rule_set' ] : null);
+				if (keepEmptyRuleSet && fieldCtrls.rule_set && typeof fieldCtrls.rule_set.focus === 'function')
+					fieldCtrls.rule_set.focus();
+			}
+		}, _('Apply Snippet'));
 
 		var saveBtn = E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
 			'click': function() {
 				errBox.hide();
-				var parsedCfg = jsonEditor.parse();
-				if (!parsedCfg.ok) {
-					errBox.show(parsedCfg.error);
+				var extraObj = {};
+				if (isLogical || showExtraJson) {
+					var parsedExtra = snippets.parseJsonObject(extraTextarea.value);
+					if (!parsedExtra.ok) {
+						showModalError(parsedExtra.error);
+						return;
+					}
+					extraObj = parsedExtra.value;
+				}
+				var values = {};
+				if (!isLogical) {
+					for (var i = 0; i < activeKeys.length; i++) {
+						var key = activeKeys[i];
+						var ctrl = fieldCtrls[key];
+						if (!ctrl)
+							continue;
+						var res = ctrl.read();
+						if (!res.ok) {
+							showModalError(res.error);
+							return;
+						}
+						values[key] = res.value;
+					}
+				}
+				var merged = snippets.mergeRuleConfig(values, extraObj, scope, isLogical);
+				if (!merged.ok) {
+					showModalError(merged.error);
 					return;
 				}
+				var act = actionCombo.getValue();
 				var saved = {
 					id: rule.id || snippets.makeId(cfg.idPrefix),
 					enabled: enabledCb.checked,
 					remark: remarkInput.value.trim(),
-					action: actionCombo.getValue(),
-					config: parsedCfg.value
+					action: act,
+					config: merged.value
 				};
-				saved[cfg.targetKey] = targetCombo.getValue();
+				saved[cfg.targetKey] = snippets.ruleActionNeedsTarget(scope, act) ? targetCombo.getValue() : '';
 
 				if (isEdit)
 					cfg.list[cfg.editIndex] = saved;
@@ -2135,6 +2839,13 @@ function renderWorkspace(opts) {
 			errBox.el,
 			E('div', { 'class': 'cbi-section-node' }, [
 				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-snippet' }, _('Quick Fill')),
+					E('div', { 'class': 'cbi-value-field' }, E('div', {}, E('div', { 'class': 'control-group' }, [
+						snipSelect,
+						applySnipBtn
+					])))
+				]),
+				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-enabled' }, _('Enabled')),
 					E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-rule-item-enabled' }) ]))
 				]),
@@ -2142,19 +2853,13 @@ function renderWorkspace(opts) {
 					E('label', { 'class': 'cbi-value-title' }, _('Action')),
 					E('div', { 'class': 'cbi-value-field' }, actionCombo.container)
 				]),
+				targetRow,
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, cfg.targetLabel),
-					E('div', { 'class': 'cbi-value-field' }, targetCombo.container)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Remark')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-remark' }, _('Remark')),
 					E('div', { 'class': 'cbi-value-field' }, remarkInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Match Config JSON')),
-					E('div', { 'class': 'cbi-value-field' }, jsonEditor.el)
 				])
 			]),
+			conditionsNode,
 			E('div', { 'class': 'right' }, [
 				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
 				' ',
@@ -2351,21 +3056,7 @@ function renderWorkspace(opts) {
 				var usedByCell = usedByNodes.length > 0 ? usedByNodes : '-';
 
 				nsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === 0 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.node_sets, idx, -1); }
-						}, '↑'),
-						' ',
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === draft.node_sets.length - 1 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.node_sets, idx, 1); }
-						}, '↓')
-					]),
+					renderOrderCell(draft.node_sets, idx),
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
 					E('td', { 'class': 'td', 'data-title': _('Name & Subscription') }, nameCell),
 					E('td', { 'class': 'td', 'data-title': _('Nodes') }, countCell),
@@ -2512,21 +3203,7 @@ function renderWorkspace(opts) {
 				}
 
 				grpRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === 0 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.outbound_groups, idx, -1); }
-						}, '↑'),
-						' ',
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === draft.outbound_groups.length - 1 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.outbound_groups, idx, 1); }
-						}, '↓')
-					]),
+					renderOrderCell(draft.outbound_groups, idx),
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
 					E('td', { 'class': 'td', 'data-title': _('Tag') }, E('code', {}, g.tag || '-')),
 					E('td', { 'class': 'td', 'data-title': _('Type') }, g.type || '-'),
@@ -2944,6 +3621,7 @@ function renderWorkspace(opts) {
 				'class': 'btn cbi-button cbi-button-add',
 				'click': function() {
 					openRuleItemModal({
+						scope: 'dns',
 						addTitle: _('Add DNS Rule'),
 						editTitle: _('Edit DNS Rule'),
 						idPrefix: 'dr',
@@ -2989,25 +3667,11 @@ function renderWorkspace(opts) {
 				});
 
 				drRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === 0 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.dns.rules, idx, -1); }
-						}, '↑'),
-						' ',
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === draft.dns.rules.length - 1 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.dns.rules, idx, 1); }
-						}, '↓')
-					]),
+					renderOrderCell(draft.dns.rules, idx),
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
 					E('td', { 'class': 'td', 'data-title': _('Action') }, r.action || '-'),
 					E('td', { 'class': 'td', 'data-title': _('Target Server') }, r.server ? E('code', {}, r.server) : '-'),
-					E('td', { 'class': 'td', 'data-title': _('Match Summary') }, snippets.summarizeRule(r)),
+					E('td', { 'class': 'td', 'data-title': _('Match Summary') }, renderRuleMatchSummary(r)),
 					E('td', { 'class': 'td', 'data-title': _('Remark') }, r.remark || '-'),
 					E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 						E('button', {
@@ -3015,6 +3679,7 @@ function renderWorkspace(opts) {
 							'class': 'btn cbi-button cbi-button-edit',
 							'click': function() {
 								openRuleItemModal({
+									scope: 'dns',
 									addTitle: _('Add DNS Rule'),
 									editTitle: _('Edit DNS Rule'),
 									idPrefix: 'dr',
@@ -3123,6 +3788,7 @@ function renderWorkspace(opts) {
 				'class': 'btn cbi-button cbi-button-add',
 				'click': function() {
 					openRuleItemModal({
+						scope: 'route',
 						addTitle: _('Add Route Rule'),
 						editTitle: _('Edit Route Rule'),
 						idPrefix: 'rr',
@@ -3168,25 +3834,11 @@ function renderWorkspace(opts) {
 				});
 
 				rrRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === 0 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.route.rules, idx, -1); }
-						}, '↑'),
-						' ',
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button',
-							'disabled': idx === draft.route.rules.length - 1 ? 'disabled' : null,
-							'click': function() { moveArrayItem(draft.route.rules, idx, 1); }
-						}, '↓')
-					]),
+					renderOrderCell(draft.route.rules, idx),
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
 					E('td', { 'class': 'td', 'data-title': _('Action') }, r.action || '-'),
 					E('td', { 'class': 'td', 'data-title': _('Target Outbound') }, r.outbound ? E('code', {}, r.outbound) : '-'),
-					E('td', { 'class': 'td', 'data-title': _('Match Summary') }, snippets.summarizeRule(r)),
+					E('td', { 'class': 'td', 'data-title': _('Match Summary') }, renderRuleMatchSummary(r)),
 					E('td', { 'class': 'td', 'data-title': _('Remark') }, r.remark || '-'),
 					E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 						E('button', {
@@ -3194,6 +3846,7 @@ function renderWorkspace(opts) {
 							'class': 'btn cbi-button cbi-button-edit',
 							'click': function() {
 								openRuleItemModal({
+									scope: 'route',
 									addTitle: _('Add Route Rule'),
 									editTitle: _('Edit Route Rule'),
 									idPrefix: 'rr',
@@ -3270,6 +3923,7 @@ function renderWorkspace(opts) {
 			E('th', { 'class': 'th' }, _('Type')),
 			E('th', { 'class': 'th' }, _('Format')),
 			E('th', { 'class': 'th' }, _('Summary')),
+			E('th', { 'class': 'th' }, _('Used By')),
 			E('th', { 'class': 'th' }, _('Remark')),
 			E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
 		]);
@@ -3277,7 +3931,7 @@ function renderWorkspace(opts) {
 
 		if (draft.rule_sets.length === 0) {
 			rsRows.push(E('tr', { 'class': 'tr placeholder' }, [
-				E('td', { 'class': 'td center', 'colspan': '7' }, E('em', {}, _('No rule sets defined.')))
+				E('td', { 'class': 'td center', 'colspan': '8' }, E('em', {}, _('No rule sets defined.')))
 			]));
 		} else {
 			draft.rule_sets.forEach(function(rs, idx) {
@@ -3292,12 +3946,25 @@ function renderWorkspace(opts) {
 					}
 				});
 
+				var usedBy = rs.tag ? getRulesUsingRuleSet(rs.tag) : [];
+				var usedByNodes = [];
+				usedBy.forEach(function(u, uIdx) {
+					if (uIdx > 0)
+						usedByNodes.push(' ');
+					var activeRef = (rs.enabled !== false && u.enabled);
+					usedByNodes.push(activeRef
+						? E('span', { 'class': 'label' }, u.label)
+						: E('em', {}, u.label));
+				});
+				var usedByCell = usedByNodes.length > 0 ? usedByNodes : '-';
+
 				rsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
 					E('td', { 'class': 'td', 'data-title': _('Tag') }, E('code', {}, rs.tag || '-')),
 					E('td', { 'class': 'td', 'data-title': _('Type') }, rs.type || '-'),
 					E('td', { 'class': 'td', 'data-title': _('Format') }, rs.type === 'inline' ? '-' : (rs.format || '-')),
 					E('td', { 'class': 'td', 'data-title': _('Summary') }, snippets.summarizeRuleSet(rs)),
+					E('td', { 'class': 'td', 'data-title': _('Used By') }, usedByCell),
 					E('td', { 'class': 'td', 'data-title': _('Remark') }, rs.remark || '-'),
 					E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 						E('button', {
@@ -3323,8 +3990,32 @@ function renderWorkspace(opts) {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
 							'click': function() {
-								confirmDeleteRow(_('Delete Rule Set'), rs.tag || rs.id, function() {
+								var msg = usedBy.length > 0
+									? _('Remove "%s"? It will also be unlinked from rule(s): %s.').format(
+										rs.tag || rs.id,
+										usedBy.map(function(u) { return u.label; }).join(', ')
+									)
+									: _('Remove "%s" from the Composer draft?').format(rs.tag || rs.id);
+								nimbusApi.confirmAction(_('Delete Rule Set'), msg).then(function(yes) {
+									if (!yes)
+										return;
+									var removedTag = rs.tag;
 									draft.rule_sets.splice(idx, 1);
+									var stillDefined = removedTag && draft.rule_sets.some(function(other) {
+										return other && other.tag === removedTag;
+									});
+									if (removedTag && !stillDefined) {
+										draft.dns.rules.forEach(function(r) {
+											var res = snippets.removeRuleSetRef(r.config, removedTag);
+											if (res.changed)
+												r.config = res.config;
+										});
+										draft.route.rules.forEach(function(r) {
+											var res = snippets.removeRuleSetRef(r.config, removedTag);
+											if (res.changed)
+												r.config = res.config;
+										});
+									}
 									markDirty();
 								});
 							}
@@ -3437,10 +4128,10 @@ function renderWorkspace(opts) {
 				E('div', { 'class': 'cbi-section-descr' },
 					_('Top-level RFC 7396 JSON Merge Patch applied before dataplane synthesis (null deletes keys; arrays replace). Supports services (api, hysteria-realm), endpoints, http_clients, experimental, ntp, etc.')),
 				errBox.el,
-				E('p', {}, textarea),
+				E('div', { 'class': 'cbi-section-node' }, textarea),
 				E('div', { 'class': 'cbi-section-create' }, [
-					mergeBtn,
 					snipSelect,
+					mergeBtn,
 					formatBtn
 				])
 			])

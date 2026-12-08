@@ -225,11 +225,15 @@ return view.extend({
 
 			return Promise.all([
 				nimbusApi.composerGet(sectionId),
-				nimbusApi.profileList()
+				nimbusApi.profileList(),
+				nimbusApi.getHostHints().catch(function() { return {}; }),
+				nimbusApi.getNetworkInterfaces().catch(function() { return []; })
 			]).then(function(results) {
 				busy = false;
 				var cRes = results[0];
 				var pRes = results[1];
+				var hostHints = (results[2] && typeof results[2] === 'object') ? results[2] : {};
+				var netIfaces = Array.isArray(results[3]) ? results[3] : [];
 				if (!cRes || cRes.ok === false) {
 					nimbusApi.notifyError(cRes);
 					renderListViews();
@@ -244,6 +248,8 @@ return view.extend({
 					sectionId: sectionId,
 					initialComposerData: cRes,
 					initialProfileList: profileListData,
+					initialHostHints: hostHints,
+					initialInterfaces: netIfaces,
 					onBack: function() {
 						closeEditor();
 					},

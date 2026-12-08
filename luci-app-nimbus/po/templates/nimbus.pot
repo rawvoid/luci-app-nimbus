@@ -2317,3 +2317,144 @@ msgstr ""
 
 msgid "Manage local or remote IP/CIDR and domain list files referenced by traffic rules. Updates hot-reload nftables/dnsmasq without restarting sing-box."
 msgstr ""
+
+msgid "%s contains invalid port \"%s\" (expected 0-65535)."
+msgstr ""
+
+msgid "Add IP or CIDR..."
+msgstr ""
+
+msgid "Add MAC address..."
+msgstr ""
+
+msgid "Add inbound tag..."
+msgstr ""
+
+msgid "Add protocol..."
+msgstr ""
+
+msgid "Add query type..."
+msgstr ""
+
+msgid "Add rule set tag..."
+msgstr ""
+
+msgid "Additional sing-box rule fields not listed above (e.g. invert, network, port_range, disable_cache, rewrite_ttl)."
+msgstr ""
+
+msgid "Choose discovered LAN devices or enter custom source MAC addresses."
+msgstr ""
+
+msgid "Choose discovered LAN subnets or devices, or enter custom source IP/CIDR entries."
+msgstr ""
+
+msgid "Clash Mode"
+msgstr ""
+
+msgid "Destination Port"
+msgstr ""
+
+msgid "Disabled rule set: %s"
+msgstr ""
+
+msgid "Domain Keyword"
+msgstr ""
+
+msgid "Domain Regex"
+msgstr ""
+
+msgid "Exact Domain"
+msgstr ""
+
+msgid "Extra Match JSON"
+msgstr ""
+
+msgid "Field \"%s\" has a native match condition; add it from Add Condition instead of Extra Match JSON."
+msgstr ""
+
+msgid "Inbound"
+msgstr ""
+
+msgid "Logical rules cannot be combined with top-level match fields; clear the match fields above or edit as a logical rule."
+msgstr ""
+
+msgid "Match Private IP"
+msgstr ""
+
+msgid "Missing rule set: %s"
+msgstr ""
+
+msgid "General Settings"
+msgstr ""
+
+msgid "+ Add Match Condition..."
+msgstr ""
+
+msgid "Add Condition"
+msgstr ""
+
+msgid "Advanced"
+msgstr ""
+
+msgid "Common"
+msgstr ""
+
+msgid "IP & Port"
+msgstr ""
+
+msgid "Match Conditions"
+msgstr ""
+
+msgid "No match conditions (matches all traffic)."
+msgstr ""
+
+msgid "Remove"
+msgstr ""
+
+msgid "Source & Context"
+msgstr ""
+
+msgid "No rule sets defined yet. Add one in the Rule Sets tab."
+msgstr ""
+
+msgid "Query Type"
+msgstr ""
+
+msgid "Quick Fill"
+msgstr ""
+
+msgid "Remove \"%s\"? It will also be unlinked from rule(s): %s."
+msgstr ""
+
+msgid "Rule Set Direct"
+msgstr ""
+
+msgid "Select or enter Clash mode"
+msgstr ""
+
+msgid "Select or enter DNS query types"
+msgstr ""
+
+msgid "Select or enter IP/CIDR"
+msgstr ""
+
+msgid "Select or enter MAC"
+msgstr ""
+
+msgid "Select or enter inbound tags"
+msgstr ""
+
+msgid "Select or enter protocols"
+msgstr ""
+
+msgid "Select or enter rule set tags"
+msgstr ""
+
+msgid "Source IP / CIDR"
+msgstr ""
+
+msgid "Source MAC Address"
+msgstr ""
+
+msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template."
+msgstr ""

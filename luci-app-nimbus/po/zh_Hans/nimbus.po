@@ -2322,3 +2322,144 @@ msgstr "按自上而下顺序匹配流量（首次命中生效），支持协议
 
 msgid "Manage local or remote IP/CIDR and domain list files referenced by traffic rules. Updates hot-reload nftables/dnsmasq without restarting sing-box."
 msgstr "维护供流量规则引用的本地或远程 IP/CIDR 与域名列表文件，更新后仅热重载 nftables/dnsmasq，不重启 sing-box。"
+
+msgid "%s contains invalid port \"%s\" (expected 0-65535)."
+msgstr "%s 包含无效端口“%s”（有效范围 0-65535）。"
+
+msgid "Add IP or CIDR..."
+msgstr "输入 IP 或 CIDR..."
+
+msgid "Add MAC address..."
+msgstr "输入 MAC 地址..."
+
+msgid "Add inbound tag..."
+msgstr "输入入站标签..."
+
+msgid "Add protocol..."
+msgstr "输入协议名称..."
+
+msgid "Add query type..."
+msgstr "输入查询类型..."
+
+msgid "Add rule set tag..."
+msgstr "输入规则集标签..."
+
+msgid "Additional sing-box rule fields not listed above (e.g. invert, network, port_range, disable_cache, rewrite_ttl)."
+msgstr "上方未列出的其他 sing-box 规则字段（如 invert、network、port_range、disable_cache、rewrite_ttl 等）。"
+
+msgid "Choose discovered LAN devices or enter custom source MAC addresses."
+msgstr "选择已发现的局域网设备，或手动输入自定义源 MAC 地址。"
+
+msgid "Choose discovered LAN subnets or devices, or enter custom source IP/CIDR entries."
+msgstr "选择已发现的局域网网段或设备，或手动输入自定义源 IP/CIDR。"
+
+msgid "Clash Mode"
+msgstr "Clash 模式"
+
+msgid "Destination Port"
+msgstr "目标端口"
+
+msgid "Disabled rule set: %s"
+msgstr "已禁用规则集：%s"
+
+msgid "Domain Keyword"
+msgstr "域名关键词"
+
+msgid "Domain Regex"
+msgstr "域名正则"
+
+msgid "Exact Domain"
+msgstr "完整域名"
+
+msgid "Extra Match JSON"
+msgstr "扩展匹配 JSON"
+
+msgid "Field \"%s\" has a native match condition; add it from Add Condition instead of Extra Match JSON."
+msgstr "字段“%s”已有原生匹配条件，请通过“添加条件”添加，而非写在扩展匹配 JSON 中。"
+
+msgid "Inbound"
+msgstr "入站标签"
+
+msgid "Logical rules cannot be combined with top-level match fields; clear the match fields above or edit as a logical rule."
+msgstr "逻辑规则不能与顶层匹配字段混用；请清空上方匹配项或按逻辑规则编辑。"
+
+msgid "Match Private IP"
+msgstr "匹配私有 IP"
+
+msgid "Missing rule set: %s"
+msgstr "缺失规则集：%s"
+
+msgid "General Settings"
+msgstr "常规设置"
+
+msgid "+ Add Match Condition..."
+msgstr "+ 添加匹配条件..."
+
+msgid "Add Condition"
+msgstr "添加条件"
+
+msgid "Advanced"
+msgstr "高级"
+
+msgid "Common"
+msgstr "常用"
+
+msgid "IP & Port"
+msgstr "IP 与端口"
+
+msgid "Match Conditions"
+msgstr "匹配条件"
+
+msgid "No match conditions (matches all traffic)."
+msgstr "未设置匹配条件（匹配所有流量）。"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Source & Context"
+msgstr "来源与上下文"
+
+msgid "No rule sets defined yet. Add one in the Rule Sets tab."
+msgstr "尚未定义规则集，请先前往“规则集”标签页添加。"
+
+msgid "Query Type"
+msgstr "查询类型"
+
+msgid "Quick Fill"
+msgstr "快速套用模板"
+
+msgid "Remove \"%s\"? It will also be unlinked from rule(s): %s."
+msgstr "确定移除“%s”吗？该规则集也会从以下规则中自动解除引用：%s。"
+
+msgid "Rule Set Direct"
+msgstr "规则集直连"
+
+msgid "Select or enter Clash mode"
+msgstr "选择或输入 Clash 模式"
+
+msgid "Select or enter DNS query types"
+msgstr "选择或输入 DNS 查询类型"
+
+msgid "Select or enter IP/CIDR"
+msgstr "选择或输入 IP/CIDR"
+
+msgid "Select or enter MAC"
+msgstr "选择或输入 MAC"
+
+msgid "Select or enter inbound tags"
+msgstr "选择或输入入站标签"
+
+msgid "Select or enter protocols"
+msgstr "选择或输入协议"
+
+msgid "Select or enter rule set tags"
+msgstr "选择或输入规则集标签"
+
+msgid "Source IP / CIDR"
+msgstr "源 IP / CIDR"
+
+msgid "Source MAC Address"
+msgstr "源 MAC 地址"
+
+msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template."
+msgstr "当前为逻辑规则（含嵌套 rules[]）。请在下方“匹配条件 JSON”中编辑完整规则，或通过上方“快速套用模板”切换为常规规则模板。"

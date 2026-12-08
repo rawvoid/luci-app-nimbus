@@ -983,7 +983,7 @@ msgstr ""
 msgid "Domain Suffix"
 msgstr ""
 
-msgid "List Source"
+msgid "IP / Domain List"
 msgstr ""
 
 msgid "%s (+%d more)"
@@ -1013,7 +1013,7 @@ msgstr ""
 msgid "LAN Devices (%d)"
 msgstr ""
 
-msgid "List Sources (%d)"
+msgid "IP & Domain Lists (%d)"
 msgstr ""
 
 msgid "e.g. BT Ports Direct / Block Ads"
@@ -1028,7 +1028,7 @@ msgstr ""
 msgid "Domain Suffix (dnsmasq)"
 msgstr ""
 
-msgid "List Source (.txt)"
+msgid "IP / Domain List (.txt)"
 msgstr ""
 
 msgid "Domain"
@@ -1037,7 +1037,7 @@ msgstr ""
 msgid "IP"
 msgstr ""
 
-msgid "-- No List Sources Available --"
+msgid "-- No IP / Domain Lists Available --"
 msgstr ""
 
 msgid "Destination IP / CIDR"
@@ -1058,7 +1058,7 @@ msgstr ""
 msgid "Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below."
 msgstr ""
 
-msgid "Reference a local .txt or remote URL list managed in the List Sources tab."
+msgid "Reference a local .txt or remote URL list managed in the IP & Domain Lists tab."
 msgstr ""
 
 msgid "Protocol"
@@ -1097,7 +1097,7 @@ msgstr ""
 msgid "Enter at least one valid domain name."
 msgstr ""
 
-msgid "Please create a list source in the \"List Sources\" tab first."
+msgid "Please create a list in the \"IP & Domain Lists\" tab first."
 msgstr ""
 
 msgid "Edit Traffic Rule: %s"
@@ -1277,7 +1277,7 @@ msgstr ""
 msgid "Content exceeds the 256 KiB inline transfer limit. Use \"Upload .txt File\" instead."
 msgstr ""
 
-msgid "Edit List: %s"
+msgid "Edit List Content: %s"
 msgstr ""
 
 msgid "Enter one domain per line (plain domain, hosts \"0.0.0.0 domain\", or Adblock \"||domain^\"). Comments beginning with \"#\", \";\", or \"//\" are supported."
@@ -1322,25 +1322,25 @@ msgstr ""
 msgid "Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt."
 msgstr ""
 
-msgid "Source URL"
+msgid "List URL"
 msgstr ""
 
 msgid "Fetch via Proxy"
 msgstr ""
 
-msgid "Source name is required."
+msgid "List name is required."
 msgstr ""
 
 msgid "Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or \"..\")."
 msgstr ""
 
-msgid "Remote source requires a valid http:// or https:// URL."
+msgid "Remote list requires a valid http:// or https:// URL."
 msgstr ""
 
-msgid "Edit List Source: %s"
+msgid "Edit List: %s"
 msgstr ""
 
-msgid "Add List Source"
+msgid "Add List"
 msgstr ""
 
 msgid "Content Format"
@@ -1358,10 +1358,10 @@ msgstr ""
 msgid "Remote list update finished: %d updated, %d unchanged, %d failed."
 msgstr ""
 
-msgid "Delete List Source"
+msgid "Delete List"
 msgstr ""
 
-msgid "Delete list source \"%s\" and its associated file/cache?"
+msgid "Delete list \"%s\" and its associated file/cache?"
 msgstr ""
 
 msgid "Save Schedule"
@@ -1379,16 +1379,13 @@ msgstr ""
 msgid "Standard 5-field cron expression, e.g. 30 4 * * *."
 msgstr ""
 
-msgid "Add Source"
-msgstr ""
-
-msgid "Update All Remote Sources"
+msgid "Update All Remote Lists"
 msgstr ""
 
 msgid "Updating..."
 msgstr ""
 
-msgid "Target"
+msgid "File / URL"
 msgstr ""
 
 msgid "Entries & File"
@@ -1397,7 +1394,7 @@ msgstr ""
 msgid "Used By"
 msgstr ""
 
-msgid "No list sources configured."
+msgid "No IP / domain lists configured."
 msgstr ""
 
 msgid "Not cached / missing"
@@ -1415,13 +1412,13 @@ msgstr ""
 msgid "Meta"
 msgstr ""
 
-msgid "List Sources (.txt)"
+msgid "IP & Domain Lists (.txt)"
 msgstr ""
 
 msgid "Nimbus Access Control"
 msgstr ""
 
-msgid "Pure kernel-plane traffic rules, LAN device control, and IP/domain list sources powered by nftables and dnsmasq — zero sing-box config injection or restarts."
+msgid "Pure kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box config injection or restarts."
 msgstr ""
 
 msgid "Discard Unsaved Changes"

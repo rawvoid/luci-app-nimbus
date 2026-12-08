@@ -164,7 +164,7 @@ msgid "Automatically follows OpenWrt upstream DNS. No upstream DNS is detected y
 msgstr "自动跟随 OpenWrt 上游 DNS。当前尚未探测到上游 DNS，启动时服务将等待网络接口获取到 DNS 后自动拉起。"
 
 msgid "Override"
-msgstr "复写"
+msgstr "覆写"
 
 msgid "Composer configuration exceeds the 256 KiB inline transfer limit."
 msgstr "编排配置超过 256 KiB 直接传输上限。"
@@ -371,7 +371,7 @@ msgid "Strip Fields (CSV)"
 msgstr "剥离字段 (CSV)"
 
 msgid "Node Override (JSON)"
-msgstr "节点属性复写 (JSON)"
+msgstr "节点属性覆写 (JSON)"
 
 msgid "RFC 7396 Merge Patch applied to every extracted node (null deletes a field)."
 msgstr "对每个提取的节点应用 RFC 7396 Merge Patch（设为 null 可删除字段）。"
@@ -431,7 +431,7 @@ msgid "Exclude: /%s/"
 msgstr "排除: /%s/"
 
 msgid "Override: %d keys"
-msgstr "复写: %d 项"
+msgstr "覆写: %d 项"
 
 msgid "All Nodes"
 msgstr "全部节点"
@@ -740,7 +740,7 @@ msgid "Delete Rule Set"
 msgstr "删除规则集"
 
 msgid "-- Select Override Snippet --"
-msgstr "-- 选择复写片段 --"
+msgstr "-- 选择覆写片段 --"
 
 msgid "Insert / Merge Snippet"
 msgstr "插入 / 合并片段"
@@ -988,8 +988,8 @@ msgstr "IP + 端口"
 msgid "Domain Suffix"
 msgstr "域名后缀"
 
-msgid "List Source"
-msgstr "列表源"
+msgid "IP / Domain List"
+msgstr "IP / 域名列表"
 
 msgid "%s (+%d more)"
 msgstr "%s（另有 %d 项）"
@@ -1018,8 +1018,8 @@ msgstr "流量规则 (%d)"
 msgid "LAN Devices (%d)"
 msgstr "设备控制 (%d)"
 
-msgid "List Sources (%d)"
-msgstr "列表源 (%d)"
+msgid "IP & Domain Lists (%d)"
+msgstr "IP / 域名列表 (%d)"
 
 msgid "e.g. BT Ports Direct / Block Ads"
 msgstr "例如：BT 端口直连 / 广告阻断"
@@ -1033,8 +1033,8 @@ msgstr "IP + 端口 (同时满足)"
 msgid "Domain Suffix (dnsmasq)"
 msgstr "域名后缀 (dnsmasq)"
 
-msgid "List Source (.txt)"
-msgstr "引用列表源 (.txt)"
+msgid "IP / Domain List (.txt)"
+msgstr "IP / 域名列表 (.txt)"
 
 msgid "Domain"
 msgstr "域名"
@@ -1042,8 +1042,8 @@ msgstr "域名"
 msgid "IP"
 msgstr "IP"
 
-msgid "-- No List Sources Available --"
-msgstr "-- 暂无可用列表源 --"
+msgid "-- No IP / Domain Lists Available --"
+msgstr "-- 暂无可用 IP / 域名列表 --"
 
 msgid "Destination IP / CIDR"
 msgstr "目标 IP / CIDR"
@@ -1063,8 +1063,8 @@ msgstr "目标域名"
 msgid "Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below."
 msgstr "通过 dnsmasq 匹配该域名及其所有子域名；排在前面的子域名规则会自动优先于排在后面的父域名规则。"
 
-msgid "Reference a local .txt or remote URL list managed in the List Sources tab."
-msgstr "引用在“列表源”标签页中管理的本地 .txt 或远程 URL 列表。"
+msgid "Reference a local .txt or remote URL list managed in the IP & Domain Lists tab."
+msgstr "引用在“IP / 域名列表”标签页中管理的本地 .txt 或远程 URL 列表。"
 
 msgid "Protocol"
 msgstr "传输协议"
@@ -1102,8 +1102,8 @@ msgstr "请至少填写一个端口或端口范围（1–65535）。"
 msgid "Enter at least one valid domain name."
 msgstr "请至少填写一个合法域名。"
 
-msgid "Please create a list source in the \"List Sources\" tab first."
-msgstr "请先在“列表源”标签页中创建一个列表源。"
+msgid "Please create a list in the \"IP & Domain Lists\" tab first."
+msgstr "请先在“IP / 域名列表”标签页中创建一个列表。"
 
 msgid "Edit Traffic Rule: %s"
 msgstr "编辑流量规则: %s"
@@ -1282,8 +1282,8 @@ msgstr "%s / %s 直接传输上限"
 msgid "Content exceeds the 256 KiB inline transfer limit. Use \"Upload .txt File\" instead."
 msgstr "内容超过 256 KiB 直接传输上限，请使用“上传 .txt 文件”。"
 
-msgid "Edit List: %s"
-msgstr "编辑列表: %s"
+msgid "Edit List Content: %s"
+msgstr "编辑列表内容: %s"
 
 msgid "Enter one domain per line (plain domain, hosts \"0.0.0.0 domain\", or Adblock \"||domain^\"). Comments beginning with \"#\", \";\", or \"//\" are supported."
 msgstr "每行填写一条域名（支持纯域名、hosts 格式 \"0.0.0.0 domain\" 或 Adblock 格式 \"||domain^\"）；支持 \"#\"、\";\" 或 \"//\" 注释。"
@@ -1304,10 +1304,10 @@ msgid "Domain List"
 msgstr "域名列表"
 
 msgid "Local File"
-msgstr "本地配置"
+msgstr "本地文件"
 
 msgid "Remote URL"
-msgstr "远程订阅源 (URL)"
+msgstr "远程 URL"
 
 msgid "Auto (IPv4 + IPv6)"
 msgstr "自动识别 (IPv4 + IPv6)"
@@ -1327,26 +1327,26 @@ msgstr "文件名"
 msgid "Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt."
 msgstr "存储于 /etc/nimbus/lists/local/，例如 custom_direct.txt。"
 
-msgid "Source URL"
-msgstr "远程源地址 (URL)"
+msgid "List URL"
+msgstr "列表 URL"
 
 msgid "Fetch via Proxy"
 msgstr "通过代理拉取"
 
-msgid "Source name is required."
-msgstr "必须填写列表源名称。"
+msgid "List name is required."
+msgstr "必须填写列表名称。"
 
 msgid "Filename must match ^[A-Za-z0-9._-]+\\.txt$ (no path separators or \"..\")."
 msgstr "文件名必须匹配 ^[A-Za-z0-9._-]+\\.txt$（禁止路径分隔符或 \"..\"）。"
 
-msgid "Remote source requires a valid http:// or https:// URL."
-msgstr "远程列表源必须提供合法的 http:// 或 https:// 地址。"
+msgid "Remote list requires a valid http:// or https:// URL."
+msgstr "远程列表必须提供合法的 http:// 或 https:// 地址。"
 
-msgid "Edit List Source: %s"
-msgstr "编辑列表源: %s"
+msgid "Edit List: %s"
+msgstr "编辑列表: %s"
 
-msgid "Add List Source"
-msgstr "新建列表源"
+msgid "Add List"
+msgstr "添加列表"
 
 msgid "Content Format"
 msgstr "内容格式"
@@ -1358,16 +1358,16 @@ msgid "failed"
 msgstr "失败"
 
 msgid "Remote list update finished: %d updated, %d unchanged, %d failed, kernel sets hot-reloaded."
-msgstr "远程列表源更新结束：%d 个已更新，%d 个无变化，%d 个失败，内核集合已热更新。"
+msgstr "远程列表更新结束：%d 个已更新，%d 个无变化，%d 个失败，内核集合已热更新。"
 
 msgid "Remote list update finished: %d updated, %d unchanged, %d failed."
-msgstr "远程列表源更新结束：%d 个已更新，%d 个无变化，%d 个失败。"
+msgstr "远程列表更新结束：%d 个已更新，%d 个无变化，%d 个失败。"
 
-msgid "Delete List Source"
-msgstr "删除列表源"
+msgid "Delete List"
+msgstr "删除列表"
 
-msgid "Delete list source \"%s\" and its associated file/cache?"
-msgstr "确认删除列表源“%s”及其关联的本地文件/缓存吗？"
+msgid "Delete list \"%s\" and its associated file/cache?"
+msgstr "确认删除列表“%s”及其关联的本地文件/缓存吗？"
 
 msgid "Save Schedule"
 msgstr "保存计划"
@@ -1376,7 +1376,7 @@ msgid "Remote List Auto-Update"
 msgstr "远程列表自动更新"
 
 msgid "Auto Update Remote Lists"
-msgstr "定时自动更新远程列表源"
+msgstr "自动更新远程列表"
 
 msgid "Cron Schedule"
 msgstr "定时计划 (Cron)"
@@ -1384,17 +1384,14 @@ msgstr "定时计划 (Cron)"
 msgid "Standard 5-field cron expression, e.g. 30 4 * * *."
 msgstr "标准 5 段 Cron 表达式，例如 30 4 * * *。"
 
-msgid "Add Source"
-msgstr "新建列表源"
-
-msgid "Update All Remote Sources"
-msgstr "更新全部远程源"
+msgid "Update All Remote Lists"
+msgstr "更新全部远程列表"
 
 msgid "Updating..."
 msgstr "正在更新..."
 
-msgid "Target"
-msgstr "来源 / 文件"
+msgid "File / URL"
+msgstr "文件 / URL"
 
 msgid "Entries & File"
 msgstr "条目与文件信息"
@@ -1402,8 +1399,8 @@ msgstr "条目与文件信息"
 msgid "Used By"
 msgstr "引用规则"
 
-msgid "No list sources configured."
-msgstr "暂无列表源配置。"
+msgid "No IP / domain lists configured."
+msgstr "暂无 IP / 域名列表。"
 
 msgid "Not cached / missing"
 msgstr "未缓存 / 文件不存在"
@@ -1420,14 +1417,14 @@ msgstr "立即更新"
 msgid "Meta"
 msgstr "元数据"
 
-msgid "List Sources (.txt)"
-msgstr "列表源管理 (.txt)"
+msgid "IP & Domain Lists (.txt)"
+msgstr "IP / 域名列表 (.txt)"
 
 msgid "Nimbus Access Control"
 msgstr "Nimbus 访问控制"
 
-msgid "Pure kernel-plane traffic rules, LAN device control, and IP/domain list sources powered by nftables and dnsmasq — zero sing-box config injection or restarts."
-msgstr "基于 nftables 与 dnsmasq 的纯内核态流量分流与黑白名单访问控制，统一管理 IP、端口、域名、局域网设备与列表源，零 sing-box 配置注入、零进程重启。"
+msgid "Pure kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box config injection or restarts."
+msgstr "基于 nftables 与 dnsmasq 的纯内核态流量分流与黑白名单访问控制，统一管理 IP、端口、域名、局域网设备与 IP / 域名列表，零 sing-box 配置注入、零进程重启。"
 
 msgid "Discard Unsaved Changes"
 msgstr "放弃未保存的更改"

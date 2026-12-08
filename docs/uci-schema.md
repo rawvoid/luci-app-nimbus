@@ -10,7 +10,7 @@
 - **命名规范**：全部使用 `snake_case`。
 - **数据边界**：
   - `/etc/config/nimbus` 仅保存用户配置。
-  - `/etc/nimbus/composers/<filename>`（权限 `0600`）保存多套编排配置（`config composer`）的结构化配置蓝图（各节点源的提取规则、出站组、手动出站、自定义入站、DNS、路由规则、规则集与顶层复写 JSON），避免将多行嵌套 JSON 塞入 UCI。
+  - `/etc/nimbus/composers/<filename>`（权限 `0600`）保存多套编排配置（`config composer`）的结构化配置蓝图（各节点源的提取规则、出站组、手动出站、自定义入站、DNS、路由规则、规则集与顶层覆写 JSON），避免将多行嵌套 JSON 塞入 UCI。
   - `/etc/nimbus/profiles/<filename>` 存放所有远程订阅与本地 JSON 文件（`config profile`）：任意条目均可作为编排配置的节点提取源；勾选 `as_config='1'` 的条目还可以直接作为 `global.active_profile` 独立运行。
   - 运行期上下文（状态机阶段、生效端口/网卡、访问控制统计摘要、探测到的 API 入口摘要、`warnings` 与 `last_error`）统一存于 `/var/run/nimbus/state.json`（权限 `0600`，严禁存储明文 API `secret`）；真实 `sing-box` 进程号由 `supervisor.uc` 维护于 `/var/run/nimbus/sing-box.pid`。
   - 访问控制（Access Control）100% 运行于内核数据面（`table inet nimbus` + `dnsmasq` 动态分流/拦截），**完全不改写用户态 `sing-box` 规则**。
@@ -134,7 +134,7 @@
 
 ---
 
-### 2.8 `config list_source`（多实例：批量列表源仓库，支持 IP 源与域名源）
+### 2.8 `config list_source`（多实例：IP / 域名列表，前端展示为「IP / 域名列表」）
 
 每个列表源明确指定 `format`（`'ip'` 或 `'domain'`），供 `access_rule`（`match_type='list'`）按任意优先级顺序引用。支持空行及 `#`/`//`/`;` 注释清洗。
 

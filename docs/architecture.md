@@ -169,7 +169,7 @@
 | 路径 | 介质 | 内容 | 读写策略 |
 | :--- | :--- | :--- | :--- |
 | `/etc/config/nimbus` | Flash | UCI 用户配置 | 仅用户修改配置时写入；不存放动态状态 |
-| `/etc/nimbus/composers/` | Flash | 多套编排配置蓝图 `<filename>`（权限 `0600`，含手动出站/复写 JSON 与各订阅源提取策略） | 经 `sing-box check` 预校验且内容变化时单次原子替换 |
+| `/etc/nimbus/composers/` | Flash | 多套编排配置蓝图 `<filename>`（权限 `0600`，含手动出站/覆写 JSON 与各订阅源提取策略） | 经 `sing-box check` 预校验且内容变化时单次原子替换 |
 | `/etc/nimbus/profiles/` | Flash | 远程订阅与本地只读 JSON 文件（任意条目均可被编排提取节点；启用 `as_config='1'` 者可直接作为 `active_profile` 独立运行） | 订阅更新在 `/tmp` 按 `as_config` 及当前生效配置引用情况预校验通过且 `SHA256` 变化时原子替换 |
 | `/etc/nimbus/lists/local/` | Flash | 多个独立本地列表源 `.txt` 文件（支持 IP/CIDR 或域名格式） | 用户保存并通过格式校验且内容变化后原子写入 |
 | `/etc/nimbus/lists/cache/` | Flash | 远程列表源离线缓存 `<section_id>.txt` | `curl -z` 增量拉取，校验通过且 `SHA256` 变化时原子替换；上次更新时间直接读 `mtime` |

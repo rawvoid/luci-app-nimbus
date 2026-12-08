@@ -140,7 +140,7 @@
 - 7 个 LuCI 页面视图（`luci-app-nimbus/htdocs/luci-static/resources/view/nimbus/`）：
   - `overview.js`：运行状态卡片（含 `lockdown` 醒目告警与 `dns.mode='dnsmasq_singbox'` 本机解析恢复提示）、启停/重载按钮、真实进程 PID/运行时长/RSS 内存、生效模式与入站来源、访问控制概览与实时流量计数器、**原生 `sing-box API` Dashboard/Remote Control 卡片与 `clash_api` 快捷入口**（点击复制配置时按需调用 `api_secret`）、诊断警告区
   - `settings.js`：全局设置、数据面与策略路由参数、DNS 托管
-  - `access.js`：纯内核态三分栏访问控制视图（有序流量规则 `IP / 端口 / IP+端口 / 域名 / 列表源` + `直连 / 代理 / 阻断`、局域网设备分流与禁网控制带 `getHostHints` 在线主机填充、支持 `ip` 与 `domain` 双格式的本地/远程 `.txt` 列表源热更新）
+  - `access.js`：纯内核态三分栏访问控制视图（有序流量规则 `IP / 端口 / IP+端口 / 域名 / IP / 域名列表` + `直连 / 代理 / 阻断`、局域网设备分流与禁网控制带 `getHostHints` 在线主机填充、支持 `ip` 与 `domain` 双格式的本地/远程 `.txt` IP / 域名列表热更新）
   - `subscriptions.js`：纯 RPC 驱动的订阅与本地 JSON 文件管理、在线编辑器、上传导入与立即拉取
   - `config.js` + `composer.js`：多套 `sing-box` 编排配置与独立配置实时合成预览校验
   - `core.js`：本机架构/磁盘空间/已安装版本卡片、GitHub 仓库/通道/镜像设置、检查更新、GitHub 一键下载安装与本地上传安装、轮询进度条

@@ -50,7 +50,7 @@ function formatMatchType(mtype) {
 		'port': _('Port / Range'),
 		'ip_port': _('IP + Port'),
 		'domain': _('Domain Suffix'),
-		'list': _('List Source')
+		'list': _('IP / Domain List')
 	};
 	return map[mtype] || mtype || '-';
 }
@@ -316,7 +316,7 @@ return view.extend({
 			var tabs = [
 				{ id: 'rules', label: _('Traffic Rules (%d)').format(rulesCount) },
 				{ id: 'devices', label: _('LAN Devices (%d)').format(devCount) },
-				{ id: 'sources', label: _('List Sources (%d)').format(srcCount) }
+				{ id: 'sources', label: _('IP & Domain Lists (%d)').format(srcCount) }
 			];
 			dom.content(tabMenu, tabs.map(function(t) {
 				var isAct = (t.id === activeTab);
@@ -361,7 +361,7 @@ return view.extend({
 				E('option', { 'value': 'port', 'selected': r.match_type === 'port' ? 'selected' : null }, _('Port / Port Range')),
 				E('option', { 'value': 'ip_port', 'selected': r.match_type === 'ip_port' ? 'selected' : null }, _('IP + Port (AND)')),
 				E('option', { 'value': 'domain', 'selected': r.match_type === 'domain' ? 'selected' : null }, _('Domain Suffix (dnsmasq)')),
-				E('option', { 'value': 'list', 'selected': r.match_type === 'list' ? 'selected' : null }, _('List Source (.txt)'))
+				E('option', { 'value': 'list', 'selected': r.match_type === 'list' ? 'selected' : null }, _('IP / Domain List (.txt)'))
 			]);
 			var policySelect = E('select', { 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'bypass', 'selected': (r.policy || 'bypass') === 'bypass' ? 'selected' : null }, _('Bypass (Direct)')),
@@ -403,7 +403,7 @@ return view.extend({
 							'selected': r.list_id === s.id ? 'selected' : null
 						}, '%s [%s]'.format(s.name || s.id, fmtTag));
 					})
-					: [ E('option', { 'value': '' }, _('-- No List Sources Available --')) ]
+					: [ E('option', { 'value': '' }, _('-- No IP / Domain Lists Available --')) ]
 			);
 
 			var protoHint = E('div', { 'class': 'cbi-value-description' });
@@ -424,9 +424,9 @@ return view.extend({
 				_('Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below.')
 			);
 			var listRow = cbiRow(
-				_('List Source'),
+				_('IP / Domain List'),
 				listSelect,
-				_('Reference a local .txt or remote URL list managed in the List Sources tab.')
+				_('Reference a local .txt or remote URL list managed in the IP & Domain Lists tab.')
 			);
 			var protoRow = cbiRow(_('Protocol'), [ protoSelect, protoHint ]);
 
@@ -520,7 +520,7 @@ return view.extend({
 					return;
 				}
 				if (mtype === 'list' && !listSelect.value) {
-					errBox.show(_('Please create a list source in the "List Sources" tab first.'));
+					errBox.show(_('Please create a list in the "IP & Domain Lists" tab first.'));
 					return;
 				}
 
@@ -1032,7 +1032,7 @@ return view.extend({
 			]);
 		}
 
-		// ---------------- Tab 3: List Sources ----------------
+		// ---------------- Tab 3: IP & Domain Lists ----------------
 
 		function showInvalidUploadModal(filename, res) {
 			ui.showModal(_('Validation Failed: %s').format(filename), [
@@ -1156,7 +1156,7 @@ return view.extend({
 					});
 				});
 
-				ui.showModal(_('Edit List: %s').format(src.filename), [
+				ui.showModal(_('Edit List Content: %s').format(src.filename), [
 					E('div', { 'class': 'cbi-section-descr' }, isDomain
 						? _('Enter one domain per line (plain domain, hosts "0.0.0.0 domain", or Adblock "||domain^"). Comments beginning with "#", ";", or "//" are supported.')
 						: _('Enter one IPv4, IPv6, or CIDR range per line. Comments beginning with "#", ";", or "//" are supported.')),
@@ -1235,7 +1235,7 @@ return view.extend({
 				fileInput,
 				_('Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt.')
 			);
-			var urlRow = cbiRow(_('Source URL'), urlInput);
+			var urlRow = cbiRow(_('List URL'), urlInput);
 			var viaProxyRow = cbiRow(
 				_('Fetch via Proxy'),
 				E('div', { 'class': 'cbi-checkbox' }, [ viaProxyCb, E('label', { 'for': 'nimbus-src-via-proxy' }) ]),
@@ -1265,7 +1265,7 @@ return view.extend({
 				var url = urlInput.value.trim();
 
 				if (!name) {
-					errBox.show(_('Source name is required.'));
+					errBox.show(_('List name is required.'));
 					return;
 				}
 				if (ltype === 'local' && !isValidListFilename(fname)) {
@@ -1273,7 +1273,7 @@ return view.extend({
 					return;
 				}
 				if (ltype === 'url' && !isHttpUrl(url)) {
-					errBox.show(_('Remote source requires a valid http:// or https:// URL.'));
+					errBox.show(_('Remote list requires a valid http:// or https:// URL.'));
 					return;
 				}
 
@@ -1304,7 +1304,7 @@ return view.extend({
 				});
 			});
 
-			ui.showModal(isEdit ? _('Edit List Source: %s').format(s.name || s.id) : _('Add List Source'), [
+			ui.showModal(isEdit ? _('Edit List: %s').format(s.name || s.id) : _('Add List'), [
 				errBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
 					cbiRow(_('Name'), nameInput),
@@ -1366,8 +1366,8 @@ return view.extend({
 
 		function deleteSource(src) {
 			confirmAndDelete(
-				_('Delete List Source'),
-				_('Delete list source "%s" and its associated file/cache?').format(src.name || src.id),
+				_('Delete List'),
+				_('Delete list "%s" and its associated file/cache?').format(src.name || src.id),
 				function() { return nimbusApi.listDelete(src.id); }
 			);
 		}
@@ -1420,13 +1420,13 @@ return view.extend({
 					'class': 'btn cbi-button cbi-button-add',
 					'disabled': busy ? 'disabled' : null,
 					'click': function() { openSourceModal(null); }
-				}, _('Add Source')),
+				}, _('Add List')),
 				E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-action',
 					'disabled': (busy || !hasUrl) ? 'disabled' : null,
 					'click': function() { runListUpdate(''); }
-				}, _('Update All Remote Sources'))
+				}, _('Update All Remote Lists'))
 			];
 			if (busy)
 				createBtns.push(E('span', { 'class': 'spinning' }, _('Updating...')));
@@ -1437,7 +1437,7 @@ return view.extend({
 				E('th', { 'class': 'th' }, _('Format')),
 				E('th', { 'class': 'th' }, _('Type')),
 				E('th', { 'class': 'th' }, _('Status')),
-				E('th', { 'class': 'th' }, _('Target')),
+				E('th', { 'class': 'th' }, _('File / URL')),
 				E('th', { 'class': 'th' }, _('Entries & File')),
 				E('th', { 'class': 'th' }, _('Used By')),
 				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
@@ -1446,7 +1446,7 @@ return view.extend({
 
 			if (sources.length === 0) {
 				rows.push(E('tr', { 'class': 'tr placeholder' }, [
-					E('td', { 'class': 'td center', 'colspan': '8' }, E('em', {}, _('No list sources configured.')))
+					E('td', { 'class': 'td center', 'colspan': '8' }, E('em', {}, _('No IP / domain lists configured.')))
 				]));
 			} else {
 				sources.forEach(function(src) {
@@ -1526,7 +1526,7 @@ return view.extend({
 						E('td', { 'class': 'td', 'data-title': _('Status') }, src.enabled !== false
 							? E('span', { 'class': 'label' }, _('Enabled'))
 							: E('em', {}, _('Disabled'))),
-						E('td', { 'class': 'td', 'data-title': _('Target') }, targetEl),
+						E('td', { 'class': 'td', 'data-title': _('File / URL') }, targetEl),
 						E('td', { 'class': 'td', 'data-title': _('Entries & File') }, statsEl),
 						E('td', { 'class': 'td', 'data-title': _('Used By') }, E('small', {}, usedByText)),
 						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, actBtns))
@@ -1539,7 +1539,7 @@ return view.extend({
 				tabErrBox.el,
 				scheduleNode,
 				E('div', { 'class': 'cbi-section cbi-tblsection' }, [
-					E('h4', {}, _('List Sources (.txt)')),
+					E('h4', {}, _('IP & Domain Lists (.txt)')),
 					E('div', { 'class': 'cbi-section-descr' },
 						_('Manage local or remote IP/CIDR and domain list files referenced by traffic rules. Updates hot-reload nftables/dnsmasq without restarting sing-box.')),
 					E('table', { 'class': 'table cbi-section-table' }, [
@@ -1571,7 +1571,7 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Nimbus Access Control')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('Pure kernel-plane traffic rules, LAN device control, and IP/domain list sources powered by nftables and dnsmasq — zero sing-box config injection or restarts.')),
+				_('Pure kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box config injection or restarts.')),
 			bannerBox,
 			E('div', {}, [
 				tabMenu,

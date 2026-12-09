@@ -536,6 +536,15 @@ msgstr ""
 msgid "Tag is required when enabled."
 msgstr ""
 
+msgid "Type is required."
+msgstr ""
+
+msgid "Tag is required."
+msgstr ""
+
+msgid "Tag \"%s\" already exists."
+msgstr ""
+
 msgid "Action"
 msgstr ""
 
@@ -2349,9 +2358,6 @@ msgid "Clash Mode"
 msgstr ""
 
 msgid "Destination Port"
-msgstr ""
-
-msgid "Disabled rule set: %s"
 msgstr ""
 
 msgid "Domain Keyword"

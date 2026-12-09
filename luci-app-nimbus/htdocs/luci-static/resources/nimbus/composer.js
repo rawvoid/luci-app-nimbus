@@ -799,25 +799,11 @@ function renderWorkspace(opts) {
 		return out;
 	}
 
-	function getRuleSetMap() {
-		var map = {};
-		draft.rule_sets.forEach(function(rs) {
-			if (!rs || !rs.tag)
-				return;
-			if (!map[rs.tag] || rs.enabled !== false)
-				map[rs.tag] = rs;
-		});
-		return map;
-	}
-
-	function getEnabledRuleSetTags() {
+	function getRuleSetTags() {
 		var tags = [];
-		var seen = {};
 		draft.rule_sets.forEach(function(rs) {
-			if (rs && rs.enabled !== false && rs.tag && !seen[rs.tag]) {
-				seen[rs.tag] = true;
+			if (rs && rs.tag && tags.indexOf(rs.tag) < 0)
 				tags.push(rs.tag);
-			}
 		});
 		return tags;
 	}
@@ -830,8 +816,6 @@ function renderWorkspace(opts) {
 				return;
 			seen[rs.tag] = true;
 			var lbl = rs.remark ? '%s (%s)'.format(rs.tag, rs.remark) : rs.tag;
-			if (rs.enabled === false)
-				lbl += ' [' + _('Disabled') + ']';
 			out.push({ value: rs.tag, label: lbl });
 		});
 		snippets.normalizeStringList(selectedTags).forEach(function(tag) {
@@ -917,32 +901,19 @@ function renderWorkspace(opts) {
 		if (refs.length === 0)
 			return summary;
 
-		var rsMap = getRuleSetMap();
-		var missing = [];
-		var disabled = [];
-		refs.forEach(function(tag) {
-			var rs = rsMap[tag];
-			if (!rs)
-				missing.push(tag);
-			else if (rs.enabled === false && rule.enabled !== false)
-				disabled.push(tag);
+		var definedTags = getRuleSetTags();
+		var missing = refs.filter(function(tag) {
+			return definedTags.indexOf(tag) < 0;
 		});
-
-		if (missing.length === 0 && disabled.length === 0)
+		if (missing.length === 0)
 			return summary;
 
-		var nodes = [ E('span', {}, summary) ];
-		if (missing.length > 0) {
-			nodes.push(E('br'));
-			nodes.push(E('span', { 'class': 'label warning' },
-				_('Missing rule set: %s').format(missing.join(', '))));
-		}
-		if (disabled.length > 0) {
-			nodes.push(E('br'));
-			nodes.push(E('span', { 'class': 'label warning' },
-				_('Disabled rule set: %s').format(disabled.join(', '))));
-		}
-		return nodes;
+		return [
+			E('span', {}, summary),
+			E('br'),
+			E('span', { 'class': 'label warning' },
+				_('Missing rule set: %s').format(missing.join(', ')))
+		];
 	}
 
 	function getGroupsUsingNodeSet(nodeSetId, isSetEnabled) {
@@ -2232,8 +2203,11 @@ function renderWorkspace(opts) {
 			};
 		}
 
+		var hasEnabled = !cfg.hideEnabled;
 		var errBox = nimbusApi.createErrBox();
-		var enabledCb = E('input', { 'id': 'nimbus-item-enabled', 'type': 'checkbox', 'checked': item.enabled !== false ? 'checked' : null });
+		var enabledCb = hasEnabled
+			? E('input', { 'id': 'nimbus-item-enabled', 'type': 'checkbox', 'checked': item.enabled !== false ? 'checked' : null })
+			: null;
 		var typeCombo = snippets.createComboInput(item.type || '', cfg.typeSuggestions, null);
 		var formatCombo = cfg.showFormat
 			? snippets.createComboInput(item.format || '', cfg.formatSuggestions, null)
@@ -2334,24 +2308,29 @@ function renderWorkspace(opts) {
 				}
 				var itype = typeCombo.getValue();
 				var itag = tagInput.value.trim();
-				if (enabledCb.checked) {
+				if (!hasEnabled || enabledCb.checked) {
 					if (!itype) {
-						errBox.show(_('Type is required when enabled.'));
+						errBox.show(hasEnabled ? _('Type is required when enabled.') : _('Type is required.'));
 						return;
 					}
 					if (!itag) {
-						errBox.show(_('Tag is required when enabled.'));
+						errBox.show(hasEnabled ? _('Tag is required when enabled.') : _('Tag is required.'));
 						return;
 					}
 				}
+				if (cfg.uniqueTag && itag && cfg.list.some(function(other, i) { return i !== cfg.editIndex && other && other.tag === itag; })) {
+					errBox.show(_('Tag "%s" already exists.').format(itag));
+					return;
+				}
 				var saved = {
 					id: item.id || snippets.makeId(cfg.idPrefix),
-					enabled: enabledCb.checked,
 					type: itype,
 					tag: itag,
 					remark: remarkInput.value.trim(),
 					config: parsedCfg.value
 				};
+				if (hasEnabled)
+					saved.enabled = enabledCb.checked;
 				if (cfg.showFormat)
 					saved.format = (itype === 'inline') ? '' : formatCombo.getValue();
 
@@ -2365,16 +2344,17 @@ function renderWorkspace(opts) {
 			}
 		}, _('Save'));
 
-		var formRows = [
-			E('div', { 'class': 'cbi-value' }, [
+		var formRows = [];
+		if (hasEnabled) {
+			formRows.push(E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-enabled' }, _('Enabled')),
 				E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-item-enabled' }) ]))
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Type')),
-				E('div', { 'class': 'cbi-value-field' }, typeHintEl ? [ typeCombo.container, typeHintEl ] : typeCombo.container)
-			])
-		];
+			]));
+		}
+		formRows.push(E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, _('Type')),
+			E('div', { 'class': 'cbi-value-field' }, typeHintEl ? [ typeCombo.container, typeHintEl ] : typeCombo.container)
+		]));
 		if (formatRow)
 			formRows.push(formatRow);
 		formRows.push(
@@ -2771,7 +2751,7 @@ function renderWorkspace(opts) {
 				}
 				var resolvedCfg = snippets.resolveRuleSetSnippetConfig(
 					resolveSnippetTags(found.config || {}),
-					getEnabledRuleSetTags()
+					getRuleSetTags()
 				);
 				var nextSplit = snippets.splitRuleConfig(resolvedCfg, scope);
 				var keepEmptyRuleSet = !nextSplit.isLogical &&
@@ -3910,6 +3890,8 @@ function renderWorkspace(opts) {
 						editIndex: null,
 						defaultType: 'remote',
 						typeSuggestions: snippets.RULE_SET_TYPES,
+						hideEnabled: true,
+						uniqueTag: true,
 						showFormat: true,
 						formatSuggestions: snippets.RULE_SET_FORMATS,
 						snippets: snippets.RULE_SET_SNIPPETS,
@@ -3920,7 +3902,6 @@ function renderWorkspace(opts) {
 		]);
 
 		var rsHeadRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
-			E('th', { 'class': 'th' }, _('Enabled')),
 			E('th', { 'class': 'th' }, _('Tag')),
 			E('th', { 'class': 'th' }, _('Type')),
 			E('th', { 'class': 'th' }, _('Format')),
@@ -3933,35 +3914,22 @@ function renderWorkspace(opts) {
 
 		if (draft.rule_sets.length === 0) {
 			rsRows.push(E('tr', { 'class': 'tr placeholder' }, [
-				E('td', { 'class': 'td center', 'colspan': '8' }, E('em', {}, _('No rule sets defined.')))
+				E('td', { 'class': 'td center', 'colspan': '7' }, E('em', {}, _('No rule sets defined.')))
 			]));
 		} else {
 			draft.rule_sets.forEach(function(rs, idx) {
-				var cbId = 'nimbus-rs-en-' + idx;
-				var enCb = E('input', {
-					'id': cbId,
-					'type': 'checkbox',
-					'checked': rs.enabled !== false ? 'checked' : null,
-					'change': function() {
-						rs.enabled = enCb.checked;
-						markDirty();
-					}
-				});
-
 				var usedBy = rs.tag ? getRulesUsingRuleSet(rs.tag) : [];
 				var usedByNodes = [];
 				usedBy.forEach(function(u, uIdx) {
 					if (uIdx > 0)
 						usedByNodes.push(E('br'));
-					var activeRef = (rs.enabled !== false && u.enabled);
-					usedByNodes.push(activeRef
+					usedByNodes.push(u.enabled
 						? E('span', {}, [ E('strong', {}, u.prefix), u.suffix ])
 						: E('em', {}, u.label));
 				});
 				var usedByCell = usedByNodes.length > 0 ? E('small', {}, usedByNodes) : '-';
 
 				rsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
 					E('td', { 'class': 'td', 'data-title': _('Tag') }, E('code', {}, rs.tag || '-')),
 					E('td', { 'class': 'td', 'data-title': _('Type') }, rs.type || '-'),
 					E('td', { 'class': 'td', 'data-title': _('Format') }, rs.type === 'inline' ? '-' : (rs.format || '-')),
@@ -3981,6 +3949,8 @@ function renderWorkspace(opts) {
 									editIndex: idx,
 									defaultType: 'remote',
 									typeSuggestions: snippets.RULE_SET_TYPES,
+									hideEnabled: true,
+									uniqueTag: true,
 									showFormat: true,
 									formatSuggestions: snippets.RULE_SET_FORMATS,
 									snippets: snippets.RULE_SET_SNIPPETS,
@@ -4003,10 +3973,7 @@ function renderWorkspace(opts) {
 										return;
 									var removedTag = rs.tag;
 									draft.rule_sets.splice(idx, 1);
-									var stillDefined = removedTag && draft.rule_sets.some(function(other) {
-										return other && other.tag === removedTag;
-									});
-									if (removedTag && !stillDefined) {
+									if (removedTag) {
 										draft.dns.rules.forEach(function(r) {
 											var res = snippets.removeRuleSetRef(r.config, removedTag);
 											if (res.changed)

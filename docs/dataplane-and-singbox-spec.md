@@ -356,7 +356,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], node_sets: [...], config }`（`type` 为 `"selector"` 或 `"urltest"`；`node_sets` 为引用的 `node_sets[].id` 字符串数组，含 `"*"` 时自动包含全部已启用节点集）。
    - **`outbounds`**：数组，每项为手动出站 `{ id, enabled, type, tag, remark, config }`（如 `direct`、自建节点等）。
    - **`dns`**：对象 `{ final, strategy, extra, servers: [{ id, enabled, type, tag, remark, config }], rules: [{ id, enabled, remark, action, server, config }] }`。遵循新版 `sing-box` 规范：DNS 规则 `action` 对齐标准枚举（`route`、`evaluate`、`respond`、`route-options`、`reject`、`predefined`）。
-   - **`rule_sets`**：数组，每项为 `{ id, enabled, type, tag, format, remark, config }`（写入最终配置的 `route.rule_set`）。`type == "inline"` 时省略 `format`；`type == "remote"` 时使用 `http_client`。
+   - **`rule_sets`**：数组，每项为 `{ id, type, tag, format, remark, config }`（`tag` 须唯一，全部条目直接写入最终配置的 `route.rule_set`）。`type == "inline"` 时省略 `format`；`type == "remote"` 时使用 `http_client`。
    - **`route`**：对象 `{ final, default_domain_resolver, extra, rules: [{ id, enabled, remark, action, outbound, config }] }`。路由规则 `action` 对齐标准枚举（`route`、`route-options`、`bypass`、`reject`、`hijack-dns`、`sniff`、`resolve`）。
    - **`override`**：顶层自由 JSON 对象（用于 `services` 含 `api` 与 `hysteria-realm`、`experimental`、`endpoints`、`http_clients`、`ntp`、`certificate`、`certificate_providers`、`network_namespaces` 等）。在 Stage A 末尾、Stage B 之前按 **RFC 7396 JSON Merge Patch** 递归深度合并（`null` 值显式删除对应键，数组整体替换）。
 3. **多订阅出站提取与路由器防崩护栏**：

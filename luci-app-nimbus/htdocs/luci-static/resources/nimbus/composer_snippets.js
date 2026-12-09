@@ -1354,7 +1354,6 @@ function createStandardPreset() {
 		rule_sets: [
 			{
 				id: 'rs_geosite_private',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-private',
 				format: 'binary',
@@ -1369,7 +1368,6 @@ function createStandardPreset() {
 			},
 			{
 				id: 'rs_geosite_anthropic',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-anthropic',
 				format: 'binary',
@@ -1384,7 +1382,6 @@ function createStandardPreset() {
 			},
 			{
 				id: 'rs_geosite_openai',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-openai',
 				format: 'binary',
@@ -1399,7 +1396,6 @@ function createStandardPreset() {
 			},
 			{
 				id: 'rs_geosite_google',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-google',
 				format: 'binary',
@@ -1414,7 +1410,6 @@ function createStandardPreset() {
 			},
 			{
 				id: 'rs_geosite_apple',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-apple',
 				format: 'binary',
@@ -1429,7 +1424,6 @@ function createStandardPreset() {
 			},
 			{
 				id: 'rs_geosite_microsoft',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-microsoft',
 				format: 'binary',
@@ -1444,7 +1438,6 @@ function createStandardPreset() {
 			},
 			{
 				id: 'rs_geosite_cn',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-geolocation-cn',
 				format: 'binary',
@@ -1459,7 +1452,6 @@ function createStandardPreset() {
 			},
 			{
 				id: 'rs_geoip_cn',
-				enabled: true,
 				type: 'remote',
 				tag: 'geoip-cn',
 				format: 'binary',

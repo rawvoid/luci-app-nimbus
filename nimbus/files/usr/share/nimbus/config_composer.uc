@@ -416,7 +416,6 @@ function create_standard_preset() {
 		rule_sets: [
 			{
 				id: 'rs_geosite_private',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-private',
 				format: 'binary',
@@ -431,7 +430,6 @@ function create_standard_preset() {
 			},
 			{
 				id: 'rs_geosite_anthropic',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-anthropic',
 				format: 'binary',
@@ -446,7 +444,6 @@ function create_standard_preset() {
 			},
 			{
 				id: 'rs_geosite_openai',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-openai',
 				format: 'binary',
@@ -461,7 +458,6 @@ function create_standard_preset() {
 			},
 			{
 				id: 'rs_geosite_google',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-google',
 				format: 'binary',
@@ -476,7 +472,6 @@ function create_standard_preset() {
 			},
 			{
 				id: 'rs_geosite_apple',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-apple',
 				format: 'binary',
@@ -491,7 +486,6 @@ function create_standard_preset() {
 			},
 			{
 				id: 'rs_geosite_microsoft',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-microsoft',
 				format: 'binary',
@@ -506,7 +500,6 @@ function create_standard_preset() {
 			},
 			{
 				id: 'rs_geosite_cn',
-				enabled: true,
 				type: 'remote',
 				tag: 'geosite-geolocation-cn',
 				format: 'binary',
@@ -521,7 +514,6 @@ function create_standard_preset() {
 			},
 			{
 				id: 'rs_geoip_cn',
-				enabled: true,
 				type: 'remote',
 				tag: 'geoip-cn',
 				format: 'binary',
@@ -761,9 +753,14 @@ function normalize_typed_item(item, idx, prefix, opts) {
 	if (type(item) != 'object')
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('%s[%d] must be an object', label, idx));
 
-	let en = parse_bool(item.enabled, true, sprintf('%s[%d].enabled', label, idx));
-	if (!en.ok)
-		return en;
+	let has_enabled = (options.has_enabled !== false);
+	let en_val = true;
+	if (has_enabled) {
+		let en = parse_bool(item.enabled, true, sprintf('%s[%d].enabled', label, idx));
+		if (!en.ok)
+			return en;
+		en_val = en.value;
+	}
 
 	let cfg = parse_obj(item.config, sprintf('%s[%d].config', label, idx));
 	if (!cfg.ok)
@@ -794,30 +791,30 @@ function normalize_typed_item(item, idx, prefix, opts) {
 	if (exists(cfg.value, 'tag'))
 		delete cfg.value.tag;
 
-	if (en.value) {
+	if (en_val) {
+		let when_en = has_enabled ? ' when enabled' : '';
 		if (length(item_type) == 0)
-			return fail(common.ERR_VALIDATE_FAILED, sprintf('%s[%d].type is required when enabled', label, idx));
+			return fail(common.ERR_VALIDATE_FAILED, sprintf('%s[%d].type is required%s', label, idx, when_en));
 		if (options.allowed_types && index(options.allowed_types, item_type) < 0)
 			return fail(common.ERR_VALIDATE_FAILED,
 				sprintf('%s[%d].type "%s" must be one of: %s', label, idx, item_type, join(', ', options.allowed_types)));
 		if (length(item_tag) == 0)
-			return fail(common.ERR_VALIDATE_FAILED, sprintf('%s[%d].tag is required when enabled', label, idx));
+			return fail(common.ERR_VALIDATE_FAILED, sprintf('%s[%d].tag is required%s', label, idx, when_en));
 	} else if (options.allowed_types && length(item_type) > 0 && index(options.allowed_types, item_type) < 0) {
 		return fail(common.ERR_VALIDATE_FAILED,
 			sprintf('%s[%d].type "%s" must be one of: %s', label, idx, item_type, join(', ', options.allowed_types)));
 	}
 
-	return {
-		ok: true,
-		item: {
-			id: id_val,
-			enabled: en.value,
-			type: item_type,
-			tag: item_tag,
-			remark: rem_r.value,
-			config: cfg.value
-		}
+	let out = {
+		id: id_val,
+		type: item_type,
+		tag: item_tag,
+		remark: rem_r.value,
+		config: cfg.value
 	};
+	if (has_enabled)
+		out.enabled = en_val;
+	return { ok: true, item: out };
 }
 
 function normalize_rule_item(item, idx, prefix, target_key, label) {
@@ -1099,14 +1096,18 @@ function normalize_composer(raw) {
 
 	// rule_sets
 	let norm_rule_sets = [];
+	let seen_rs_tags = {};
 	if (exists(raw, 'rule_sets') && raw.rule_sets != null) {
 		if (type(raw.rule_sets) != 'array')
 			return fail(common.ERR_VALIDATE_FAILED, 'composer.rule_sets must be an array');
 		for (let i = 0; i < length(raw.rule_sets); i++) {
 			let rs_raw = raw.rule_sets[i];
-			let base = normalize_typed_item(rs_raw, i, 'rs', { label: 'composer.rule_sets' });
+			let base = normalize_typed_item(rs_raw, i, 'rs', { label: 'composer.rule_sets', has_enabled: false });
 			if (!base.ok)
 				return base;
+			if (exists(seen_rs_tags, base.item.tag))
+				return fail(common.ERR_VALIDATE_FAILED, sprintf('duplicate rule_sets tag "%s"', base.item.tag));
+			seen_rs_tags[base.item.tag] = true;
 
 			let raw_fmt = pick_str(rs_raw.format, base.item.config.format, '');
 			let fmt_r = parse_str(raw_fmt, '', sprintf('composer.rule_sets[%d].format', i));
@@ -1116,13 +1117,8 @@ function normalize_composer(raw) {
 				delete base.item.config.format;
 
 			push(norm_rule_sets, {
-				id: base.item.id,
-				enabled: base.item.enabled,
-				type: base.item.type,
-				tag: base.item.tag,
-				format: trim(fmt_r.value),
-				remark: base.item.remark,
-				config: base.item.config
+				...base.item,
+				format: trim(fmt_r.value)
 			});
 		}
 	}
@@ -1896,8 +1892,6 @@ function compose(uci_cfg, opts) {
 
 	let compiled_rule_sets = [];
 	for (let rs in comp.rule_sets) {
-		if (!rs.enabled)
-			continue;
 		let rsobj = {
 			...(rs.config || {}),
 			type: rs.type,
@@ -2335,14 +2329,17 @@ function import_from_singbox(raw_cfg) {
 				delete rsc.tag;
 				delete rsc.format;
 
-				if (length(rstype) > 0 && length(rstag) == 0) {
+				if (length(rstype) == 0) {
+					push(warnings, sprintf('route.rule_set[%d] ("%s") lacks "type" field and was skipped', i, rstag || '?'));
+					continue;
+				}
+				if (length(rstag) == 0) {
 					rstag = sprintf('rs-%d', length(comp.rule_sets) + 1);
 					push(warnings, sprintf('route.rule_set[%d] had no tag; assigned "%s"', i, rstag));
 				}
 
 				push(comp.rule_sets, {
 					id: sprintf('rs_%d', length(comp.rule_sets) + 1),
-					enabled: (length(rstype) > 0 && length(rstag) > 0),
 					type: rstype,
 					tag: rstag,
 					format: rsfmt,
@@ -2452,7 +2449,7 @@ function summarize_composer(uci_cfg, opts) {
 		inbounds: cnt_enabled(comp.inbounds),
 		dns_servers: cnt_enabled(comp.dns?.servers),
 		route_rules: cnt_enabled(comp.route?.rules),
-		rule_sets: cnt_enabled(comp.rule_sets)
+		rule_sets: length(comp.rule_sets || [])
 	};
 }
 

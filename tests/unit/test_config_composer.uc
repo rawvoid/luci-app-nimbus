@@ -549,7 +549,6 @@ custom_comp.outbound_groups = [
 custom_comp.rule_sets = [
 	{
 		id: 'rs_inline',
-		enabled: true,
 		type: 'inline',
 		tag: 'inline-cn',
 		format: 'source',
@@ -602,8 +601,39 @@ check(outb_list[0].tag == '🚀 Proxy' && !exists(outb_list[0], 'default') &&
 	outb_list[3].tag == '🎯 Direct' && outb_list[4].tag == '[A] HK-01' && outb_list[6].tag == '[B] HK-01' &&
 	length(outb_list) == 8,
 	'outbounds ordered [groups, manual, deduplicated node sets], overlapping same-sub split reuses [A] HK-01 without #2 cloning, and invalid selector.default pruned');
-check(!exists(full_build.composed_config.route.rule_set[0], 'format'),
-	'inline rule_set omits format field');
+check(!exists(full_build.composed_config.route.rule_set[0], 'format') &&
+	!exists(full_build.composed_config.route.rule_set[0], 'enabled'),
+	'inline rule_set omits format and enabled fields');
+let rs_dup_comp = cc.create_empty_composer();
+rs_dup_comp.rule_sets = [
+	{ id: 'rs_1', type: 'inline', tag: 'dup-rs', config: { rules: [] } },
+	{ id: 'rs_2', type: 'inline', tag: 'dup-rs', config: { rules: [] } }
+];
+let rs_dup_res = cc.normalize_composer(rs_dup_comp);
+check(!rs_dup_res.ok && index(rs_dup_res.error, 'duplicate rule_sets tag') >= 0,
+	'normalize_composer rejects duplicate rule_sets tag');
+let rs_notype_comp = cc.create_empty_composer();
+rs_notype_comp.rule_sets = [
+	{ id: 'rs_1', type: '', tag: 'no-type', config: {} }
+];
+let rs_notype_res = cc.normalize_composer(rs_notype_comp);
+check(!rs_notype_res.ok && rs_notype_res.error == 'composer.rule_sets[0].type is required',
+	'normalize_composer requires rule_sets type unconditionally');
+let rs_preset_norm = cc.normalize_composer(cc.create_standard_preset());
+check(rs_preset_norm.ok && !exists(rs_preset_norm.composer.rule_sets[0], 'enabled'),
+	'normalized rule_sets entry omits enabled field');
+let rs_imp = cc.import_from_singbox({
+	route: {
+		rule_set: [
+			{ tag: 'broken-rs' },
+			{ type: 'inline', tag: 'ok-rs', rules: [] }
+		]
+	}
+});
+check(rs_imp.ok && length(rs_imp.composer.rule_sets) == 1 &&
+	rs_imp.composer.rule_sets[0].tag == 'ok-rs' &&
+	!exists(rs_imp.composer.rule_sets[0], 'enabled'),
+	'import_from_singbox skips rule_set missing type and omits enabled');
 check(length(filter(full_build.context.warnings, (w) => index(w, 'NonExistentDefault') >= 0)) == 1 &&
 	length(filter(full_build.context.warnings, (w) => index(w, 'missing UCI profile section') >= 0)) == 1,
 	'compose emits warnings for pruned selector default and missing UCI profile section');

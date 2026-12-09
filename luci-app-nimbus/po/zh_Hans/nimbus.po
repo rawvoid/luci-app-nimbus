@@ -541,6 +541,15 @@ msgstr "启用时必须指定类型。"
 msgid "Tag is required when enabled."
 msgstr "启用时必须指定 Tag。"
 
+msgid "Type is required."
+msgstr "必须指定类型。"
+
+msgid "Tag is required."
+msgstr "必须指定 Tag。"
+
+msgid "Tag \"%s\" already exists."
+msgstr "Tag “%s” 已存在。"
+
 msgid "Action"
 msgstr "动作"
 
@@ -2355,9 +2364,6 @@ msgstr "Clash 模式"
 
 msgid "Destination Port"
 msgstr "目标端口"
-
-msgid "Disabled rule set: %s"
-msgstr "已禁用规则集：%s"
 
 msgid "Domain Keyword"
 msgstr "域名关键词"

@@ -892,13 +892,15 @@ function renderWorkspace(opts) {
 			(Array.isArray(list) ? list : []).forEach(function(r, idx) {
 				var refs = snippets.extractRuleSetRefs(r && r.config);
 				if (refs.indexOf(t) >= 0) {
-					var label = r.remark
-						? '%s: %s'.format(prefix, r.remark)
-						: '%s #%d'.format(prefix, idx + 1);
+					var suffix = r.remark
+						? ': %s'.format(r.remark)
+						: ' #%d'.format(idx + 1);
 					used.push({
 						scope: scope,
 						index: idx,
-						label: label,
+						prefix: prefix,
+						suffix: suffix,
+						label: prefix + suffix,
 						enabled: r.enabled !== false
 					});
 				}
@@ -3950,13 +3952,13 @@ function renderWorkspace(opts) {
 				var usedByNodes = [];
 				usedBy.forEach(function(u, uIdx) {
 					if (uIdx > 0)
-						usedByNodes.push(' ');
+						usedByNodes.push(E('br'));
 					var activeRef = (rs.enabled !== false && u.enabled);
 					usedByNodes.push(activeRef
-						? E('span', { 'class': 'label' }, u.label)
+						? E('span', {}, [ E('strong', {}, u.prefix), u.suffix ])
 						: E('em', {}, u.label));
 				});
-				var usedByCell = usedByNodes.length > 0 ? usedByNodes : '-';
+				var usedByCell = usedByNodes.length > 0 ? E('small', {}, usedByNodes) : '-';
 
 				rsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),

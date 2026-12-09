@@ -107,6 +107,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 | 工具栏内独立 `<select>` 被拉满整行 | Vantage `.vt-main select` 全局设为 `width: 100%` | 行内工具栏 `<select>` 可设 `width:auto;` |
 | 多行代码/JSON `<textarea>` 宽度受限 | Bootstrap 默认将通用 `<textarea>` 设为 `width: 210px`，Vantage 表单区域受 `--field-max`（`360px`）约束 | 代码/JSON/日志 `<textarea>` 使用 `.cbi-input-textarea` 并设 `width:100%;` |
 | `.cbi-value-field` 内纯文本/只读内容偏上不居中 | Vantage 仅对 `.cbi-value-field > div:not([class])` 启用 `min-height: var(--ctl-h); display: flex; align-items: center;` | 只读文本、行内元素组合及 `.control-group` 在 `.cbi-value-field` 内统一包一层无类 `<div>` |
+| `.label` 展示长文案时换行溢出边框且上下紧贴 | Vantage 将 `.label` 固定为 `height: 22px`（未设 `white-space: nowrap` 且无纵向外边距），Bootstrap 则强制 `white-space: nowrap` 并转为全大写 | `.label` 仅用于简短单行状态徽标；规则引用、备注列表等长文本改用 `<small>` 内行内元素（`<strong>`、`<span>`、`<em>`）配合 `<br>` 渲染 |
 
 ---
 

@@ -6,6 +6,11 @@ var idSeq = 0;
 
 var DEFAULT_PROXY_TAG = '🚀 Proxy';
 var DEFAULT_AUTO_TAG = '⚡ Auto';
+var DEFAULT_ANTHROPIC_TAG = '🤖 Anthropic';
+var DEFAULT_OPENAI_TAG = '💬 OpenAI';
+var DEFAULT_GOOGLE_TAG = '🔍 Google';
+var DEFAULT_APPLE_TAG = '🍎 Apple';
+var DEFAULT_MICROSOFT_TAG = '🪟 Microsoft';
 var DEFAULT_DIRECT_TAG = '🎯 Direct';
 
 var INBOUND_TYPES = [
@@ -412,7 +417,7 @@ var DNS_RULE_SNIPPETS = [
 		server: 'dns-direct',
 		remark: _('China domains direct'),
 		config: {
-			rule_set: [ 'geosite-cn' ]
+			rule_set: [ 'geosite-geolocation-cn' ]
 		}
 	},
 	{
@@ -488,7 +493,7 @@ var ROUTE_RULE_SNIPPETS = [
 		outbound: DEFAULT_DIRECT_TAG,
 		remark: _('Rule Set Direct'),
 		config: {
-			rule_set: [ 'geosite-cn', 'geoip-cn' ]
+			rule_set: [ 'geosite-geolocation-cn', 'geoip-cn' ]
 		}
 	},
 	{
@@ -512,7 +517,7 @@ var ROUTE_RULE_SNIPPETS = [
 			mode: 'and',
 			rules: [
 				{ ip_is_private: false },
-				{ rule_set: [ 'geosite-cn' ] }
+				{ rule_set: [ 'geosite-geolocation-cn' ] }
 			]
 		}
 	}
@@ -521,13 +526,13 @@ var ROUTE_RULE_SNIPPETS = [
 var RULE_SET_SNIPPETS = [
 	{
 		id: 'remote_geosite_cn',
-		label: _('remote (geosite-cn, http_client)'),
+		label: _('remote (geosite-geolocation-cn, http_client)'),
 		type: 'remote',
-		tag: 'geosite-cn',
+		tag: 'geosite-geolocation-cn',
 		format: 'binary',
 		remark: _('China Domain Rule Set'),
 		config: {
-			url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
+			url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-cn.srs',
 			http_client: {
 				detour: DEFAULT_PROXY_TAG
 			},
@@ -1100,6 +1105,56 @@ function createStandardPreset() {
 					interval: '5m',
 					tolerance: 50
 				}
+			},
+			{
+				id: 'grp_anthropic',
+				enabled: true,
+				type: 'selector',
+				tag: DEFAULT_ANTHROPIC_TAG,
+				remark: 'Anthropic Services',
+				outbounds: [],
+				node_sets: [ '*' ],
+				config: {}
+			},
+			{
+				id: 'grp_openai',
+				enabled: true,
+				type: 'selector',
+				tag: DEFAULT_OPENAI_TAG,
+				remark: 'OpenAI Services',
+				outbounds: [],
+				node_sets: [ '*' ],
+				config: {}
+			},
+			{
+				id: 'grp_google',
+				enabled: true,
+				type: 'selector',
+				tag: DEFAULT_GOOGLE_TAG,
+				remark: 'Google Services',
+				outbounds: [],
+				node_sets: [ '*' ],
+				config: {}
+			},
+			{
+				id: 'grp_apple',
+				enabled: true,
+				type: 'selector',
+				tag: DEFAULT_APPLE_TAG,
+				remark: 'Apple Services',
+				outbounds: [],
+				node_sets: [ '*' ],
+				config: {}
+			},
+			{
+				id: 'grp_microsoft',
+				enabled: true,
+				type: 'selector',
+				tag: DEFAULT_MICROSOFT_TAG,
+				remark: 'Microsoft Services',
+				outbounds: [],
+				node_sets: [ '*' ],
+				config: {}
 			}
 		],
 		outbounds: [
@@ -1115,7 +1170,9 @@ function createStandardPreset() {
 		dns: {
 			final: 'dns-proxy',
 			strategy: '',
-			extra: {},
+			extra: {
+				reverse_mapping: true
+			},
 			servers: [
 				{
 					id: 'dns_direct',
@@ -1135,31 +1192,265 @@ function createStandardPreset() {
 						server: '8.8.8.8',
 						detour: DEFAULT_PROXY_TAG
 					}
+				},
+				{
+					id: 'dns_anthropic',
+					enabled: true,
+					type: 'https',
+					tag: 'dns-anthropic',
+					remark: 'Anthropic DoH',
+					config: {
+						server: '8.8.8.8',
+						detour: DEFAULT_ANTHROPIC_TAG
+					}
+				},
+				{
+					id: 'dns_openai',
+					enabled: true,
+					type: 'https',
+					tag: 'dns-openai',
+					remark: 'OpenAI DoH',
+					config: {
+						server: '8.8.8.8',
+						detour: DEFAULT_OPENAI_TAG
+					}
+				},
+				{
+					id: 'dns_google',
+					enabled: true,
+					type: 'https',
+					tag: 'dns-google',
+					remark: 'Google DoH',
+					config: {
+						server: '8.8.8.8',
+						detour: DEFAULT_GOOGLE_TAG
+					}
+				},
+				{
+					id: 'dns_apple',
+					enabled: true,
+					type: 'https',
+					tag: 'dns-apple',
+					remark: 'Apple DoH',
+					config: {
+						server: '8.8.8.8',
+						detour: DEFAULT_APPLE_TAG
+					}
+				},
+				{
+					id: 'dns_microsoft',
+					enabled: true,
+					type: 'https',
+					tag: 'dns-microsoft',
+					remark: 'Microsoft DoH',
+					config: {
+						server: '8.8.8.8',
+						detour: DEFAULT_MICROSOFT_TAG
+					}
 				}
 			],
 			rules: [
 				{
-					id: 'dr_cn',
+					id: 'dr_private',
 					enabled: true,
-					remark: 'China domains direct',
+					remark: 'Private domains direct',
 					action: 'route',
 					server: 'dns-direct',
 					config: {
-						rule_set: [ 'geosite-cn' ]
+						rule_set: [ 'geosite-private' ]
+					}
+				},
+				{
+					id: 'dr_services_no_ipv6',
+					enabled: true,
+					remark: 'Service groups IPv4 only',
+					action: 'predefined',
+					server: '',
+					config: {
+						rule_set: [
+							'geosite-anthropic',
+							'geosite-openai',
+							'geosite-google',
+							'geosite-apple',
+							'geosite-microsoft'
+						],
+						query_type: [ 'AAAA', 'HTTPS', 'SVCB' ],
+						rcode: 'NOERROR'
+					}
+				},
+				{
+					id: 'dr_anthropic',
+					enabled: true,
+					remark: 'Anthropic domains via Anthropic DoH',
+					action: 'route',
+					server: 'dns-anthropic',
+					config: {
+						rule_set: [ 'geosite-anthropic' ]
+					}
+				},
+				{
+					id: 'dr_openai',
+					enabled: true,
+					remark: 'OpenAI domains via OpenAI DoH',
+					action: 'route',
+					server: 'dns-openai',
+					config: {
+						rule_set: [ 'geosite-openai' ]
+					}
+				},
+				{
+					id: 'dr_google',
+					enabled: true,
+					remark: 'Google domains via Google DoH',
+					action: 'route',
+					server: 'dns-google',
+					config: {
+						rule_set: [ 'geosite-google' ]
+					}
+				},
+				{
+					id: 'dr_apple',
+					enabled: true,
+					remark: 'Apple domains via Apple DoH',
+					action: 'route',
+					server: 'dns-apple',
+					config: {
+						rule_set: [ 'geosite-apple' ]
+					}
+				},
+				{
+					id: 'dr_microsoft',
+					enabled: true,
+					remark: 'Microsoft domains via Microsoft DoH',
+					action: 'route',
+					server: 'dns-microsoft',
+					config: {
+						rule_set: [ 'geosite-microsoft' ]
+					}
+				},
+				{
+					id: 'dr_cn',
+					enabled: true,
+					remark: 'China domains direct (dual-stack)',
+					action: 'route',
+					server: 'dns-direct',
+					config: {
+						rule_set: [ 'geosite-geolocation-cn' ]
+					}
+				},
+				{
+					id: 'dr_no_ipv6',
+					enabled: true,
+					remark: 'Non-CN domains IPv4 only',
+					action: 'predefined',
+					server: '',
+					config: {
+						query_type: [ 'AAAA', 'HTTPS', 'SVCB' ],
+						rcode: 'NOERROR'
 					}
 				}
 			]
 		},
 		rule_sets: [
 			{
+				id: 'rs_geosite_private',
+				enabled: true,
+				type: 'remote',
+				tag: 'geosite-private',
+				format: 'binary',
+				remark: 'Private Domain Rule Set',
+				config: {
+					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-private.srs',
+					http_client: {
+						detour: DEFAULT_PROXY_TAG
+					},
+					update_interval: '1d'
+				}
+			},
+			{
+				id: 'rs_geosite_anthropic',
+				enabled: true,
+				type: 'remote',
+				tag: 'geosite-anthropic',
+				format: 'binary',
+				remark: 'Anthropic Domain Rule Set',
+				config: {
+					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-anthropic.srs',
+					http_client: {
+						detour: DEFAULT_PROXY_TAG
+					},
+					update_interval: '1d'
+				}
+			},
+			{
+				id: 'rs_geosite_openai',
+				enabled: true,
+				type: 'remote',
+				tag: 'geosite-openai',
+				format: 'binary',
+				remark: 'OpenAI Domain Rule Set',
+				config: {
+					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-openai.srs',
+					http_client: {
+						detour: DEFAULT_PROXY_TAG
+					},
+					update_interval: '1d'
+				}
+			},
+			{
+				id: 'rs_geosite_google',
+				enabled: true,
+				type: 'remote',
+				tag: 'geosite-google',
+				format: 'binary',
+				remark: 'Google Domain Rule Set',
+				config: {
+					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-google.srs',
+					http_client: {
+						detour: DEFAULT_PROXY_TAG
+					},
+					update_interval: '1d'
+				}
+			},
+			{
+				id: 'rs_geosite_apple',
+				enabled: true,
+				type: 'remote',
+				tag: 'geosite-apple',
+				format: 'binary',
+				remark: 'Apple Domain Rule Set',
+				config: {
+					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple.srs',
+					http_client: {
+						detour: DEFAULT_PROXY_TAG
+					},
+					update_interval: '1d'
+				}
+			},
+			{
+				id: 'rs_geosite_microsoft',
+				enabled: true,
+				type: 'remote',
+				tag: 'geosite-microsoft',
+				format: 'binary',
+				remark: 'Microsoft Domain Rule Set',
+				config: {
+					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-microsoft.srs',
+					http_client: {
+						detour: DEFAULT_PROXY_TAG
+					},
+					update_interval: '1d'
+				}
+			},
+			{
 				id: 'rs_geosite_cn',
 				enabled: true,
 				type: 'remote',
-				tag: 'geosite-cn',
+				tag: 'geosite-geolocation-cn',
 				format: 'binary',
 				remark: 'China Domain Rule Set',
 				config: {
-					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
+					url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-cn.srs',
 					http_client: {
 						detour: DEFAULT_PROXY_TAG
 					},
@@ -1196,6 +1487,16 @@ function createStandardPreset() {
 					config: {}
 				},
 				{
+					id: 'rr_dns',
+					enabled: true,
+					remark: 'Hijack DNS',
+					action: 'hijack-dns',
+					outbound: '',
+					config: {
+						protocol: 'dns'
+					}
+				},
+				{
 					id: 'rr_private',
 					enabled: true,
 					remark: 'Private IP Direct',
@@ -1206,13 +1507,100 @@ function createStandardPreset() {
 					}
 				},
 				{
+					id: 'rr_private_domain',
+					enabled: true,
+					remark: 'Private Domain Direct',
+					action: 'route',
+					outbound: DEFAULT_DIRECT_TAG,
+					config: {
+						rule_set: [ 'geosite-private' ]
+					}
+				},
+				{
+					id: 'rr_services_reject_udp',
+					enabled: true,
+					remark: 'Reject Service Groups QUIC/STUN',
+					action: 'reject',
+					outbound: '',
+					config: {
+						rule_set: [
+							'geosite-anthropic',
+							'geosite-openai',
+							'geosite-google',
+							'geosite-apple',
+							'geosite-microsoft'
+						],
+						protocol: [ 'quic', 'stun' ]
+					}
+				},
+				{
+					id: 'rr_anthropic',
+					enabled: true,
+					remark: 'Anthropic Services',
+					action: 'route',
+					outbound: DEFAULT_ANTHROPIC_TAG,
+					config: {
+						rule_set: [ 'geosite-anthropic' ]
+					}
+				},
+				{
+					id: 'rr_openai',
+					enabled: true,
+					remark: 'OpenAI Services',
+					action: 'route',
+					outbound: DEFAULT_OPENAI_TAG,
+					config: {
+						rule_set: [ 'geosite-openai' ]
+					}
+				},
+				{
+					id: 'rr_google',
+					enabled: true,
+					remark: 'Google Services',
+					action: 'route',
+					outbound: DEFAULT_GOOGLE_TAG,
+					config: {
+						rule_set: [ 'geosite-google' ]
+					}
+				},
+				{
+					id: 'rr_apple',
+					enabled: true,
+					remark: 'Apple Services',
+					action: 'route',
+					outbound: DEFAULT_APPLE_TAG,
+					config: {
+						rule_set: [ 'geosite-apple' ]
+					}
+				},
+				{
+					id: 'rr_microsoft',
+					enabled: true,
+					remark: 'Microsoft Services',
+					action: 'route',
+					outbound: DEFAULT_MICROSOFT_TAG,
+					config: {
+						rule_set: [ 'geosite-microsoft' ]
+					}
+				},
+				{
 					id: 'rr_cn',
 					enabled: true,
 					remark: 'China Traffic Direct',
 					action: 'route',
 					outbound: DEFAULT_DIRECT_TAG,
 					config: {
-						rule_set: [ 'geosite-cn', 'geoip-cn' ]
+						rule_set: [ 'geosite-geolocation-cn', 'geoip-cn' ]
+					}
+				},
+				{
+					id: 'rr_reject_quic_stun',
+					enabled: true,
+					remark: 'Reject Non-CN QUIC/STUN',
+					action: 'reject',
+					outbound: '',
+					config: {
+						protocol: [ 'quic', 'stun' ]
 					}
 				}
 			]
@@ -1385,6 +1773,11 @@ function summarizeRuleSet(item) {
 return baseclass.extend({
 	DEFAULT_PROXY_TAG: DEFAULT_PROXY_TAG,
 	DEFAULT_AUTO_TAG: DEFAULT_AUTO_TAG,
+	DEFAULT_ANTHROPIC_TAG: DEFAULT_ANTHROPIC_TAG,
+	DEFAULT_OPENAI_TAG: DEFAULT_OPENAI_TAG,
+	DEFAULT_GOOGLE_TAG: DEFAULT_GOOGLE_TAG,
+	DEFAULT_APPLE_TAG: DEFAULT_APPLE_TAG,
+	DEFAULT_MICROSOFT_TAG: DEFAULT_MICROSOFT_TAG,
 	DEFAULT_DIRECT_TAG: DEFAULT_DIRECT_TAG,
 
 	INBOUND_TYPES: INBOUND_TYPES,

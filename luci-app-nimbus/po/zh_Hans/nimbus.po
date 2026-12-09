@@ -907,8 +907,8 @@ msgstr "阻断 QUIC"
 msgid "Logical Route Rule"
 msgstr "逻辑路由规则"
 
-msgid "remote (geosite-cn, http_client)"
-msgstr "remote (geosite-cn, http_client)"
+msgid "remote (geosite-geolocation-cn, http_client)"
+msgstr "remote (geosite-geolocation-cn, http_client)"
 
 msgid "China Domain Rule Set"
 msgstr "国内域名规则集"

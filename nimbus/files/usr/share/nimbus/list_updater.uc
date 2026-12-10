@@ -406,7 +406,7 @@ function resolve_source_path(sec_id, sec, opts) {
 		return local_dir + '/' + fname;
 	}
 
-	let cache_dir = options.cache_dir || options.lists_dir || common.CACHE_LISTS_DIR;
+	let cache_dir = options.cache_dir || common.CACHE_LISTS_DIR;
 	return sprintf('%s/%s.txt', cache_dir, sec_id);
 }
 
@@ -1073,8 +1073,8 @@ function reload_access_control(uci_cfg, opts) {
 
 	let is_emg_lockdown = ((st.state == 'lockdown' || st.state == 'waiting') && st.emergency_lockdown === true && options.force_reload !== true);
 	let is_waiting_guarded = (st.state == 'waiting' && st.fail_open !== true);
-	let service_active = (options.force_reload === true) ||
-		((st.state == 'running' || st.state == 'lockdown' || is_waiting_guarded) && !is_emg_lockdown);
+	let has_live_table = ((st.state == 'running' || st.state == 'lockdown' || is_waiting_guarded) && !is_emg_lockdown);
+	let service_active = (options.force_reload === true) || has_live_table;
 
 	let hot_reloaded = false;
 	let dns_reloaded = false;
@@ -1085,48 +1085,58 @@ function reload_access_control(uci_cfg, opts) {
 	let latest_acl_direct_dns = st?.effective?.acl_direct_dns ?? null;
 
 	if (service_active) {
-		if (options.ip_sets_only === true) {
-			if (!model.access.enabled) {
-				if (options.nft_dry_run === true || options.nft_check_only === true ||
-					nft.table_exists({ nft_bin: options.nft_bin, runner: options.nft_runner })) {
-					used_ip_set_only = true;
-					hot_reloaded = false;
-				}
-			} else {
-				let sets_map = {};
-				for (let r in model.rules) {
-					if (!r.enabled || r.match_type != 'list')
-						continue;
-					let se = model.source_entries[r.list_id];
-					if (!se || !se.enabled || se.format != 'ip')
-						continue;
-					let sn = nft.make_src_set_names(r.list_id);
-					sets_map[sn.v4] = se.v4;
-					sets_map[sn.v6] = se.v6;
-				}
+		let mode = (st.state == 'lockdown' || st.state == 'waiting') ? 'lockdown' : 'tproxy_redirect';
+		let runtime_ctx = build_runtime_ctx_from_state(st);
+		let live_topology = options.topology ?? ((has_live_table && (st.topology == 'side' || st.topology == 'main')) ? st.topology : null);
+		let live_proxy_local = options.proxy_local ?? ((has_live_table && type(st?.effective?.proxy_local) == 'bool') ? st.effective.proxy_local : null);
 
-				if (length(keys(sets_map)) > 0) {
-					let sres = nft.reload_sets(sets_map, {
-						output_path: options.list_sets_path || common.LIST_SETS_NFT_FILE,
-						nft_bin: options.nft_bin,
-						dry_run: options.nft_dry_run,
-						check_only: options.nft_check_only,
-						runner: options.nft_runner,
-						trusted: true
-					});
-					if (sres.ok) {
-						used_ip_set_only = true;
-						hot_reloaded = (sres.unchanged !== true);
-					}
-				} else if (options.nft_dry_run === true || options.nft_check_only === true ||
-					nft.table_exists({ nft_bin: options.nft_bin, runner: options.nft_runner })) {
+		if (options.ip_sets_only === true) {
+			let declared_src = model.access.enabled
+				? nft.get_declared_src_sets(uci_data, {
+					mode: mode,
+					topology: live_topology,
+					proxy_local: live_proxy_local,
+					context: runtime_ctx,
+					source_entries: model.source_entries
+				})
+				: {};
+			let sets_map = {};
+			for (let r in model.rules) {
+				if (!r.enabled || r.match_type != 'list')
+					continue;
+				let se = model.source_entries[r.list_id];
+				if (!se || !se.enabled || se.format != 'ip')
+					continue;
+				let sn = nft.make_src_set_names(r.list_id);
+				if (declared_src[sn.v4])
+					sets_map[sn.v4] = se.v4;
+				if (declared_src[sn.v6])
+					sets_map[sn.v6] = se.v6;
+			}
+
+			if (length(keys(sets_map)) > 0) {
+				let sres = nft.reload_sets(sets_map, {
+					output_path: options.list_sets_path || common.LIST_SETS_NFT_FILE,
+					nft_bin: options.nft_bin,
+					dry_run: options.nft_dry_run,
+					check_only: options.nft_check_only,
+					runner: options.nft_runner,
+					trusted: true
+				});
+				if (sres.ok) {
 					used_ip_set_only = true;
-					hot_reloaded = false;
+					hot_reloaded = (sres.unchanged !== true);
 				}
+			} else if (options.nft_dry_run === true || options.nft_check_only === true ||
+				nft.table_exists({ nft_bin: options.nft_bin, runner: options.nft_runner })) {
+				used_ip_set_only = true;
+				hot_reloaded = false;
 			}
 		}
 
 		if (!used_ip_set_only) {
+			if (options.ip_sets_only === true)
+				model = collect_access_model(uci_data, { ...options, ip_sets_only: false });
 			let dns_opts = {
 				uci_confdir: options.uci_confdir,
 				uci_savedir: options.uci_savedir,
@@ -1174,7 +1184,6 @@ function reload_access_control(uci_cfg, opts) {
 					push(merged_exclude_dom, ds);
 			}
 
-			let mode = (st.state == 'lockdown' || st.state == 'waiting') ? 'lockdown' : 'tproxy_redirect';
 			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'dnsmasq_singbox')
 				? dns.resolve_direct_dns_for_acl(uci_data, options)
 				: null;
@@ -1182,7 +1191,9 @@ function reload_access_control(uci_cfg, opts) {
 				uci: uci_data,
 				uci_confdir: options.uci_confdir,
 				uci_savedir: options.uci_savedir,
-				context: build_runtime_ctx_from_state(st),
+				topology: live_topology,
+				proxy_local: live_proxy_local,
+				context: runtime_ctx,
 				acl_direct_dns: pre_direct_dns,
 				exclude_dom_sets: merged_exclude_dom,
 				source_entries: model.source_entries,
@@ -1464,6 +1475,7 @@ function update_lists(section_id, opts) {
 	let results = [];
 	let any_ip_changed = false;
 	let any_domain_changed = false;
+	let any_schema_drifted = false;
 	let all_ok = true;
 	let first_err_code = null;
 	let first_err_msg = null;
@@ -1602,6 +1614,15 @@ function update_lists(section_id, opts) {
 
 	let preparsed_sources = {};
 
+	function mark_source_dirty(sc, prev_meta, family_drifted) {
+		if (family_drifted)
+			any_schema_drifted = true;
+		if (sc.fmt == 'domain' || prev_meta?.format == 'domain')
+			any_domain_changed = true;
+		else
+			any_ip_changed = true;
+	}
+
 	for (let sc in staged_commits) {
 		let cur_sec = fresh_uci?.[sc.id];
 		if (type(cur_sec) != 'object' || cur_sec['.type'] != 'list_source' || (cur_sec.type || 'url') != 'url')
@@ -1615,15 +1636,12 @@ function update_lists(section_id, opts) {
 
 		let prev_meta = st?.list_meta?.[sc.id];
 		let meta_drifted = (prev_meta?.family != sc.family || prev_meta?.format != sc.fmt);
+		let family_drifted = (prev_meta?.family != null && prev_meta.family != sc.family);
 		preparsed_sources[sc.id] = sc.parsed;
 
 		if (sc.unchanged_304) {
-			if (meta_drifted) {
-				if (sc.fmt == 'domain' || prev_meta?.format == 'domain')
-					any_domain_changed = true;
-				else
-					any_ip_changed = true;
-			}
+			if (meta_drifted)
+				mark_source_dirty(sc, prev_meta, family_drifted);
 			list_meta_updates[sc.id] = {
 				url: sc.url,
 				format: sc.fmt,
@@ -1662,15 +1680,9 @@ function update_lists(section_id, opts) {
 				record_fail(sc.id, sc.fmt, common.ERR_INTERNAL, sprintf('failed to write cache file: %s', sc.target_path));
 				continue;
 			}
-			if (sc.fmt == 'domain')
-				any_domain_changed = true;
-			else
-				any_ip_changed = true;
+			mark_source_dirty(sc, prev_meta, family_drifted);
 		} else if (meta_drifted) {
-			if (sc.fmt == 'domain' || prev_meta?.format == 'domain')
-				any_domain_changed = true;
-			else
-				any_ip_changed = true;
+			mark_source_dirty(sc, prev_meta, family_drifted);
 		}
 
 		let st_file = fs.stat(sc.target_path);
@@ -1724,7 +1736,7 @@ function update_lists(section_id, opts) {
 			...options,
 			skip_lock: true,
 			preparsed_sources: preparsed_sources,
-			ip_sets_only: (!any_domain_changed && options.force_reload !== true)
+			ip_sets_only: (!any_domain_changed && !any_schema_drifted && options.force_reload !== true)
 		});
 		if (!rl.ok) {
 			if (lock_fh)

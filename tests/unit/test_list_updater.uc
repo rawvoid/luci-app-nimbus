@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as nft from 'nft_manager';
 import * as lu from 'list_updater';
 
 let passed = 0;
@@ -945,23 +946,29 @@ check(upd_u1_init.ok === true && upd_u1_init.results[0].v4_count == 1 && upd_u1_
 
 let uci_u1_auto = replace(uci_without_u2, "\toption family 'ipv4'\n", "\toption family 'auto'\n");
 check(common.atomic_write(conf_dir + '/nimbus', uci_u1_auto, 0644), 'change u1 family from ipv4 to auto');
-let drift_nft_calls = 0;
+let drift_nft_cmds = [];
+fs.unlink(list_sets_file);
+fs.unlink(rules_file);
 let upd_u1_304_drift = lu.update_lists('u1', {
 	...list_opts,
 	nft_dry_run: false,
-	nft_runner: () => {
-		drift_nft_calls++;
+	nft_runner: (argv) => {
+		push(drift_nft_cmds, join(' ', argv));
 		return { rc: 0, output: '' };
 	},
 	runner: () => 0
 });
+let drift_rules_txt = fs.readfile(rules_file) || '';
+let drift_tried_list_sets = (length(filter(drift_nft_cmds, (c) => index(c, 'list_sets.nft') >= 0)) > 0);
 check(upd_u1_304_drift.ok === true &&
 	upd_u1_304_drift.results[0].status == 'unchanged' &&
 	upd_u1_304_drift.results[0].v6_count == 1 &&
 	upd_u1_304_drift.hot_reloaded === true &&
-	drift_nft_calls == 1 &&
+	!drift_tried_list_sets &&
+	index(drift_rules_txt, 'set src_u1_v4 {') >= 0 &&
+	index(drift_rules_txt, 'set src_u1_v6 {') >= 0 &&
 	common.read_state(state_file)?.access?.v6_count == 1,
-	'changing list family (ipv4 -> auto) triggers reload_access_control and updates sets/cache even on HTTP 304');
+	'changing list family (ipv4 -> auto) skips ip_sets_only and directly runs full table rebuild even on HTTP 304');
 
 // Verify warnings propagation from reload_access_control in update_lists (domain update triggers full reload + Fake-IP warning)
 let uci_dom_warn = uci_u1_auto +
@@ -1039,5 +1046,330 @@ check(rel_clr_warn.ok === true &&
 	length(filter(st_clr_warn.warnings || [], (w) => index(w, 'domain bypass rules, but no valid non-loopback ') >= 0)) == 0 &&
 	index(st_clr_warn.warnings || [], 'unrelated-warning') >= 0,
 	'reload_access_control strips stale no-valid-non-loopback-upstream-DNS warning while keeping unrelated warnings');
+
+// 18. Single-family IP list ip_sets_only hot-reload, first-download fast-path, and schema drift full rebuild
+let fam_dir = work_dir + '/fam_hot';
+let fam_conf = fam_dir + '/etc_config';
+let fam_save = fam_dir + '/tmp_uci';
+let fam_cache = fam_dir + '/cache';
+let fam_local = fam_dir + '/local';
+let fam_acl_dir = fam_dir + '/dnsmasq.d';
+for (let d in [ fam_dir, fam_conf, fam_save, fam_cache, fam_local, fam_acl_dir ])
+	check(common.ensure_dir(d, 0755), 'create ' + d);
+check(common.atomic_write(fam_conf + '/dhcp', "config dnsmasq\n\toption cachesize '1000'\n", 0644), 'seed fam dhcp uci');
+
+let fam_uci_v4 =
+	"config main 'global'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
+	"config list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'ipv4'\n\toption enabled '1'\n\toption url 'https://example.com/v4.txt'\n\n" +
+	"config list_source 'only_v6'\n\toption name 'Only V6'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'ipv6'\n\toption enabled '1'\n\toption url 'https://example.com/v6.txt'\n\n" +
+	"config list_source 'both_auto'\n\toption name 'Auto'\n\toption type 'local'\n\toption format 'ip'\n\toption family 'auto'\n\toption enabled '1'\n\toption filename 'both.txt'\n\n" +
+	"config access_rule 'r_v4'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'only_v4'\n\toption policy 'bypass'\n\n" +
+	"config access_rule 'r_v6'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'only_v6'\n\toption policy 'bypass'\n\n" +
+	"config access_rule 'r_auto'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'both_auto'\n\toption policy 'bypass'\n";
+check(common.atomic_write(fam_conf + '/nimbus', fam_uci_v4, 0644), 'write fam_hot nimbus uci');
+check(common.atomic_write(fam_local + '/both.txt', '1.0.8.0/24\n2408:8000::/20\n', 0644), 'write both.txt');
+check(common.atomic_write(fam_cache + '/only_v6.txt', '2400:3200::/32\n', 0644), 'seed only_v6 cache');
+
+let fam_state = fam_dir + '/state.json';
+let fam_rules = fam_dir + '/rules.nft';
+let fam_list_sets = fam_dir + '/list_sets.nft';
+let fam_opts = {
+	uci_confdir: fam_conf,
+	uci_savedir: fam_save,
+	local_dir: fam_local,
+	cache_dir: fam_cache,
+	state_file: fam_state,
+	rules_file: fam_rules,
+	list_sets_path: fam_list_sets,
+	acl_conf_dir: fam_acl_dir,
+	dnsmasq_has_nftset: true,
+	skip_dns_test: true,
+	skip_dns_reload: true,
+	nft_dry_run: false
+};
+
+// First download (prev_meta == null) MUST stay on ip_sets_only fast-path and only emit single-family sets!
+check(common.write_state({ state: 'running', warnings: [], last_error: null }, fam_state), 'seed clean running state without list_meta');
+let first_dl_cmds = [];
+let first_dl = lu.update_lists('only_v4', {
+	...fam_opts,
+	nft_runner: (argv) => {
+		push(first_dl_cmds, join(' ', argv));
+		return { rc: 0, output: '' };
+	},
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], '1.0.1.0/24\n2400:3200::/32\n', 0600);
+		return 0;
+	}
+});
+let fam_sets_txt = fs.readfile(fam_list_sets) || '';
+check(first_dl.ok === true && first_dl.hot_reloaded === true &&
+	fs.stat(fam_rules) == null && fs.stat(fam_list_sets) != null &&
+	length(first_dl_cmds) == 1 && index(first_dl_cmds[0], 'list_sets.nft') >= 0 &&
+	index(fam_sets_txt, 'flush set inet nimbus src_only_v4_v4') >= 0 &&
+	index(fam_sets_txt, 'src_only_v4_v6') < 0 &&
+	index(fam_sets_txt, 'flush set inet nimbus src_only_v6_v6') >= 0 &&
+	index(fam_sets_txt, 'src_only_v6_v4') < 0 &&
+	index(fam_sets_txt, 'flush set inet nimbus src_both_auto_v4') >= 0 &&
+	index(fam_sets_txt, 'flush set inet nimbus src_both_auto_v6') >= 0,
+	'first download (prev_meta == null) uses ip_sets_only and flushes only declared single-family sets');
+
+// Failed first download (prev_meta has status=failed but no family/format) -> retry still uses ip_sets_only
+check(common.write_state({
+	state: 'running',
+	list_meta: { only_v4: { status: 'failed', error: 'timeout' } },
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed failed-only list_meta without prior schema');
+fs.unlink(fam_list_sets);
+let retry_cmds = [];
+let retry_dl = lu.update_lists('only_v4', {
+	...fam_opts,
+	nft_runner: (argv) => {
+		push(retry_cmds, join(' ', argv));
+		return { rc: 0, output: '' };
+	},
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], '1.0.2.0/24\n', 0600);
+		return 0;
+	}
+});
+check(retry_dl.ok === true && fs.stat(fam_rules) == null &&
+	length(retry_cmds) == 1 && index(retry_cmds[0], 'list_sets.nft') >= 0,
+	'retry after initial download failure (no prior family/format) keeps ip_sets_only fast-path');
+
+// Existing source with prev_meta.family='ipv4' changed to 'auto' -> skips ip_sets_only and runs full table rebuild
+let fam_uci_drifted = replace(fam_uci_v4, "list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'ipv4'",
+	"list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'auto'");
+check(common.atomic_write(fam_conf + '/nimbus', fam_uci_drifted, 0644), 'drift only_v4 family from ipv4 to auto');
+let schema_drift_cmds = [];
+let schema_drift = lu.update_lists('only_v4', {
+	...fam_opts,
+	nft_runner: (argv) => {
+		push(schema_drift_cmds, join(' ', argv));
+		return { rc: 0, output: '' };
+	},
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], '1.0.2.0/24\n2400:3200::/32\n', 0600);
+		return 0;
+	}
+});
+let drifted_rules_txt = fs.readfile(fam_rules) || '';
+check(schema_drift.ok === true && schema_drift.hot_reloaded === true &&
+	length(filter(schema_drift_cmds, (c) => index(c, 'list_sets.nft') >= 0)) == 0 &&
+	index(drifted_rules_txt, 'set src_only_v4_v4 {') >= 0 &&
+	index(drifted_rules_txt, 'set src_only_v4_v6 {') >= 0 &&
+	index(drifted_rules_txt, 'set src_only_v6_v4 {') < 0,
+	'existing source family drift (ipv4 -> auto) skips ip_sets_only and directly rebuilds full table with both families');
+
+// 19. ip_sets_only fallback to full reload MUST re-collect domain lists so dnsmasq 99-nimbus-acl.conf is never wiped!
+let fb_uci = fam_uci_v4 +
+	"\nconfig list_source 'dom_keep'\n\toption name 'Dom Keep'\n\toption type 'local'\n\toption format 'domain'\n\toption enabled '1'\n\toption filename 'dom_keep.txt'\n\n" +
+	"config access_rule 'r_dom_keep'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'dom_keep'\n\toption policy 'bypass'\n";
+check(common.atomic_write(fam_conf + '/nimbus', fb_uci, 0644), 'add active domain_list to fam_hot uci');
+check(common.atomic_write(fam_local + '/dom_keep.txt', 'keep.example.org\n', 0644), 'write dom_keep.txt');
+fs.unlink(fam_rules);
+fs.unlink(fam_list_sets);
+let fb_rl = lu.reload_access_control(null, {
+	...fam_opts,
+	ip_sets_only: true,
+	nft_runner: (argv) => {
+		let joined = join(' ', argv);
+		if (index(joined, 'list_sets.nft') >= 0)
+			return { rc: 1, output: 'Error: No such file or directory' };
+		return { rc: 0, output: '' };
+	}
+});
+let fb_acl_conf = fs.readfile(fam_acl_dir + '/99-nimbus-acl.conf') || '';
+check(fb_rl.ok === true && fb_rl.hot_reloaded === true &&
+	index(fb_acl_conf, 'keep.example.org') >= 0,
+	'ip_sets_only fallback to full reload re-collects domain lists and preserves 99-nimbus-acl.conf');
+
+// 20. Format drift from domain -> ip WITH new content (changed=true) MUST still trigger full rebuild (not ip_sets_only)
+check(common.write_state({
+	state: 'running',
+	list_meta: { only_v4: { format: 'domain', family: 'auto', sha256: 'oldhash' } },
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed prior domain metadata for only_v4');
+fs.unlink(fam_rules);
+fs.unlink(fam_list_sets);
+let fmt_drift_cmds = [];
+let fmt_drift = lu.update_lists('only_v4', {
+	...fam_opts,
+	nft_runner: (argv) => {
+		push(fmt_drift_cmds, join(' ', argv));
+		return { rc: 0, output: '' };
+	},
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], '1.0.9.0/24\n', 0600);
+		return 0;
+	}
+});
+check(fmt_drift.ok === true && fmt_drift.hot_reloaded === true &&
+	length(filter(fmt_drift_cmds, (c) => index(c, 'list_sets.nft') >= 0)) == 0 &&
+	fs.stat(fam_rules) != null,
+	'format drift (domain -> ip) with changed content disables ip_sets_only and runs full rebuild');
+
+// 21. Reverse drift cases: shrinking family (auto -> ipv4) and format (ip -> domain) both skip ip_sets_only
+let uci_shrink_v4 = replace(fam_uci_drifted,
+	"list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'auto'",
+	"list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'ipv4'");
+check(common.atomic_write(fam_conf + '/nimbus', uci_shrink_v4, 0644), 'shrink only_v4 family from auto back to ipv4');
+check(common.write_state({
+	state: 'running',
+	list_meta: { only_v4: { format: 'ip', family: 'auto', sha256: 'oldhash2' } },
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed prior auto family metadata for shrink test');
+fs.unlink(fam_rules);
+let shrink_cmds = [];
+let shrink_res = lu.update_lists('only_v4', {
+	...fam_opts,
+	nft_runner: (argv) => {
+		push(shrink_cmds, join(' ', argv));
+		return { rc: 0, output: '' };
+	},
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], '1.0.10.0/24\n', 0600);
+		return 0;
+	}
+});
+let shrink_rules_txt = fs.readfile(fam_rules) || '';
+check(shrink_res.ok === true && shrink_res.hot_reloaded === true &&
+	length(filter(shrink_cmds, (c) => index(c, 'list_sets.nft') >= 0)) == 0 &&
+	index(shrink_rules_txt, 'set src_only_v4_v4 {') >= 0 &&
+	index(shrink_rules_txt, 'set src_only_v4_v6 {') < 0,
+	'shrinking family drift (auto -> ipv4) skips ip_sets_only and removes stale v6 set via full rebuild');
+
+let uci_ip_to_dom = replace(uci_shrink_v4,
+	"list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'ipv4'",
+	"list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'domain'\n\toption family 'auto'");
+check(common.atomic_write(fam_conf + '/nimbus', uci_ip_to_dom, 0644), 'change only_v4 format from ip to domain');
+fs.unlink(fam_rules);
+let ip2dom_cmds = [];
+let ip2dom_res = lu.update_lists('only_v4', {
+	...fam_opts,
+	nft_runner: (argv) => {
+		push(ip2dom_cmds, join(' ', argv));
+		return { rc: 0, output: '' };
+	},
+	runner: (argv) => {
+		common.atomic_write(argv[index(argv, '-o') + 1], 'migrated.example.net\n', 0600);
+		return 0;
+	}
+});
+check(ip2dom_res.ok === true && ip2dom_res.hot_reloaded === true &&
+	length(filter(ip2dom_cmds, (c) => index(c, 'list_sets.nft') >= 0)) == 0 &&
+	index(fs.readfile(fam_acl_dir + '/99-nimbus-acl.conf') || '', 'migrated.example.net') >= 0,
+	'format drift (ip -> domain) disables ip_sets_only, rebuilds full table, and syncs dnsmasq');
+
+// 22. Live nft -f integration: ip_sets_only flushes ONLY sets declared in rules.nft (v4-only output_proxy + auto ip_list, and short_circuit_bypass)
+let live_nft_bin = getenv('NFT_BIN') || '/usr/sbin/nft';
+let live_uci_out =
+	"config main 'global'\n\toption topology 'main'\n\toption proxy_local '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'bypass'\n\toption lan_device_mode 'default_bypass'\n\n" +
+	"config list_source 'both_auto'\n\toption name 'Auto'\n\toption type 'local'\n\toption format 'ip'\n\toption family 'auto'\n\toption enabled '1'\n\toption filename 'both.txt'\n\n" +
+	"config access_rule 'r_auto'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'both_auto'\n\toption policy 'bypass'\n";
+check(common.atomic_write(fam_conf + '/nimbus', live_uci_out, 0644), 'write live v4-only output_proxy uci');
+check(common.write_state({
+	state: 'running',
+	effective: { fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] } },
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed running state with v4-only fakeip');
+let live_full = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+check(live_full.ok === true &&
+	index(fs.readfile(fam_rules) || '', 'set src_both_auto_v4 {') >= 0 &&
+	index(fs.readfile(fam_rules) || '', 'set src_both_auto_v6 {') < 0,
+	'live nft apply_rules declares only src_both_auto_v4 under v4-only output proxy');
+check(common.atomic_write(fam_local + '/both.txt', '1.0.9.0/24\n2408:8000::/20\n', 0644), 'update both.txt');
+let live_hot = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+let live_list_txt = fs.readfile(fam_list_sets) || '';
+check(live_hot.ok === true && live_hot.hot_reloaded === true &&
+	index(live_list_txt, 'flush set inet nimbus src_both_auto_v4') >= 0 &&
+	index(live_list_txt, 'src_both_auto_v6') < 0,
+	'live nft ip_sets_only succeeds with zero ENOENT by flushing only declared src_both_auto_v4');
+
+// Under short_circuit_bypass (no fakeip, no output proxy), live ip_sets_only sees 0 declared src_* sets and stays no-op without failing
+check(common.write_state({ state: 'running', effective: { fakeip: { ipv4: [], ipv6: [] } }, warnings: [], last_error: null }, fam_state),
+	'seed running state without fakeip for short_circuit_bypass live check');
+let live_sc_full = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+fs.unlink(fam_list_sets);
+let live_sc_hot = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+check(live_sc_full.ok === true && live_sc_hot.ok === true && live_sc_hot.hot_reloaded === false &&
+	fs.stat(fam_list_sets) == null,
+	'live nft ip_sets_only under short_circuit_bypass cleanly no-ops when zero src_* sets are declared');
+// 23. reload_access_control pins live state.topology and state.effective.proxy_local against unreloaded UCI edits
+// 23a. Live main + proxy_local=true, UCI edited to side + proxy_local=0 before service reload
+let drift_uci_side_off =
+	"config main 'global'\n\toption topology 'side'\n\toption proxy_local '0'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'bypass'\n\toption lan_device_mode 'default_bypass'\n\n" +
+	"config list_source 'both_auto'\n\toption name 'Auto'\n\toption type 'local'\n\toption format 'ip'\n\toption family 'auto'\n\toption enabled '1'\n\toption filename 'both.txt'\n\n" +
+	"config access_rule 'r_auto'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'both_auto'\n\toption policy 'bypass'\n";
+check(common.atomic_write(fam_conf + '/nimbus', drift_uci_side_off, 0644), 'write pending UCI edit (side + proxy_local=0)');
+check(common.write_state({
+	state: 'running',
+	topology: 'main',
+	effective: {
+		proxy_local: true,
+		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] }
+	},
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed live running state (topology=main, effective.proxy_local=true)');
+let pin_full_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+let pin_rules_1 = fs.readfile(fam_rules) || '';
+check(pin_full_1.ok === true &&
+	index(pin_rules_1, 'set wan_v4 {') >= 0 &&
+	index(pin_rules_1, 'chain output_side_v6 {') < 0 &&
+	index(pin_rules_1, 'chain output_tcp {') >= 0 &&
+	index(pin_rules_1, 'set src_both_auto_v4 {') >= 0,
+	'reload_access_control full rebuild honors live state topology=main & proxy_local=true over unreloaded UCI side/0');
+check(common.atomic_write(fam_local + '/both.txt', '1.0.11.0/24\n2408:8000::/20\n', 0644), 'update both.txt for pinned ip_sets_only');
+fs.unlink(fam_list_sets);
+let pin_hot_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+let pin_list_1 = fs.readfile(fam_list_sets) || '';
+check(pin_hot_1.ok === true && pin_hot_1.hot_reloaded === true &&
+	index(pin_list_1, 'flush set inet nimbus src_both_auto_v4') >= 0 &&
+	index(pin_list_1, '1.0.11.0/24') >= 0,
+	'reload_access_control ip_sets_only honors live effective.proxy_local=true and still refreshes src_both_auto_v4 after UCI proxy_local=0');
+
+// 23b. Reverse: live side + proxy_local=false, UCI edited to main + proxy_local=1 before service reload
+let drift_uci_main_on = replace(
+	replace(drift_uci_side_off, "option topology 'side'", "option topology 'main'"),
+	"option proxy_local '0'",
+	"option proxy_local '1'"
+);
+check(common.atomic_write(fam_conf + '/nimbus', drift_uci_main_on, 0644), 'write pending UCI edit (main + proxy_local=1)');
+check(common.write_state({
+	state: 'running',
+	topology: 'side',
+	effective: {
+		proxy_local: false,
+		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] }
+	},
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed live running state (topology=side, effective.proxy_local=false)');
+let pin_full_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+let pin_rules_2 = fs.readfile(fam_rules) || '';
+check(pin_full_2.ok === true &&
+	index(pin_rules_2, 'set wan_v4 {') < 0 &&
+	index(pin_rules_2, 'chain output_side_v6 {') >= 0 &&
+	index(pin_rules_2, 'chain output_tcp {') < 0 &&
+	index(pin_rules_2, 'set src_both_auto_v4 {') < 0,
+	'reload_access_control full rebuild honors live state topology=side & proxy_local=false over unreloaded UCI main/1');
+fs.unlink(fam_list_sets);
+let pin_hot_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+check(pin_hot_2.ok === true && pin_hot_2.hot_reloaded === false &&
+	fs.stat(fam_list_sets) == null,
+	'reload_access_control ip_sets_only honors live effective.proxy_local=false and stays no-op without ENOENT after UCI proxy_local=1');
+
+check(nft.delete_table({ nft_bin: live_nft_bin }).ok === true, 'clean up live list_updater nft table');
 
 printf('test_list_updater.uc: %d assertions passed\n', passed);

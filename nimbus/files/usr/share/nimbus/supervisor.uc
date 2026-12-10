@@ -985,9 +985,11 @@ function cmd_hotplug(paths, hotplug_action) {
 		return 0;
 	}
 
+	let live_topology = (st.topology == 'side' || st.topology == 'main') ? st.topology : null;
 	let iface_res = nft.reload_iface_sets(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
+		topology: live_topology,
 		output_path: paths.wan_sets_file,
 		nft_bin: paths.nft_bin,
 		dry_run: paths.nft_dry_run,
@@ -1012,6 +1014,7 @@ function cmd_hotplug(paths, hotplug_action) {
 					let retry_if = nft.reload_iface_sets(uci_cfg, {
 						uci_confdir: paths.uci_confdir,
 						uci_savedir: paths.uci_savedir,
+						topology: live_topology,
 						output_path: paths.wan_sets_file,
 						nft_bin: paths.nft_bin,
 						force_apply: true

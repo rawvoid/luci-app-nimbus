@@ -921,4 +921,34 @@ check(run_sup_cmd('--prepare-reload', { ...wait_env, NIMBUS_HOTPLUG_WAKEUP: '1' 
 	common.read_state(wait_env.NIMBUS_STATE_FILE)?.state == 'stopped',
 	'stale NIMBUS_HOTPLUG_WAKEUP=1 returns 10 and never resurrects a manually stopped service');
 
+// 14. Regression test: cmd_hotplug uses live state.json topology (side) even if UCI was already edited to main before reload
+let hp_topo_dir = work_dir + '/hp_topo';
+check(common.ensure_dir(hp_topo_dir, 0755), 'create hp_topo dir');
+let hp_wan_sets = hp_topo_dir + '/wan_sets.nft';
+let hp_state = hp_topo_dir + '/state.json';
+let hp_uci_main =
+	"config main 'global'\n\toption enabled '1'\n\toption topology 'main'\n\toption lan_interfaces 'lan'\n\toption wan_interfaces 'wan'\n";
+check(common.atomic_write(conf_dir + '/nimbus', hp_uci_main, 0644), 'write UCI topology=main before reload');
+check(common.write_state({
+	state: 'running',
+	topology: 'side',
+	emergency_lockdown: false,
+	fail_open: false
+}, hp_state), 'seed live running state with topology=side');
+let hp_topo_env = {
+	...wait_env,
+	NIMBUS_WORK_DIR: hp_topo_dir,
+	NIMBUS_RUNTIME_DIR: hp_topo_dir,
+	NIMBUS_STATE_FILE: hp_state,
+	NIMBUS_WAN_SETS_FILE: hp_wan_sets,
+	NIMBUS_LOCK_FILE: hp_topo_dir + '/nimbus.lock',
+	NIMBUS_LOG_FILE: hp_topo_dir + '/nimbus.log',
+	NIMBUS_NFT_DRY_RUN: '1'
+};
+check(run_sup_cmd('--hotplug', hp_topo_env) == 0, 'hotplug exits 0 during side->main pending topology change');
+let hp_wan_txt = fs.readfile(hp_wan_sets) || '';
+check(index(hp_wan_txt, 'flush set inet nimbus lan_ifaces') >= 0 &&
+	index(hp_wan_txt, 'wan_v4') < 0 && index(hp_wan_txt, 'wan_v6') < 0,
+	'cmd_hotplug honors live state.topology=side and omits wan_v4/wan_v6 even after UCI changed to main');
+
 printf('test_supervisor.uc: %d assertions passed\n', passed);

@@ -164,6 +164,22 @@ return view.extend({
 			return null;
 		}
 
+		function refreshStatus() {
+			return nimbusApi.accessStatus().then(function(res) {
+				if (!res || res.ok === false) {
+					nimbusApi.notifyError(res);
+					renderAll();
+					return;
+				}
+				statusData = res;
+				policyDraft = {};
+				renderAll();
+			}).catch(function(err) {
+				nimbusApi.notifyError(err);
+				renderAll();
+			});
+		}
+
 		function runBusyMutation(rpcFn) {
 			if (busy)
 				return;

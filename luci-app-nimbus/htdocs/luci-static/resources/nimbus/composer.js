@@ -1111,13 +1111,7 @@ function renderWorkspace(opts) {
 			if (!res || res.ok === false) {
 				nimbusApi.notifyError(res);
 				if (res)
-					var extraWarnings = (Array.isArray(res.warnings) ? res.warnings : []).filter(function(w) {
-				if (reload && res.reloaded && res.state === 'waiting' &&
-					String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
-					return false;
-				return true;
-			});
-			nimbusApi.notifyWarnings(_('Composer Warnings:'), extraWarnings);
+					nimbusApi.notifyWarnings(_('Composer Warnings:'), res.warnings);
 				renderHeader();
 				return false;
 			}

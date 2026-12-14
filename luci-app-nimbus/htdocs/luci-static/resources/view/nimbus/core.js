@@ -682,7 +682,7 @@ return view.extend({
 			var disk = info.disk || {};
 			var busy = isAnyBusy();
 
-			var archSummary = E('div', {}, [
+			var archSummary = E('p', {}, [
 				E('span', {}, _('Arch:')),
 				' ',
 				E('code', {}, arch.openwrt_arch || '-'),
@@ -721,10 +721,9 @@ return view.extend({
 
 			dom.content(channelsSection, [
 				E('h3', {}, _('Core Channels')),
-				E('div', { 'class': 'cbi-section-descr' }, [
-					E('div', {}, _('Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service.')),
-					archSummary
-				]),
+				E('div', { 'class': 'cbi-section-descr' },
+					_('Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service.')),
+				archSummary,
 				progressBox,
 				E('table', { 'class': 'table cbi-section-table' }, [
 					E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),

@@ -108,6 +108,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 | 多行代码/JSON `<textarea>` 宽度受限 | Bootstrap 默认将通用 `<textarea>` 设为 `width: 210px`，Vantage 表单区域受 `--field-max`（`360px`）约束 | 代码/JSON/日志 `<textarea>` 使用 `.cbi-input-textarea` 并设 `width:100%;` |
 | `.cbi-value-field` 内纯文本/只读内容偏上不居中 | Vantage 仅对 `.cbi-value-field > div:not([class])` 启用 `min-height: var(--ctl-h); display: flex; align-items: center;` | 只读文本、行内元素组合及 `.control-group` 在 `.cbi-value-field` 内统一包一层无类 `<div>` |
 | `.label` 展示长文案时换行溢出边框且上下紧贴 | Vantage 将 `.label` 固定为 `height: 22px`（未设 `white-space: nowrap` 且无纵向外边距），Bootstrap 则强制 `white-space: nowrap` 并转为全大写 | `.label` 仅用于简短单行状态徽标；规则引用、备注列表等长文本改用 `<small>` 内行内元素（`<strong>`、`<span>`、`<em>`）配合 `<br>` 渲染 |
+| `.cbi-section-descr` 仅剩 `(i)` 图标、悬停才显示说明 | Vantage `addIntroHelp()` 会将行内 `<button class="vt-help">` 插入为首子节点并在多行时以 `max-height: 1lh; overflow: hidden` 折叠；若内部直接嵌套块级 `<div>`，`<div>` 会被挤到第 2 行而被 `1lh` 完整裁掉 | `.cbi-section-descr` / `.cbi-map-descr` 仅放纯文本或行内元素（`<span>`、`<a>`、`<code>`、`<strong>`），禁止嵌套块级 `<div>`；独立状态摘要行（如架构与磁盘空间）改用同级 `<p>` 渲染 |
 
 ---
 

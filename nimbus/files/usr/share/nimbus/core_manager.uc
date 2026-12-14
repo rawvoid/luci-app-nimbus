@@ -11,7 +11,41 @@ const DEFAULT_WORK_DIR = '/tmp/nimbus-core-dl';
 const MIN_TMP_SPACE_BYTES = 55 * 1024 * 1024;
 const MIN_TARGET_SPACE_BYTES = 40 * 1024 * 1024;
 
+const API_CONNECT_TIMEOUT = 6;
+const API_MAX_TIME = 12;
+const API_TOTAL_BUDGET = 15;
+const RELEASES_PER_PAGE = 6;
+
 let _cm_seq = 0;
+
+function parse_pos_int(val, fallback) {
+	if (type(val) == 'int')
+		return (val > 0) ? val : fallback;
+	if (type(val) == 'string' && match(trim(val), /^[0-9]+$/)) {
+		let n = int(trim(val), 10);
+		if (!common.isnan(n) && n > 0)
+			return n;
+	}
+	return fallback;
+}
+
+function find_gzip_bin() {
+	if (fs.access('/bin/gzip', 'x'))
+		return '/bin/gzip';
+	if (fs.access('/usr/bin/gzip', 'x'))
+		return '/usr/bin/gzip';
+	return null;
+}
+
+function is_gzip_file(path) {
+	let fh = fs.open(path, 'r');
+	if (!fh)
+		return false;
+	let head = fh.read(2);
+	fh.close();
+	return (type(head) == 'string' && length(head) == 2 &&
+		ord(head, 0) == 0x1f && ord(head, 1) == 0x8b);
+}
 
 function remove_tree(path) {
 	if (type(path) != 'string' || length(path) == 0 || path == '/')
@@ -600,15 +634,27 @@ function curl_download(url, out_path, via_proxy, opts) {
 	if (type(options.fetcher) == 'function')
 		return options.fetcher(url, out_path);
 
+	let conn_timeout = parse_pos_int(options.connect_timeout, 15);
+	let max_time = parse_pos_int(options.max_time, 180);
+
 	let argv = [
 		options.curl_bin || 'curl',
 		'-fsSL',
 		'--proto', '=http,https',
 		'--proto-redir', '=http,https',
-		'--connect-timeout', '' + (options.connect_timeout || '15'),
-		'--max-time', '' + (options.max_time || '180'),
+		'--connect-timeout', '' + conn_timeout,
+		'--max-time', '' + max_time,
 		'-o', out_path
 	];
+
+	if (type(options.headers) == 'array') {
+		for (let h in options.headers) {
+			if (type(h) == 'string' && length(h) > 0) {
+				push(argv, '-H');
+				push(argv, h);
+			}
+		}
+	}
 
 	if (via_proxy) {
 		let proxy_url = common.detect_local_proxy_url(options);
@@ -626,42 +672,130 @@ function curl_download(url, out_path, via_proxy, opts) {
 		return { ok: (code == 0), rc: code, argv: argv };
 	}
 
-	let rc = system(argv, 185000);
+	let rc = system(argv, (max_time + 5) * 1000);
 	return { ok: (rc == 0), rc: rc, argv: argv };
 }
 
-function check_single_channel_update(channel, uci_data, repo, mirror_prefix, via_proxy, arch, options) {
-	let release_raw = null;
-	if (channel == 'stable' && options.stable_release_json != null)
-		release_raw = options.stable_release_json;
-	else if (channel == 'prerelease' && options.prerelease_release_json != null)
-		release_raw = options.prerelease_release_json;
-	else if (options.release_json != null)
-		release_raw = options.release_json;
+function format_curl_error(rc) {
+	if (rc == 28 || (type(rc) == 'int' && rc < 0))
+		return 'GitHub API request timed out';
+	if (rc == 6)
+		return 'failed to resolve api.github.com';
+	if (rc == 7)
+		return 'failed to connect to api.github.com';
+	if (rc == 22)
+		return 'GitHub API returned an HTTP error (rate limit or repository not found)';
+	if (type(rc) == 'int' && rc > 0)
+		return sprintf('failed to fetch GitHub release information (curl exit %d)', rc);
+	return 'failed to fetch GitHub release information';
+}
 
-	if (release_raw == null) {
-		let api_url = (channel == 'prerelease')
-			? sprintf('https://api.github.com/repos/%s/releases?per_page=20', repo)
-			: sprintf('https://api.github.com/repos/%s/releases/latest', repo);
+function fetch_github_api_json(api_url, via_proxy, opts) {
+	let options = opts || {};
+	let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
+	common.ensure_dir(tmp_dir, 0755);
+	let tmp_api = common.next_tmp_path(tmp_dir + '/nimbus-gh-release');
 
-		let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
-		common.ensure_dir(tmp_dir, 0755);
-		let tmp_api = common.next_tmp_path(tmp_dir + '/nimbus-gh-release');
-		let dl = curl_download(api_url, tmp_api, via_proxy, options);
-		release_raw = fs.readfile(tmp_api);
+	let gzip_bin = (options.disable_gzip === true) ? null : find_gzip_bin();
+	let headers = [ 'Accept: application/vnd.github+json' ];
+	if (gzip_bin)
+		push(headers, 'Accept-Encoding: gzip');
+
+	let dl = curl_download(api_url, tmp_api, via_proxy, {
+		...options,
+		headers: headers
+	});
+	if (!dl.ok) {
 		fs.unlink(tmp_api);
-
-		if (!dl.ok || release_raw == null || length(trim(release_raw)) == 0) {
-			return {
-				ok: false,
-				channel: channel,
-				code: common.ERR_NETWORK,
-				error: 'failed to fetch GitHub release information'
-			};
-		}
+		return {
+			ok: false,
+			code: common.ERR_NETWORK,
+			error: format_curl_error(dl.rc)
+		};
 	}
 
-	let parsed = parse_release_info(release_raw, arch, {
+	let release_raw = null;
+	if (is_gzip_file(tmp_api)) {
+		let decomp_bin = gzip_bin || find_gzip_bin();
+		if (!decomp_bin) {
+			fs.unlink(tmp_api);
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: 'gzip binary not available to decompress GitHub API response'
+			};
+		}
+		let tmp_plain = common.next_tmp_path(tmp_dir + '/nimbus-gh-plain');
+		let pfh = fs.open(tmp_plain, 'wx', 0600);
+		if (!pfh) {
+			fs.unlink(tmp_api);
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: 'failed to create temporary decompression file'
+			};
+		}
+		pfh.close();
+		let drc = system([ '/bin/sh', '-c', 'exec "$1" -dc "$2" >"$3"', 'sh', decomp_bin, tmp_api, tmp_plain ], 15000);
+		fs.unlink(tmp_api);
+		if (drc != 0) {
+			fs.unlink(tmp_plain);
+			return {
+				ok: false,
+				code: common.ERR_NETWORK,
+				error: 'failed to decompress GitHub API response'
+			};
+		}
+		release_raw = fs.readfile(tmp_plain);
+		fs.unlink(tmp_plain);
+	} else {
+		release_raw = fs.readfile(tmp_api);
+		fs.unlink(tmp_api);
+	}
+
+	if (release_raw == null || length(trim(release_raw)) == 0) {
+		return {
+			ok: false,
+			code: common.ERR_NETWORK,
+			error: 'empty response from GitHub API'
+		};
+	}
+
+	let parsed = null;
+	try {
+		parsed = json(release_raw);
+	} catch (e) {
+		return {
+			ok: false,
+			code: common.ERR_VALIDATE_FAILED,
+			error: 'invalid GitHub Release JSON'
+		};
+	}
+
+	return {
+		ok: true,
+		data: parsed
+	};
+}
+
+function has_channel_release(rel_data, channel) {
+	let ch = common.normalize_core_channel(channel);
+	if (type(rel_data) == 'array') {
+		for (let item in rel_data) {
+			if (type(item) != 'object' || item.draft === true)
+				continue;
+			if (ch == 'prerelease' ? (item.prerelease === true) : (item.prerelease !== true))
+				return true;
+		}
+		return false;
+	}
+	if (type(rel_data) == 'object' && rel_data.draft !== true)
+		return (ch == 'prerelease') ? (rel_data.prerelease === true) : (rel_data.prerelease !== true);
+	return false;
+}
+
+function build_channel_update_result(channel, release_input, uci_data, mirror_prefix, arch, options) {
+	let parsed = parse_release_info(release_input, arch, {
 		...options,
 		channel: channel,
 		mirror_prefix: mirror_prefix
@@ -718,12 +852,112 @@ function check_update(uci_cfg, opts) {
 	if (!arch.ok)
 		return arch;
 
+	let start_sec = clock(true)[0];
+	let conn_t = parse_pos_int(options.connect_timeout, API_CONNECT_TIMEOUT);
+	let req_max_t = parse_pos_int(options.max_time, API_MAX_TIME);
+	let total_budget = parse_pos_int(options.total_budget, max(API_TOTAL_BUDGET, req_max_t));
+	let per_page = parse_pos_int(options.per_page, RELEASES_PER_PAGE);
+
+	function remaining_budget() {
+		return total_budget - (clock(true)[0] - start_sec);
+	}
+
+	function api_opts() {
+		let rem = remaining_budget();
+		let mt = min(req_max_t, max(rem, 1));
+		let ct = min(conn_t, mt);
+		return {
+			...options,
+			connect_timeout: ct,
+			max_time: mt
+		};
+	}
+
+	let latest_url = sprintf('https://api.github.com/repos/%s/releases/latest', repo);
+	let list_url_p1 = sprintf('https://api.github.com/repos/%s/releases?per_page=%d', repo, per_page);
+	let list_url_p2 = sprintf('https://api.github.com/repos/%s/releases?per_page=%d&page=2', repo, per_page);
+
+	function fetch_single_channel(channel) {
+		let injected = null;
+		if (channel == 'stable' && options.stable_release_json != null)
+			injected = options.stable_release_json;
+		else if (channel == 'prerelease' && options.prerelease_release_json != null)
+			injected = options.prerelease_release_json;
+		else if (options.release_json != null)
+			injected = options.release_json;
+
+		if (injected != null)
+			return build_channel_update_result(channel, injected, uci_data, mirror_prefix, arch, options);
+
+		let url = (channel == 'prerelease') ? list_url_p1 : latest_url;
+		let fetched = fetch_github_api_json(url, via_proxy, api_opts());
+		if (!fetched.ok) {
+			return {
+				ok: false,
+				channel: channel,
+				code: fetched.code || common.ERR_NETWORK,
+				error: fetched.error || 'failed to fetch GitHub release information'
+			};
+		}
+
+		let rel_data = fetched.data;
+		if (channel == 'prerelease' &&
+			!has_channel_release(rel_data, 'prerelease') &&
+			type(rel_data) == 'array' && length(rel_data) >= per_page &&
+			remaining_budget() >= 4) {
+			let fb = fetch_github_api_json(list_url_p2, via_proxy, api_opts());
+			if (fb.ok)
+				rel_data = fb.data;
+		}
+
+		return build_channel_update_result(channel, rel_data, uci_data, mirror_prefix, arch, options);
+	}
+
 	let req_ch = lc(trim('' + (options.channel || 'all')));
 	if (req_ch == 'stable' || req_ch == 'prerelease')
-		return check_single_channel_update(req_ch, uci_data, repo, mirror_prefix, via_proxy, arch, options);
+		return fetch_single_channel(req_ch);
 
-	let st_res = check_single_channel_update('stable', uci_data, repo, mirror_prefix, via_proxy, arch, options);
-	let pre_res = check_single_channel_update('prerelease', uci_data, repo, mirror_prefix, via_proxy, arch, options);
+	let st_res = null;
+	let pre_res = null;
+
+	if (options.stable_release_json != null || options.prerelease_release_json != null || options.release_json != null) {
+		st_res = fetch_single_channel('stable');
+		pre_res = fetch_single_channel('prerelease');
+	} else {
+		let fetched = fetch_github_api_json(list_url_p1, via_proxy, api_opts());
+		if (!fetched.ok) {
+			let err_code = fetched.code || common.ERR_NETWORK;
+			let err_msg = fetched.error || 'failed to fetch GitHub release information';
+			return {
+				ok: false,
+				code: err_code,
+				error: err_msg,
+				channels: {
+					stable: { ok: false, channel: 'stable', code: err_code, error: err_msg },
+					prerelease: { ok: false, channel: 'prerelease', code: err_code, error: err_msg }
+				}
+			};
+		}
+
+		let rel_list = fetched.data;
+		st_res = build_channel_update_result('stable', rel_list, uci_data, mirror_prefix, arch, options);
+		pre_res = build_channel_update_result('prerelease', rel_list, uci_data, mirror_prefix, arch, options);
+
+		if (!st_res.ok && !has_channel_release(rel_list, 'stable') && remaining_budget() >= 4) {
+			let fb_st = fetch_github_api_json(latest_url, via_proxy, api_opts());
+			if (fb_st.ok)
+				st_res = build_channel_update_result('stable', fb_st.data, uci_data, mirror_prefix, arch, options);
+		}
+
+		if (!pre_res.ok && !has_channel_release(rel_list, 'prerelease') &&
+			type(rel_list) == 'array' && length(rel_list) >= per_page &&
+			remaining_budget() >= 4) {
+			let fb_pre = fetch_github_api_json(list_url_p2, via_proxy, api_opts());
+			if (fb_pre.ok)
+				pre_res = build_channel_update_result('prerelease', fb_pre.data, uci_data, mirror_prefix, arch, options);
+		}
+	}
+
 	if (!st_res.ok && !pre_res.ok) {
 		return {
 			ok: false,
@@ -810,16 +1044,6 @@ function find_singbox_in_dir(dir_path) {
 		}
 	}
 	return null;
-}
-
-function is_gzip_file(path) {
-	let fh = fs.open(path, 'r');
-	if (!fh)
-		return false;
-	let head = fh.read(2);
-	fh.close();
-	return (type(head) == 'string' && length(head) == 2 &&
-		ord(head, 0) == 0x1f && ord(head, 1) == 0x8b);
 }
 
 function extract_or_stage_binary(src_path, extract_dir) {
@@ -969,6 +1193,9 @@ function install_core(opts) {
 
 		if (length(dl_url) == 0) {
 			let upd = check_update(uci_data, {
+				connect_timeout: 10,
+				max_time: 20,
+				total_budget: 30,
 				...options,
 				channel: target_channel
 			});

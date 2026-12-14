@@ -634,8 +634,10 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 1. **双槽位二进制管理**：
    - 统一以 `core.bin_dir`（默认 `/etc/nimbus/bin`）为存储目录，独立维护 `<bin_dir>/sing-box-stable`（正式版）与 `<bin_dir>/sing-box-prerelease`（预发布版），由 `core.channel`（`'stable'` | `'prerelease'`）指定当前激活槽位。
 2. **版本查询**：
+   - API 请求统一携带 `Accept: application/vnd.github+json`，并在本机存在 `gzip` 时携带 `Accept-Encoding: gzip` 后按魔数（`0x1f 0x8b`）自动通过 `gzip -dc` 解压（不依赖 `libcurl` 的 `zlib` 编译选项），大幅缩减 `sing-box` 多资产 Release JSON 的传输体积与解析开销；版本查询使用有界超时（单次 `--connect-timeout 6 --max-time 12`，`core_check_update` 总预算 `15s`），确保始终在 LuCI 默认 `20s` `rpctimeout` 内返回明确 `E_NETWORK` 错误而不触发浏览器 `XHR request timed out`（后台 `core_install` 下载大体积二进制仍保持 `15s`/`180s` 超时）。
+   - `channel == 'all'`：单次请求 `GET https://api.github.com/repos/<repo>/releases?per_page=6` 并一次性解析提取最新 `stable`（`draft == false && prerelease == false`）与最新 `prerelease`（`draft == false && prerelease == true`）；仅当首页 6 条中缺失某一通道且剩余时间预算充裕时，分别按需回退请求 `releases/latest` 或 `releases?per_page=6&page=2`。
    - `channel == 'stable'`：`GET https://api.github.com/repos/<repo>/releases/latest`（且要求 `draft == false && prerelease == false`）。
-   - `channel == 'prerelease'`：`GET https://api.github.com/repos/<repo>/releases?per_page=20`，严格选取首条 `draft == false && prerelease == true` 的预发布版本（专职追踪 `alpha`/`beta`/`rc`，不被旧分支正式版补丁覆盖）。
+   - `channel == 'prerelease'`：`GET https://api.github.com/repos/<repo>/releases?per_page=6`（首页无预发布条目且预算充裕时回退 `page=2`），严格选取首条 `draft == false && prerelease == true` 的预发布版本（专职追踪 `alpha`/`beta`/`rc`，不被旧分支正式版补丁覆盖）。
    - 若 `core.download_via_proxy == '1'` 且本地代理入站可用，版本查询与资产下载均附加 `--proxy`；若配置了 `core.mirror_prefix`，对资产下载 URL 拼接镜像前缀。API 失败时直接返回明确 `E_NETWORK` 错误。
 3. **两阶段空间检查**：
    - **下载前预检**：检查 `/tmp` 可用空间 `>= max(asset_size * 3.5, 55MB)`，且 `core.bin_dir` 可用空间 `>= max(asset_size * 3.0, 40MB)`（若 `/tmp` 与目标目录位于同一文件系统，则合并按总量校验；不足则中止下载并报 `E_DISK_SPACE`）。

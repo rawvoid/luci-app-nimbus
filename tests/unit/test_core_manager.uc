@@ -521,4 +521,107 @@ check(chk_all.ok === true &&
 	chk_all.channels?.prerelease?.update_available === false,
 	'check_update(channel="all") compares each slot against its own installed version');
 
+// 10. Regression tests: single-request channel="all", gzip API decompression, bounded API timeouts, and fallback
+let fetched_urls = [];
+let chk_single_req = cm.check_update(dual_uci, {
+	channel: 'all',
+	openwrt_arch: 'aarch64_cortex-a53',
+	fetcher: (url, out_path) => {
+		push(fetched_urls, url);
+		common.atomic_write(out_path, mixed_releases_json, 0600);
+		return { ok: true, rc: 0 };
+	}
+});
+check(chk_single_req.ok === true &&
+	length(fetched_urls) == 1 &&
+	fetched_urls[0] == 'https://api.github.com/repos/SagerNet/sing-box/releases?per_page=6' &&
+	chk_single_req.channels?.stable?.latest_version == '1.14.5' &&
+	chk_single_req.channels?.prerelease?.latest_version == '1.15.0-alpha.14',
+	'check_update(channel="all") fetches releases?per_page=6 once and resolves both channels');
+
+// 10b. Gzipped GitHub API response is transparently decompressed and curl receives Accept-Encoding: gzip & bounded timeouts
+let mixed_plain_file = work_dir + '/mixed_releases.json';
+let mixed_gz_file = work_dir + '/mixed_releases.json.gz';
+check(common.atomic_write(mixed_plain_file, mixed_releases_json, 0600), 'write mixed_releases.json');
+let gzip_bin = fs.access('/bin/gzip', 'x') ? '/bin/gzip' : '/usr/bin/gzip';
+check(system([ '/bin/sh', '-c', 'exec "$1" -c "$2" >"$3"', 'sh', gzip_bin, mixed_plain_file, mixed_gz_file ]) == 0,
+	'compress mixed_releases.json with gzip');
+
+let recorded_api_argvs = [];
+let chk_gzip = cm.check_update(dual_uci, {
+	channel: 'all',
+	openwrt_arch: 'aarch64_cortex-a53',
+	runner: (argv) => {
+		push(recorded_api_argvs, argv);
+		let out_idx = index(argv, '-o');
+		if (out_idx >= 0 && out_idx + 1 < length(argv))
+			system([ '/bin/cp', '-f', mixed_gz_file, argv[out_idx + 1] ]);
+		return { rc: 0 };
+	}
+});
+check(chk_gzip.ok === true &&
+	length(recorded_api_argvs) == 1 &&
+	index(recorded_api_argvs[0], 'Accept-Encoding: gzip') >= 0 &&
+	index(recorded_api_argvs[0], 'Accept: application/vnd.github+json') >= 0 &&
+	index(recorded_api_argvs[0], '--connect-timeout') >= 0 &&
+	recorded_api_argvs[0][index(recorded_api_argvs[0], '--connect-timeout') + 1] == '6' &&
+	index(recorded_api_argvs[0], '--max-time') >= 0 &&
+	recorded_api_argvs[0][index(recorded_api_argvs[0], '--max-time') + 1] == '12' &&
+	chk_gzip.channels?.stable?.latest_version == '1.14.5' &&
+	chk_gzip.channels?.prerelease?.latest_version == '1.15.0-alpha.14',
+	'check_update requests gzip with bounded API timeouts (6s/12s) and decompresses gzipped GitHub JSON');
+
+// 10c. When first page has only prereleases, channel="all" falls back to releases/latest for stable
+let pre_only_json = sprintf('%.2J', [
+	{
+		tag_name: 'v1.15.0-alpha.14',
+		prerelease: true,
+		draft: false,
+		published_at: '2026-11-28T10:00:00Z',
+		assets: [
+			{
+				name: 'sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz',
+				size: 1024,
+				browser_download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.15.0-alpha.14/sing-box-1.15.0-alpha.14-linux-arm64-musl.tar.gz'
+			}
+		]
+	}
+]);
+let fb_urls = [];
+let chk_fb = cm.check_update(dual_uci, {
+	channel: 'all',
+	openwrt_arch: 'aarch64_cortex-a53',
+	fetcher: (url, out_path) => {
+		push(fb_urls, url);
+		if (index(url, '/releases/latest') >= 0)
+			common.atomic_write(out_path, rel_fixture_raw, 0600);
+		else
+			common.atomic_write(out_path, pre_only_json, 0600);
+		return { ok: true, rc: 0 };
+	}
+});
+check(chk_fb.ok === true &&
+	length(fb_urls) == 2 &&
+	index(fb_urls[0], '/releases?per_page=6') >= 0 &&
+	index(fb_urls[1], '/releases/latest') >= 0 &&
+	chk_fb.channels?.stable?.latest_version == '1.14.4' &&
+	chk_fb.channels?.prerelease?.latest_version == '1.15.0-alpha.14',
+	'check_update(channel="all") falls back to releases/latest when first page contains no stable release');
+
+// 10d. Curl timeout returns E_NETWORK immediately without redundant second request
+let timeout_calls = 0;
+let chk_to = cm.check_update(dual_uci, {
+	channel: 'all',
+	openwrt_arch: 'aarch64_cortex-a53',
+	runner: (argv) => {
+		timeout_calls++;
+		return { rc: 28 };
+	}
+});
+check(chk_to.ok === false &&
+	timeout_calls == 1 &&
+	chk_to.code == common.ERR_NETWORK &&
+	index(chk_to.error, 'timed out') >= 0,
+	'check_update(channel="all") fails fast with E_NETWORK on curl timeout without issuing a second request');
+
 printf('test_core_manager.uc: %d assertions passed\n', passed);

@@ -278,32 +278,44 @@ table inet nimbus {
         drop
     }
     chain prerouting_acl {
-        type filter hook prerouting priority dstnat + 2; policy accept;
+        type filter hook prerouting priority dstnat - 10; policy accept;
         iifname != @lan_ifaces return
-        meta l4proto != { tcp, udp } return
-        meta mark 0xff return
         ct status dnat return
         ct direction reply return
+        meta mark 0xff return
+        ct state invalid,untracked return
         fib daddr type { local, broadcast, multicast, anycast } return
         ct mark & 0x30 == 0x10 return
-        ct mark & 0x30 == 0x30 return
-        ct mark & 0x30 == 0x20 meta nfproto ipv4 meta l4proto udp goto tproxy_udp_v4
         ct mark & 0x30 == 0x20 return
+        ct mark & 0x30 == 0x30 return
         ip daddr @src_cn_v4 ct mark set ct mark & 0xffffffcf | 0x10 return
         ip daddr @dom_r1_v4 ct mark set ct mark & 0xffffffcf | 0x30 return
-        ct mark set ct mark & 0xffffffcf | 0x20
-        meta nfproto ipv4 meta l4proto udp goto tproxy_udp_v4
+        ct mark set ct mark & 0xffffffcf | 0x20 return
     }
     chain prerouting_tcp {
         type nat hook prerouting priority dstnat + 3; policy accept;
-        iifname != @lan_ifaces return
         meta l4proto != tcp return
+        iifname != @lan_ifaces return
+        ct status dnat return
         ct mark & 0x30 != 0x20 return
         meta nfproto ipv4 meta l4proto tcp counter name "tcp_proxied" redirect to :7891
+    }
+    chain prerouting_tproxy {
+        type filter hook prerouting priority dstnat + 4; policy accept;
+        meta l4proto != udp return
+        iifname != @lan_ifaces return
+        ct state invalid,untracked return
+        ct mark & 0x30 != 0x20 return
+        ct status dnat return
+        ct direction reply return
+        meta mark 0xff return
+        fib daddr type { local, broadcast, multicast, anycast } return
+        goto tproxy_udp_v4
     }
     chain forward_acl {
         type filter hook forward priority filter - 1; policy accept;
         ct mark & 0x30 != 0x30 return
+        ct state invalid,untracked return
         meta l4proto tcp counter name "acl_blocked" reject with tcp reset
         counter name "acl_blocked" reject with icmpx type admin-prohibited
     }

@@ -1184,8 +1184,8 @@ function reload_access_control(uci_cfg, opts) {
 					push(merged_exclude_dom, ds);
 			}
 
-			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'dnsmasq_singbox')
-				? dns.resolve_direct_dns_for_acl(uci_data, options)
+			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'dnsmasq_singbox' && pre_compiled.uses_direct_dns === true)
+				? (pre_compiled.direct_dns || dns.resolve_direct_dns_for_acl(uci_data, options))
 				: null;
 			let nres = nft.apply_rules({
 				uci: uci_data,

@@ -18,6 +18,7 @@ const DEFAULT_LOG_TIMER_MS = 30000;
 const DEFAULT_KILL_GRACE_MS = 5000;
 const DEFAULT_WAIT_EXIT_MS = 6000;
 const LOCK_TIMEOUT_MS = 5000;
+const LOCK_STOP_TIMEOUT_MS = 10000;
 const LOCK_EXIT_CODE = 11;
 const WAIT_UPSTREAM_EXIT_CODE = 12;
 
@@ -733,7 +734,7 @@ function cmd_prepare_start(paths, is_reload) {
 		old_state?.dom_rule_sigs,
 		pre_dns_comp.ok ? pre_dns_comp.dom_rule_sigs : {}
 	);
-	let pre_acl_direct_dns = (uci_cfg?.dns?.mode == 'dnsmasq_singbox')
+	let pre_acl_direct_dns = (uci_cfg?.dns?.mode == 'dnsmasq_singbox' && pre_dns_comp.uses_direct_dns === true)
 		? (pre_dns_comp.direct_dns || dns.resolve_direct_dns_for_acl(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
@@ -851,19 +852,75 @@ function cmd_prepare_start(paths, is_reload) {
 }
 
 function cmd_stop(paths) {
-	let lock_fh = common.acquire_lock(LOCK_TIMEOUT_MS, paths.lock_file);
+	let lock_ms = env_int('NIMBUS_LOCK_TIMEOUT_MS', LOCK_STOP_TIMEOUT_MS);
+	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
 	let old_state = common.read_state(paths.state_file) || {};
+	let stop_warnings = [];
+	let last_error = null;
+	let had_error = false;
+
+	if (!lock_fh) {
+		let lock_err = sprintf('timed out acquiring nimbus lock after %dms during stop; proceeding with forced teardown', lock_ms);
+		common.log_msg('error', lock_err, paths.log_file);
+		warn(lock_err + '\n');
+		push(stop_warnings, lock_err);
+		last_error = lock_err;
+		had_error = true;
+	}
+
+	let active_target = common.resolve_active_target(uci_cfg, {
+		composers_dir: paths.composers_dir,
+		profiles_dir: paths.profiles_dir
+	});
+	let active_kind = active_target.ok ? active_target.kind : null;
+	let stopped_effective = (type(old_state?.effective) == 'object')
+		? {
+			...old_state.effective,
+			local_dns_source: 'none',
+			local_dns_server: null,
+			local_dns_interface: null
+		}
+		: old_state?.effective;
+
+	function write_stopped_state(warnings_list, err_text) {
+		common.write_state({
+			...old_state,
+			state: 'stopped',
+			emergency_lockdown: false,
+			enabled: (uci_cfg?.global?.enabled == '1'),
+			active_profile: uci_cfg?.global?.active_profile || '',
+			active_kind: active_kind,
+			active_name: active_target.ok ? active_target.name : '',
+			composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
+			effective: stopped_effective,
+			access: default_access_summary(uci_cfg, old_state.access),
+			dom_rule_sigs: {},
+			warnings: warnings_list,
+			last_error: err_text,
+			updated_at: time()
+		}, paths.state_file);
+	}
 
 	fs.unlink(paths.pid_file);
 	fs.unlink(paths.list_sets_file);
 	fs.unlink(paths.wan_sets_file);
+	// During lockless forced teardown (!lock_fh), mark stopped BEFORE tearing down firewall/DNS so concurrent hotplug skips self-heal or wakeup reload
+	if (!lock_fh)
+		write_stopped_state(stop_warnings, last_error);
+
 	let del_res = nft.delete_table({
 		nft_bin: paths.nft_bin,
 		dry_run: paths.nft_dry_run
 	});
-	if (!del_res.ok)
-		common.log_msg('error', sprintf('failed to delete table inet nimbus on stop: %s', del_res.error || 'nft error'), paths.log_file);
+	if (!del_res.ok) {
+		let del_err = sprintf('failed to delete table inet nimbus on stop: %s', del_res.error || 'nft error');
+		common.log_msg('error', del_err, paths.log_file);
+		warn(del_err + '\n');
+		push(stop_warnings, del_err);
+		last_error = del_err;
+		had_error = true;
+	}
 
 	if (!paths.skip_routes) {
 		route.cleanup_routes({
@@ -873,12 +930,15 @@ function cmd_stop(paths) {
 		});
 	}
 
-	let stop_warnings = [];
 	let dns_res = maybe_restore_dns(paths);
 	if (type(dns_res) == 'object' && dns_res.ok === false) {
 		let dns_err = sprintf('failed to restore dnsmasq on stop: %s', dns_res.error || 'dns error');
 		common.log_msg('error', dns_err, paths.log_file);
+		warn(dns_err + '\n');
 		push(stop_warnings, dns_err);
+		if (!last_error)
+			last_error = dns_err;
+		had_error = true;
 	}
 
 	if (!paths.skip_cron_sync && uci_cfg?.global?.enabled == '0') {
@@ -896,39 +956,11 @@ function cmd_stop(paths) {
 		});
 	}
 
-	let active_target = common.resolve_active_target(uci_cfg, {
-		composers_dir: paths.composers_dir,
-		profiles_dir: paths.profiles_dir
-	});
-	let active_kind = active_target.ok ? active_target.kind : null;
-	let stopped_effective = (type(old_state?.effective) == 'object')
-		? {
-			...old_state.effective,
-			local_dns_source: 'none',
-			local_dns_server: null,
-			local_dns_interface: null
-		}
-		: old_state?.effective;
-	common.write_state({
-		...old_state,
-		state: 'stopped',
-		emergency_lockdown: false,
-		enabled: (uci_cfg?.global?.enabled == '1'),
-		active_profile: uci_cfg?.global?.active_profile || '',
-		active_kind: active_kind,
-		active_name: active_target.ok ? active_target.name : '',
-		composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
-		effective: stopped_effective,
-		access: default_access_summary(uci_cfg, old_state.access),
-		dom_rule_sigs: {},
-		warnings: stop_warnings,
-		last_error: null,
-		updated_at: time()
-	}, paths.state_file);
+	write_stopped_state(stop_warnings, last_error);
 
 	if (lock_fh)
 		common.release_lock(lock_fh);
-	return 0;
+	return had_error ? 1 : 0;
 }
 
 function cmd_hotplug(paths, hotplug_action) {

@@ -919,7 +919,7 @@ function build_lan_proxy_fastpath(include_direct_return, has_lan_proxy, has_traf
 	if (include_direct_return)
 		push(lines, '\t\tct mark & 0x30 == 0x10 return');
 	if (has_lan_proxy)
-		push(lines, '\t\tct mark & 0x30 == 0x20 goto acl_proxy_udp');
+		push(lines, '\t\tct mark & 0x30 == 0x20 return');
 	if (has_traffic_block && has_lan_proxy) {
 		push(lines, '\t\tct mark & 0x30 == 0x00 goto acl_traffic_eval');
 	} else if (has_traffic_block) {
@@ -1126,22 +1126,14 @@ function build_rules_plan(uci_cfg, opts) {
 			'\t\tdrop'
 		]);
 		append_subchain(chains, 'acl_proxy_udp', [
-			'\t\tmeta l4proto != udp return',
 			'\t\tmeta nfproto ipv4 goto tproxy_udp_v4',
 			'\t\tmeta nfproto ipv6 goto tproxy_udp_v6'
 		]);
 	}
 
-	if (has_lan_proxy) {
-		append_subchain(chains, 'acl_mark_proxy', [
-			'\t\tct mark set ct mark & 0xffffffcf | 0x20',
-			'\t\tgoto acl_proxy_udp'
-		]);
-	}
-
 	let verdict_bypass = 'ct mark set ct mark & 0xffffffcf | 0x10 return';
 	let verdict_block = 'ct mark set ct mark & 0xffffffcf | 0x30 return';
-	let verdict_proxy = 'goto acl_mark_proxy';
+	let verdict_proxy = 'ct mark set ct mark & 0xffffffcf | 0x20 return';
 
 	if (need_traffic_eval) {
 		let acl_verdicts = { bypass: verdict_bypass, proxy: verdict_proxy, block: verdict_block };
@@ -1198,50 +1190,45 @@ function build_rules_plan(uci_cfg, opts) {
 	if (need_traffic_eval && !promote_direct_fastpath)
 		append_subchain(chains, 'acl_lan_proxy', build_lan_proxy_fastpath(true, has_lan_proxy, has_traffic_block));
 
-	// prerouting_acl: unified LAN decision chain + loopback local UDP sink
-	if (!short_circuit_bypass || has_output_udp) {
+	// prerouting_acl: unified LAN decision chain (dstnat - 10 executes strictly before kernel nf_nat_inet_fn @ -100)
+	if (!short_circuit_bypass) {
 		push(chains, '');
 		push(chains, '\tchain prerouting_acl {');
-		push(chains, '\t\ttype filter hook prerouting priority dstnat + 2; policy accept;');
+		push(chains, '\t\ttype filter hook prerouting priority dstnat - 10; policy accept;');
+		push(chains, '\t\tiifname != @lan_ifaces return');
+		push(chains, '\t\tct status dnat return');
+		push(chains, '\t\tct direction reply return');
+		push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
+		if (promote_direct_fastpath)
+			push(chains, '\t\tct mark & 0x30 == 0x10 return');
+		push(chains, '\t\tct state invalid,untracked return');
+		push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
+		push(chains, '\t\tip daddr @lan_v4 return');
+		push(chains, '\t\tmeta l4proto icmp icmp type { 3, 11, 12 } return');
+		push(chains, '\t\tip6 daddr @lan_v6 return');
+		push(chains, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
 
-		if (has_output_udp)
-			push(chains, sprintf('\t\tmeta mark %s iifname "lo" goto acl_proxy_udp', proxy_mark_hex));
-
-		if (!short_circuit_bypass) {
-			push(chains, '\t\tiifname != @lan_ifaces return');
-			push(chains, '\t\tct status dnat return');
-			push(chains, '\t\tct direction reply return');
-			push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
-			if (promote_direct_fastpath)
-				push(chains, '\t\tct mark & 0x30 == 0x10 return');
-			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-			push(chains, '\t\tip daddr @lan_v4 return');
-			push(chains, '\t\tmeta l4proto icmp icmp type { 3, 11, 12 } return');
-			push(chains, '\t\tip6 daddr @lan_v6 return');
-			push(chains, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
-
-			if (promote_direct_fastpath) {
-				for (let line in build_lan_proxy_fastpath(false, has_lan_proxy, has_traffic_block))
-					push(chains, line);
-			} else {
-				emit_device_rules(chains, dev_rules, {
-					bypass: verdict_bypass,
-					proxy: 'goto acl_lan_proxy',
-					block: verdict_block
-				});
-				push(chains, (lan_mode == 'default_bypass') ? ('\t\t' + verdict_bypass) : '\t\tgoto acl_lan_proxy');
-			}
+		if (promote_direct_fastpath) {
+			for (let line in build_lan_proxy_fastpath(false, has_lan_proxy, has_traffic_block))
+				push(chains, line);
+		} else {
+			emit_device_rules(chains, dev_rules, {
+				bypass: verdict_bypass,
+				proxy: 'goto acl_lan_proxy',
+				block: verdict_block
+			});
+			push(chains, (lan_mode == 'default_bypass') ? ('\t\t' + verdict_bypass) : '\t\tgoto acl_lan_proxy');
 		}
 		push(chains, '\t}');
 	}
 
-	// prerouting_tcp: minimal NAT redirect stub for ct mark == 0x20
+	// prerouting_tcp: minimal NAT redirect stub for ct mark == 0x20 (runs in -100 nf_nat_inet_fn after fw4::dstnat & prerouting_dns)
 	if (has_lan_proxy) {
 		push(chains, '');
 		push(chains, '\tchain prerouting_tcp {');
 		push(chains, '\t\ttype nat hook prerouting priority dstnat + 3; policy accept;');
-		push(chains, '\t\tiifname != @lan_ifaces return');
 		push(chains, '\t\tmeta l4proto != tcp return');
+		push(chains, '\t\tiifname != @lan_ifaces return');
 		push(chains, '\t\tct status dnat return');
 		push(chains, '\t\tct mark & 0x30 != 0x20 return');
 		push(chains, sprintf('\t\tmeta nfproto ipv4 meta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port));
@@ -1249,7 +1236,30 @@ function build_rules_plan(uci_cfg, opts) {
 		push(chains, '\t}');
 	}
 
-	// forward_acl: 2-bit early exit for 0x00/0x10 + 0x20 leak guard & 0x30 instant rejection
+	// prerouting_tproxy: post-NAT UDP TPROXY & loopback local UDP sink (dstnat + 4 runs after fw4::dstnat & prerouting_dns)
+	if (has_lan_proxy || has_output_udp) {
+		push(chains, '');
+		push(chains, '\tchain prerouting_tproxy {');
+		push(chains, '\t\ttype filter hook prerouting priority dstnat + 4; policy accept;');
+		push(chains, '\t\tmeta l4proto != udp return');
+		if (has_output_udp)
+			push(chains, sprintf('\t\tmeta mark %s iifname "lo" goto acl_proxy_udp', proxy_mark_hex));
+		if (has_lan_proxy) {
+			push(chains, '\t\tiifname != @lan_ifaces return');
+			push(chains, '\t\tct state invalid,untracked return');
+			push(chains, '\t\tct mark & 0x30 != 0x20 return');
+			push(chains, '\t\tct status dnat return');
+			push(chains, '\t\tct direction reply return');
+			push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
+			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
+			push(chains, '\t\tip daddr @lan_v4 return');
+			push(chains, '\t\tip6 daddr @lan_v6 return');
+			push(chains, '\t\tgoto acl_proxy_udp');
+		}
+		push(chains, '\t}');
+	}
+
+	// forward_acl: 2-bit early exit for 0x00/0x10 + invalid/untracked safety + 0x20 leak guard (dnat exempt after 0x30 block)
 	if (has_lan_proxy || has_any_block) {
 		let block_reject_lines = [
 			'\t\tmeta l4proto tcp counter name "acl_blocked" reject with tcp reset',
@@ -1263,14 +1273,18 @@ function build_rules_plan(uci_cfg, opts) {
 		push(chains, '\t\ttype filter hook forward priority filter - 1; policy accept;');
 		if (has_lan_proxy && has_any_block) {
 			push(chains, '\t\tct mark & 0x20 == 0 return');
+			push(chains, '\t\tct state invalid,untracked return');
 			push(chains, '\t\tct mark & 0x10 != 0 goto forward_acl_block');
 		} else if (has_lan_proxy) {
 			push(chains, '\t\tct mark & 0x30 != 0x20 return');
+			push(chains, '\t\tct state invalid,untracked return');
 		} else {
 			push(chains, '\t\tct mark & 0x30 != 0x30 return');
+			push(chains, '\t\tct state invalid,untracked return');
 		}
 
 		if (has_lan_proxy) {
+			push(chains, '\t\tct status dnat return');
 			push(chains, '\t\tct direction original ct state related drop');
 			if (length(fakeip_v4) > 0) {
 				used_sets.fakeip_v4 = true;
@@ -2125,6 +2139,14 @@ function delete_table(opts) {
 	fs.unlink(del_path);
 
 	if (res.rc != 0) {
+		if (res.rc > 0) {
+			// If atomic table delete fails (e.g. kernel EBUSY), clear rules so base chains fall back to policy accept without creating a zombie table
+			let fl_path = common.next_tmp_path(tmp_dir + '/nimbus-flush');
+			if (common.atomic_write(fl_path, 'flush table inet nimbus\n', 0600)) {
+				run_nft_cmd([ nft_bin, '-f', fl_path ], options);
+				fs.unlink(fl_path);
+			}
+		}
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
@@ -2476,7 +2498,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 			if (!warned_dns_redirect && (sec.dns_redirect == '1' || sec.dns_redirect === 1 || sec.dns_redirect === true)) {
 				warned_dns_redirect = true;
 				push(warnings,
-					'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_acl (dstnat + 2), conflicting with UDP TPROXY original destination and per-device bypass/block rules; disable dnsmasq dns_redirect and use nimbus dns.hijack_lan_dns instead'
+					'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4), causing split TCP/UDP port-53 hijacking on proxied devices and overriding bypass/block device DNS isolation; disable dnsmasq dns_redirect and use nimbus dns.hijack_lan_dns instead'
 				);
 			}
 

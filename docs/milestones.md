@@ -71,7 +71,7 @@
 **目标**：打通独立防火墙表 `table inet nimbus` 双态生成、双栈策略路由、`procd` + `supervisor.uc` 托管、Fail-Closed 状态机与接口事件自愈。
 
 ### 交付物
-- `nimbus/files/usr/share/nimbus/nft_manager.uc`（双态规则生成、`lan_v4`/`lan_v6` 绕行、统一 `prerouting_acl` + `prerouting_tcp` + `forward_acl` 管道、`ct mark` 2-bit 三态缓存、设备控制规则优先于 `lan_device_mode` 默认策略按序匹配、动态域名超时集合 `dom_*` 快照平滑迁移、`list_sets.nft` / `wan_sets.nft` 原子热更新、计数器 JSON 解析、LAN Zone `input` 诊断检测）
+- `nimbus/files/usr/share/nimbus/nft_manager.uc`（双态规则生成、`lan_v4`/`lan_v6` 绕行、统一 `prerouting_acl` + `prerouting_tcp` + `prerouting_tproxy` + `forward_acl` 管道、`ct mark` 2-bit 三态缓存、设备控制规则优先于 `lan_device_mode` 默认策略按序匹配、动态域名超时集合 `dom_*` 快照平滑迁移、`list_sets.nft` / `wan_sets.nft` 原子热更新、计数器 JSON 解析、LAN Zone `input` 诊断检测）
 - `nimbus/files/usr/share/nimbus/route_manager.uc`（IPv4/IPv6 `tproxy_redirect` 策略路由、`sysctl` 调优、幂等清理与自愈）
 - `nimbus/files/usr/share/nimbus/supervisor.uc`（纯 `ucode` + `uloop` 监督器：管理 `sing-box.pid`、区分 `SIGTERM` 主动停机与异常崩溃重试窗口、耗尽触发 Fail Handler、`30s` 定时器对 `/var/log/nimbus.log` 实施 512KB->256KB 滞回截断）
 - `nimbus/files/etc/init.d/nimbus`（`USE_PROCD=1`、托管 `supervisor.uc` 且不开 `procd respawn`、自动计算 `GOMEMLIMIT`、`-D /var/run/nimbus`、`RLIMIT_NOFILE=65535`、校验失败 Fail Handler、比对 `config.json` `SHA256` 的差异化 `reload_service` 与 `procd_add_reload_trigger`）
@@ -81,8 +81,8 @@
 ### 验收标准
 - [ ] 生成的 `tproxy_redirect`、`lockdown` 双态 `nftables` 规则在各类边界组合（空 Set、`proxy_local=0/1`、`hijack_lan_dns=0/1`、`lan_device_mode=default_proxy/default_bypass` 及 `bypass`/`proxy`/`block` 设备规则、`ip`/`port`/`ip_port`/`domain`/`list` 访问控制规则）下均不输出非法 `elements = { }` 且无范围泄漏
 - [ ] 所有生成的规则文件通过真实 `sudo nft -c -f` 语法校验
-- [ ] `prerouting_dns`（`dstnat + 1`）与 `prerouting_tcp`（`dstnat + 3`）均含 `ct status dnat return` 与 `fib daddr type local return`
-- [ ] `prerouting_acl`（`dstnat + 2`）与 `forward_acl`（`filter - 1`）正确实现 `ct mark & 0x30`（`0x10` 直连 / `0x20` 代理 / `0x30` 阻断）统一状态传递
+- [ ] `prerouting_dns`（`dstnat + 1`）、`prerouting_tcp`（`dstnat + 3`）与 `prerouting_tproxy`（`dstnat + 4`）均含 `ct status dnat return` 与 `fib daddr type local return`（`prerouting_tcp` 经前置 `prerouting_acl` 与内部 `ct status dnat return` 保护）
+- [ ] `prerouting_acl`（`dstnat - 10`，早于 `-100` `nf_nat_inet_fn()`）、`prerouting_tproxy`（`dstnat + 4`）与 `forward_acl`（`filter - 1`）正确实现 `ct mark & 0x30`（`0x10` 直连 / `0x20` 代理 / `0x30` 阻断）统一状态传递并防护 `ct == NULL`（`invalid,untracked`）穿透与 `fw4::dstnat` 端口转发误杀
 - [ ] `lockdown` 规则仅 Hook `forward` 链，不拦截 `input`，无条件放行 `icmpv6`，并严格继承有序设备与流量规则（仅 `bypass` 放行，`proxy` 与 `block` 均拒绝）
 - [ ] `supervisor.uc` 单元测试验证 `SIGTERM` 退出不触发 Fail Handler，崩溃耗尽后触发 `LOCKDOWN`/`fail_open=1` 且不重新拉起，超过 512KB 日志滞回截断为 256KB
 - [ ] `init.d` `reload_service` 在仅变更不影响 `config.json` 的配置时跳过重启 `sing-box`

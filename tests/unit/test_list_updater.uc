@@ -1372,4 +1372,91 @@ check(pin_hot_2.ok === true && pin_hot_2.hot_reloaded === false &&
 
 check(nft.delete_table({ nft_bin: live_nft_bin }).ok === true, 'clean up live list_updater nft table');
 
+// 24. reload_access_control gates port-53 WAN DNS bypass in output_tcp strictly on pre_compiled.uses_direct_dns
+let dd_dir = work_dir + '/direct_dns_gate';
+check(common.ensure_dir(dd_dir, 0755) && common.ensure_dir(dd_dir + '/acl_d', 0755), 'create dd_dir');
+let dd_resolv = dd_dir + '/resolv.conf.auto';
+check(common.atomic_write(dd_resolv, 'nameserver 202.96.128.86\n', 0644), 'seed dd_resolv');
+let dd_uci_blk =
+	"config main 'global'\n\toption topology 'main'\n\toption proxy_local '1'\n\n" +
+	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
+	"config access_rule 'r_blk'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";
+check(common.atomic_write(fam_conf + '/nimbus', dd_uci_blk, 0644), 'write dd_uci_blk (no domain bypass)');
+check(common.write_state({
+	state: 'running',
+	topology: 'main',
+	effective: { proxy_local: true },
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed running state for direct_dns gate test');
+let dd_rules_file = dd_dir + '/rules.nft';
+let dd_opts = {
+	uci_confdir: fam_conf,
+	uci_savedir: fam_save,
+	state_file: fam_state,
+	rules_file: dd_rules_file,
+	acl_conf_dir: dd_dir + '/acl_d',
+	resolv_auto_path: dd_resolv,
+	dnsmasq_has_nftset: true,
+	skip_dns_reload: true,
+	skip_dns_test: true,
+	skip_ubus: true,
+	nft_bin: live_nft_bin,
+	nft_dry_run: true,
+	skip_lock: true
+};
+let dd_res_no_byp = lu.reload_access_control(null, dd_opts);
+check(dd_res_no_byp.ok === true && index(fs.readfile(dd_rules_file) || '', '202.96.128.86 tcp dport 53') < 0,
+	'reload_access_control does NOT emit port-53 WAN DNS bypass when no domain bypass rules exist');
+
+let dd_uci_byp = dd_uci_blk +
+	"\nconfig access_rule 'r_byp'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'cn.example.com'\n\toption policy 'bypass'\n";
+check(common.atomic_write(fam_conf + '/nimbus', dd_uci_byp, 0644), 'write dd_uci_byp (with domain bypass)');
+let dd_res_with_byp = lu.reload_access_control(null, dd_opts);
+let st_with_byp = common.read_state(fam_state);
+check(dd_res_with_byp.ok === true &&
+	index(fs.readfile(dd_rules_file) || '', '202.96.128.86 tcp dport 53 return') >= 0 &&
+	index(fs.readfile(dd_rules_file) || '', '202.96.128.86 udp dport 53') >= 0 &&
+	st_with_byp?.effective?.acl_uses_direct_dns === true &&
+	st_with_byp?.effective?.acl_direct_dns == '202.96.128.86',
+	'reload_access_control emits port-53 WAN DNS bypass and records acl_uses_direct_dns/acl_direct_dns when domain bypass exists');
+
+// Regression: disabling the last domain bypass rule when state.json had acl_uses_direct_dns=true & acl_direct_dns='202.96.128.86'
+// MUST remove the 202.96.128.86 :53 bypass rule from rules.nft and clear state.json fields!
+let dd_uci_byp_disabled = replace(dd_uci_byp,
+	"config access_rule 'r_byp'\n\toption enabled '1'",
+	"config access_rule 'r_byp'\n\toption enabled '0'");
+check(common.atomic_write(fam_conf + '/nimbus', dd_uci_byp_disabled, 0644), 'disable last domain bypass rule');
+let dd_res_dis = lu.reload_access_control(null, dd_opts);
+let dd_rules_dis = fs.readfile(dd_rules_file) || '';
+let st_after_dis = common.read_state(fam_state);
+check(dd_res_dis.ok === true &&
+	index(dd_rules_dis, '202.96.128.86') < 0 &&
+	st_after_dis?.effective?.acl_uses_direct_dns === false &&
+	st_after_dis?.effective?.acl_direct_dns === null,
+	'reload_access_control removes stale :53 WAN DNS bypass rule and clears state.effective.acl_* when last domain bypass rule is disabled');
+
+// Also verify deleting the last domain bypass rule from a state with acl_uses_direct_dns=true & acl_direct_dns='202.96.128.86'
+check(common.write_state({
+	state: 'running',
+	topology: 'main',
+	effective: {
+		proxy_local: true,
+		acl_uses_direct_dns: true,
+		acl_direct_dns: '202.96.128.86'
+	},
+	warnings: [],
+	last_error: null
+}, fam_state), 'seed running state with prior acl_uses_direct_dns=true and acl_direct_dns=202.96.128.86');
+check(common.atomic_write(fam_conf + '/nimbus', dd_uci_blk, 0644), 'delete last domain bypass rule');
+let dd_res_del = lu.reload_access_control(null, dd_opts);
+let dd_rules_del = fs.readfile(dd_rules_file) || '';
+let st_after_del = common.read_state(fam_state);
+check(dd_res_del.ok === true &&
+	index(dd_rules_del, '202.96.128.86') < 0 &&
+	st_after_del?.effective?.acl_uses_direct_dns === false &&
+	st_after_del?.effective?.acl_direct_dns === null,
+	'reload_access_control removes stale :53 WAN DNS bypass rule and clears state.effective.acl_* when last domain bypass rule is deleted');
+
 printf('test_list_updater.uc: %d assertions passed\n', passed);

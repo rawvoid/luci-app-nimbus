@@ -94,15 +94,15 @@
 
 ### 3.2 `tproxy_redirect` 数据面处理流水线（v1.1 预留 `tun` 扩展位）
 
-访问控制（Access Control）100% 在内核态（`table inet nimbus` + `dnsmasq` 动态分流/拦截）闭环，**不改写任何用户态 `sing-box` 路由规则**。在 `table inet nimbus` 中通过单一裁决链 `prerouting_acl` + 2-bit `ct mark`（`0x10` 直连、`0x20` 送入代理、`0x30` 阻断，掩码 `0x30`）按以下顺序筛选流量：
-1. 入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 保护（`ct status dnat return` / `ct direction reply return`）、本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMPv6 NDP/差错报文放行
+访问控制（Access Control）100% 在内核态（`table inet nimbus` + `dnsmasq` 动态分流/拦截）闭环，**不改写任何用户态 `sing-box` 路由规则**。在 `table inet nimbus` 中通过前置单一裁决链 `prerouting_acl`（`dstnat - 10`，早于内核 `-100` `nf_nat_inet_fn()` 合流调度器）+ 2-bit `ct mark`（`0x10` 直连、`0x20` 送入代理、`0x30` 阻断，掩码 `0x30`）按以下顺序筛选流量：
+1. 入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 与无效/未追踪连接保护（`ct status dnat return` / `ct direction reply return` / `ct state invalid,untracked return`）、本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMPv6 NDP/差错报文放行
 2. `ct mark`（`0x10`/`0x20`/`0x30`，掩码 `0x30`，写入前清掩码 `ct mark & 0xffffffcf`）首包裁决高速快路径（第 2 包起 99.9% 流量单指令返回，直连流完整进入 `fw4` Flow Offloading）
 3. 有序局域网设备控制（`lan_device` 按 `.index` 自上而下优先匹配：`bypass` 直连、`block` 阻断外网、`proxy` 进入流量规则管道；未命中按 `access.lan_device_mode` 兜底）
 4. Fake-IP 自动识别优先通道（直进代理还原真实域名）与内置保留段 / WAN 公网 IP 绕行
 5. 有序访问控制流量规则（`access_rule` 按 `.index` 自上而下 First-Match Wins：支持 IP/CIDR、批量端口/范围、IP+端口、经 `dnsmasq nftset` 驱动的域名及 `ip`/`domain` 列表源，统一三态动作 `bypass` / `proxy` / `block`）与 `access.default_policy` 默认兜底策略
 
 末尾导流与阻断动作：
-- **`tproxy_redirect`**：新建 TCP 代理流（`ct mark == 0x20`）由极简链 `prerouting_tcp`（`dstnat + 3`）执行 `redirect`；UDP 代理流经 `tproxy_udp_v4/v6` 子链（`tproxy` 落空即 `drop`）+ 策略路由指向 `local default dev lo`；漏入转发链的 `0x20` 代理流由 `forward_acl`（`filter - 1`）执行关联差错静默丢弃、Fake-IP/存量未重定向 TCP/非 ICMP 隧道防漏拦截（同时放行真实 IP `ICMP`/`ICMPv6` 诊断与 `reply` 跳数差错），阻断流（`ct mark == 0x30`）亦由 `forward_acl` 即时返回 `TCP RST` / `ICMP admin-prohibited` 拒绝响应。
+- **`tproxy_redirect`**：`prerouting_acl`（`dstnat - 10`）仅完成首包 `ct mark` 裁决后，新建 TCP 代理流（`ct mark == 0x20`）由极简 NAT 链 `prerouting_tcp`（`dstnat + 3`）执行 `redirect`；UDP 代理流由后置过滤链 `prerouting_tproxy`（`dstnat + 4`，位于 `fw4::dstnat` 与 `prerouting_dns` 之后）经 `tproxy_udp_v4/v6` 子链（`tproxy` 落空即 `drop`）+ 策略路由指向 `local default dev lo`；漏入转发链的 `0x20` 代理流由 `forward_acl`（`filter - 1`，对 `ct state invalid,untracked` 放行且在 `0x30` 阻断之后对 `ct status dnat` 放行）执行关联差错静默丢弃、Fake-IP/存量未重定向 TCP/非 ICMP 隧道防漏拦截（同时放行真实 IP `ICMP`/`ICMPv6` 诊断与 `reply` 跳数差错），阻断流（`ct mark == 0x30`）亦由 `forward_acl` 即时返回 `TCP RST` / `ICMP admin-prohibited` 拒绝响应。
 - **v1.1+ 扩展预留**：保留 `proxy_mode` 枚举及 `status.effective.tun_iface` / `counters.tun_*` 字段位，后续按需扩展 `tun` 导流分支。
 
 ---

@@ -951,4 +951,106 @@ check(index(hp_wan_txt, 'flush set inet nimbus lan_ifaces') >= 0 &&
 	index(hp_wan_txt, 'wan_v4') < 0 && index(hp_wan_txt, 'wan_v6') < 0,
 	'cmd_hotplug honors live state.topology=side and omits wan_v4/wan_v6 even after UCI changed to main');
 
+// 15. Regressions: no port-53 bypass in output_tcp when dnsmasq_singbox + proxy_local=1 has no domain bypass rules;
+//     cmd_stop() runs full teardown and returns non-zero when nft delete_table fails; init.d/nimbus preserves --stop stderr/exit code
+let no_byp_dir = work_dir + '/no_byp_dns';
+check(common.ensure_dir(no_byp_dir, 0755), 'create no_byp_dns dir');
+let no_byp_uci =
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption proxy_local '1'\n\toption active_profile 'p_mod'\n\n" +
+	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\toption singbox_dns_port '5353'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
+	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
+	"config access_rule 'r_ad'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";
+check(common.atomic_write(conf_dir + '/nimbus', no_byp_uci, 0644), 'write no_byp_uci');
+let no_byp_env = {
+	...hp_dns_env,
+	NIMBUS_WORK_DIR: no_byp_dir,
+	NIMBUS_RUNTIME_DIR: no_byp_dir,
+	NIMBUS_STATE_FILE: no_byp_dir + '/state.json',
+	NIMBUS_PID_FILE: no_byp_dir + '/sing-box.pid',
+	NIMBUS_LOCK_FILE: no_byp_dir + '/nimbus.lock',
+	NIMBUS_CONFIG_FILE: no_byp_dir + '/config.json',
+	NIMBUS_RULES_FILE: no_byp_dir + '/rules.nft',
+	NIMBUS_LIST_SETS_FILE: no_byp_dir + '/list_sets.nft',
+	NIMBUS_WAN_SETS_FILE: no_byp_dir + '/wan_sets.nft',
+	NIMBUS_LOG_FILE: no_byp_dir + '/nimbus.log',
+	NIMBUS_CHECK_DIR: no_byp_dir + '/check',
+	NIMBUS_DNS_BACKUP_FILE: no_byp_dir + '/dns_backup.json',
+	NIMBUS_ACL_CONF_DIR: no_byp_dir + '/dnsmasq.d',
+	NIMBUS_NFT_DRY_RUN: '1'
+};
+check(common.ensure_dir(no_byp_env.NIMBUS_ACL_CONF_DIR, 0755), 'create no_byp acl dir');
+check(run_sup_cmd('--prepare-start', no_byp_env) == 0, '--prepare-start succeeds for proxy_local=1 + dnsmasq_singbox without domain bypass');
+let no_byp_rules = fs.readfile(no_byp_env.NIMBUS_RULES_FILE) || '';
+check(index(no_byp_rules, 'chain output_tcp {') >= 0 &&
+	index(no_byp_rules, '202.96.128.86 tcp dport 53') < 0,
+	'--prepare-start does NOT punch port-53 bypass hole for WAN DNS when no domain bypass rule exists');
+
+// 15a. Normal locked --stop writes final 'stopped' state ONCE after teardown (not prematurely before teardown)
+let stop_probe_ok = no_byp_dir + '/mock-nft-probe-ok.sh';
+let stop_probe_fail = no_byp_dir + '/mock-nft-probe-fail.sh';
+let mid_teardown_state = no_byp_dir + '/mid_teardown_state.json';
+check(common.atomic_write(stop_probe_ok, sprintf(
+	'#!/bin/sh\nif [ ! -f "%s" ]; then cp "%s" "%s" 2>/dev/null || true; fi\nexit 0\n',
+	mid_teardown_state, no_byp_env.NIMBUS_STATE_FILE, mid_teardown_state
+), 0755), 'write mock nft teardown probe (rc=0)');
+check(common.atomic_write(stop_probe_fail, sprintf(
+	'#!/bin/sh\nif [ ! -f "%s" ]; then cp "%s" "%s" 2>/dev/null || true; fi\necho "Device or resource busy" >&2\nexit 1\n',
+	mid_teardown_state, no_byp_env.NIMBUS_STATE_FILE, mid_teardown_state
+), 0755), 'write mock nft teardown probe (rc=1)');
+
+fs.unlink(mid_teardown_state);
+check(run_sup_cmd('--stop', { ...no_byp_env, NIMBUS_NFT_DRY_RUN: '0', NFT_BIN: stop_probe_ok }) == 0,
+	'normal locked --stop succeeds with exit code 0');
+let st_mid_ok = common.read_json(mid_teardown_state);
+let st_after_ok = common.read_state(no_byp_env.NIMBUS_STATE_FILE);
+check(st_mid_ok?.state == 'running' &&
+	st_after_ok?.state == 'stopped' &&
+	st_after_ok?.last_error == null &&
+	length(st_after_ok?.warnings || []) == 0 &&
+	fs.stat(no_byp_env.NIMBUS_DNS_BACKUP_FILE) == null,
+	'normal locked --stop does NOT write stopped state prematurely before teardown and writes clean stopped state after teardown');
+
+// 15b. Normal locked --stop with nft delete_table failure still keeps state=running mid-teardown, restores dnsmasq, writes error after teardown, and exits 1
+check(run_sup_cmd('--prepare-start', no_byp_env) == 0, 're-prepare running state before failed-delete locked stop test');
+fs.unlink(mid_teardown_state);
+check(run_sup_cmd('--stop', { ...no_byp_env, NIMBUS_NFT_DRY_RUN: '0', NFT_BIN: stop_probe_fail }) == 1,
+	'locked --stop returns exit code 1 when nft delete_table fails while still restoring dnsmasq');
+let st_mid_fail = common.read_json(mid_teardown_state);
+let st_stop_err = common.read_state(no_byp_env.NIMBUS_STATE_FILE);
+check(st_mid_fail?.state == 'running' &&
+	st_stop_err?.state == 'stopped' &&
+	fs.stat(no_byp_env.NIMBUS_DNS_BACKUP_FILE) == null &&
+	index(st_stop_err?.last_error || '', 'failed to delete table inet nimbus on stop') >= 0,
+	'locked --stop with delete failure writes stopped state with error after teardown (not before) and restores dnsmasq');
+
+// 15c. Lockless forced --stop (!lock_fh) writes stopped state BEFORE teardown AND final error/warnings AFTER teardown
+check(run_sup_cmd('--prepare-start', no_byp_env) == 0, 're-prepare running state before lockless forced stop test');
+fs.unlink(mid_teardown_state);
+let held_stop_lock = common.acquire_lock(0, no_byp_env.NIMBUS_LOCK_FILE);
+check(held_stop_lock != null, 'hold nimbus.lock externally to force !lock_fh stop path');
+let rc_forced_stop = run_sup_cmd('--stop', {
+	...no_byp_env,
+	NIMBUS_LOCK_TIMEOUT_MS: '100',
+	NIMBUS_NFT_DRY_RUN: '0',
+	NFT_BIN: stop_probe_fail
+});
+common.release_lock(held_stop_lock);
+let st_mid_forced = common.read_json(mid_teardown_state);
+let st_after_forced = common.read_state(no_byp_env.NIMBUS_STATE_FILE);
+check(rc_forced_stop == 1 &&
+	st_mid_forced?.state == 'stopped' &&
+	index(st_mid_forced?.last_error || '', 'timed out acquiring nimbus lock') >= 0 &&
+	st_after_forced?.state == 'stopped' &&
+	fs.stat(no_byp_env.NIMBUS_DNS_BACKUP_FILE) == null &&
+	length(filter(st_after_forced?.warnings || [], (w) => index(w, 'timed out acquiring nimbus lock') >= 0)) == 1 &&
+	length(filter(st_after_forced?.warnings || [], (w) => index(w, 'failed to delete table inet nimbus on stop') >= 0)) == 1 &&
+	index(st_after_forced?.last_error || '', 'failed to delete table inet nimbus on stop') >= 0,
+	'lockless forced --stop (!lock_fh) writes stopped state before teardown and updates final warnings/last_error after teardown');
+
+check(index(init_v2, ' --stop >/dev/null\n') >= 0 && index(init_v2, '--stop >/dev/null 2>&1 || true') < 0,
+	'init.d/nimbus service_stopped preserves --stop stderr and non-zero exit code');
+
 printf('test_supervisor.uc: %d assertions passed\n', passed);

@@ -90,18 +90,22 @@ function assert_rules_invariants(rules, mode, combo_desc, topo, has_fakeip) {
 			'lockdown preserves essential icmpv6 errors and NDP while blocking arbitrary echo leaks: ' + combo_desc);
 	} else {
 		check(index(rules, 'chain prerouting_acl {') >= 0 && index(rules, 'chain prerouting_tcp {') >= 0 &&
+			index(rules, 'chain prerouting_tproxy {') >= 0 &&
 			index(rules, 'chain acl_proxy_udp {') >= 0 &&
+			index(rules, 'chain acl_mark_proxy {') < 0 &&
 			index(rules, 'chain acl_traffic_eval_v4 {') >= 0 &&
 			index(rules, 'chain acl_traffic_eval_v6 {') >= 0 &&
 			index(rules, 'chain acl_traffic_eval {') >= 0,
-			'tproxy_redirect has unified prerouting_acl, prerouting_tcp, acl_proxy_udp, and family-split eval chains: ' + combo_desc);
-		check(index(rules, 'type filter hook prerouting priority dstnat + 2; policy accept;') >= 0,
-			'prerouting_acl runs at priority dstnat + 2: ' + combo_desc);
+			'tproxy_redirect has unified prerouting_acl, prerouting_tcp, prerouting_tproxy, acl_proxy_udp (no acl_mark_proxy), and family-split eval chains: ' + combo_desc);
+		check(index(rules, 'type filter hook prerouting priority dstnat - 10; policy accept;') >= 0,
+			'prerouting_acl runs at priority dstnat - 10 (before nf_nat_inet_fn @ -100): ' + combo_desc);
 		check(index(rules, 'type nat hook prerouting priority dstnat + 3; policy accept;') >= 0,
 			'prerouting_tcp runs at priority dstnat + 3 after prerouting_acl: ' + combo_desc);
+		check(index(rules, 'type filter hook prerouting priority dstnat + 4; policy accept;') >= 0,
+			'prerouting_tproxy runs at priority dstnat + 4 (after nf_nat_inet_fn @ -100): ' + combo_desc);
 		check(index(rules, 'ct status dnat return') >= 0 &&
 			index(rules, 'fib daddr type { local, broadcast, multicast, anycast } return') >= 0,
-			'prerouting_acl protects dnat and local/broadcast/multicast/anycast destinations: ' + combo_desc);
+			'prerouting_acl/prerouting_tproxy protect dnat and local/broadcast/multicast/anycast destinations: ' + combo_desc);
 		check(index(rules, 'ct mark set ct mark | ') < 0,
 			'ct mark updates always clear 0x30 mask (& 0xffffffcf) before bitwise OR: ' + combo_desc);
 	}
@@ -197,7 +201,9 @@ for (let topo in topologies) {
 						let fwd_pos = index(res.rules, 'chain forward_acl {');
 						let fwd_blk = (fwd_pos >= 0) ? substr(res.rules, fwd_pos) : '';
 						let bit20_pos = index(fwd_blk, 'ct mark & 0x20 == 0 return');
+						let untrk_pos = index(fwd_blk, 'ct state invalid,untracked return');
 						let bit10_pos = index(fwd_blk, 'ct mark & 0x10 != 0 goto forward_acl_block');
+						let dnat_pos = index(fwd_blk, 'ct status dnat return');
 						let rel_pos = index(fwd_blk, 'ct direction original ct state related drop');
 						let fk4_pos = index(fwd_blk, 'ip daddr @fakeip_v4 reject with icmpx type admin-prohibited');
 						let fk6_pos = index(fwd_blk, 'ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited');
@@ -208,20 +214,23 @@ for (let topo in topologies) {
 							index(res.rules, 'chain acl_lan_proxy {') >= 0 &&
 							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:03 ct mark set ct mark & 0xffffffcf | 0x30 return') >= 0 &&
 							fwd_blk_pos >= 0 && fwd_pos > fwd_blk_pos &&
-							bit20_pos >= 0 && bit10_pos > bit20_pos && rel_pos > bit10_pos &&
+							bit20_pos >= 0 && untrk_pos > bit20_pos && bit10_pos > untrk_pos &&
+							dnat_pos > bit10_pos && rel_pos > dnat_pos &&
 							fk4_pos > rel_pos && fk6_pos > fk4_pos &&
 							tcp_rst_pos > fk6_pos && non_icmp_pos > tcp_rst_pos &&
 							index(res.rules, 'meta l4proto tcp counter name "acl_blocked" reject with tcp reset') >= 0,
-							'device bypass/proxy/block and 2-bit early-exit forward_acl leak guards generated in strict order: ' + desc);
+							'device bypass/proxy/block and 2-bit early-exit forward_acl (with invalid/untracked + post-block dnat exemption) generated in strict order: ' + desc);
 
-						// Verify LAN & router local destinations return BEFORE device block rules!
-						let pre_acl_pos = index(res.rules, 'chain prerouting_acl {');
-						let pre_acl_blk = substr(res.rules, pre_acl_pos);
-						check(index(pre_acl_blk, 'fib daddr type { local, broadcast, multicast, anycast } return') <
-							index(pre_acl_blk, 'ether saddr aa:bb:cc:dd:ee:03') &&
+						// Verify invalid/untracked guard and LAN & router local destinations return BEFORE device block rules!
+						let pre_acl_blk = extract_chain(res.rules, 'prerouting_acl');
+						let pre_outm_pos = index(pre_acl_blk, 'meta mark 0xff return');
+						let pre_inv_pos = index(pre_acl_blk, 'ct state invalid,untracked return');
+						let pre_fib_pos = index(pre_acl_blk, 'fib daddr type { local, broadcast, multicast, anycast } return');
+						check(pre_outm_pos >= 0 && pre_inv_pos > pre_outm_pos && pre_fib_pos > pre_inv_pos &&
+							pre_fib_pos < index(pre_acl_blk, 'ether saddr aa:bb:cc:dd:ee:03') &&
 							index(pre_acl_blk, 'ip daddr @lan_v4 return') <
 							index(pre_acl_blk, 'ether saddr aa:bb:cc:dd:ee:03'),
-							'router local & LAN subnets return before LAN device block rules: ' + desc);
+							'prerouting_acl guards invalid/untracked after outbound_mark and router local & LAN subnets return before LAN device block rules: ' + desc);
 
 						if (pl == '1') {
 							check(index(res.rules, 'chain output_tcp_eval_v4 {') >= 0 &&
@@ -311,6 +320,7 @@ check(sc_bypass.ok === true &&
 	index(sc_bypass.rules, 'chain prerouting_dns') < 0 &&
 	index(sc_bypass.rules, 'chain prerouting_acl') < 0 &&
 	index(sc_bypass.rules, 'chain prerouting_tcp') < 0 &&
+	index(sc_bypass.rules, 'chain prerouting_tproxy') < 0 &&
 	index(sc_bypass.rules, 'chain forward_acl') < 0 &&
 	index(sc_bypass.rules, 'set reserved_v4 {') < 0 &&
 	index(sc_bypass.rules, 'set lan_ifaces {') >= 0 &&
@@ -617,11 +627,13 @@ check(pl_direct_dns.ok === true &&
 	index(pl_direct_dns.rules, 'ip daddr 8.8.8.8 udp dport 53 ct mark set ct mark & 0xffffffcf | 0x10 return') >= 0 &&
 	index(pl_direct_dns.rules, 'ip daddr @reserved_v4 return') >= 0 &&
 	index(pl_fwd_blk, 'ct mark & 0x30 != 0x20 return') >= 0 &&
+	index(pl_fwd_blk, 'ct state invalid,untracked return') >= 0 &&
+	index(pl_fwd_blk, 'ct status dnat return') >= 0 &&
 	index(pl_fwd_blk, 'ip daddr @fakeip_v4 reject') < 0 &&
 	index(pl_fwd_blk, 'ct direction original ct state related drop') >= 0 &&
 	index(pl_fwd_blk, 'meta l4proto tcp reject with tcp reset') >= 0 &&
 	index(pl_fwd_blk, 'meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited') >= 0,
-	'proxy_local exempts acl_direct_dns :53, omits empty fakeip sets, prerouting_dns exempts @reserved_v4/v6, and forward_acl uses single-test early exit');
+	'proxy_local exempts acl_direct_dns :53, omits empty fakeip sets, prerouting_dns exempts @reserved_v4/v6, and forward_acl includes invalid/untracked + dnat exemptions');
 
 let pl_fakeip_ula = nft.apply_rules({
 	nft_bin: nft_bin,
@@ -1074,22 +1086,39 @@ check(fam_lock.ok === true &&
 	index(lke6, '@fakeip_v6') < 0 && index(lke6, '@src_cn_v6_v6') >= 0 && index(lke6, '@src_cn_v4') < 0,
 	'forward_lockdown_eval_v4/v6 isolate IPv4/IPv6 single-family sets and non-empty fakeip cleanly');
 
-// Check prerouting_acl ordering when no active lan_device rules & proxy_local=1:
-// mark-first lo -> iifname -> ct status dnat -> ct direction reply -> meta mark outbound -> promoted 0x10 return -> fib -> inline fastpath
+// Check prerouting_acl (-110) & prerouting_tproxy (-96) ordering when no active lan_device rules & proxy_local=1:
 let fam_pre = extract_chain(fam_res.rules, 'prerouting_acl');
-let p_lo = index(fam_pre, 'meta mark 0x1 iifname "lo" goto acl_proxy_udp');
 let p_iif = index(fam_pre, 'iifname != @lan_ifaces return');
 let p_dnat = index(fam_pre, 'ct status dnat return');
 let p_rep = index(fam_pre, 'ct direction reply return');
 let p_outm = index(fam_pre, 'meta mark 0xff return');
 let p_0x10 = index(fam_pre, 'ct mark & 0x30 == 0x10 return');
+let p_inv = index(fam_pre, 'ct state invalid,untracked return');
 let p_fib = index(fam_pre, 'fib daddr type { local, broadcast, multicast, anycast } return');
-let p_0x20 = index(fam_pre, 'ct mark & 0x30 == 0x20 goto acl_proxy_udp');
+let p_0x20 = index(fam_pre, 'ct mark & 0x30 == 0x20 return');
 let p_eval = index(fam_pre, '\t\tgoto acl_traffic_eval\n');
-check(p_lo >= 0 && p_iif > p_lo && p_dnat > p_iif && p_rep > p_dnat && p_outm > p_rep &&
-	p_0x10 > p_outm && p_fib > p_0x10 && p_0x20 > p_fib && p_eval > p_0x20 &&
-	index(fam_pre, 'ct mark & 0x30 == 0x00') < 0,
-	'prerouting_acl places mark-first lo, frequency-ordered guards, promoted 0x10 before fib, and inline (proxy=true,block=false) fastpath');
+let fam_tp = extract_chain(fam_res.rules, 'prerouting_tproxy');
+let tp_udp = index(fam_tp, 'meta l4proto != udp return');
+let tp_lo = index(fam_tp, 'meta mark 0x1 iifname "lo" goto acl_proxy_udp');
+let tp_iif = index(fam_tp, 'iifname != @lan_ifaces return');
+let tp_inv = index(fam_tp, 'ct state invalid,untracked return');
+let tp_neq = index(fam_tp, 'ct mark & 0x30 != 0x20 return');
+let tp_dnat = index(fam_tp, 'ct status dnat return');
+let tp_rep = index(fam_tp, 'ct direction reply return');
+let tp_outm = index(fam_tp, 'meta mark 0xff return');
+let tp_fib = index(fam_tp, 'fib daddr type { local, broadcast, multicast, anycast } return');
+let tp_lan4 = index(fam_tp, 'ip daddr @lan_v4 return');
+let tp_lan6 = index(fam_tp, 'ip6 daddr @lan_v6 return');
+let tp_go = index(fam_tp, '\t\tgoto acl_proxy_udp\n');
+check(p_iif >= 0 && p_dnat > p_iif && p_rep > p_dnat && p_outm > p_rep &&
+	p_0x10 > p_outm && p_inv > p_0x10 && p_fib > p_inv && p_0x20 > p_fib && p_eval > p_0x20 &&
+	index(fam_pre, 'iifname "lo"') < 0 &&
+	index(fam_pre, 'ct mark & 0x30 == 0x00') < 0 &&
+	tp_udp >= 0 && tp_lo > tp_udp && tp_iif > tp_lo && tp_inv > tp_iif &&
+	tp_neq > tp_inv && tp_dnat > tp_neq && tp_rep > tp_dnat && tp_outm > tp_rep &&
+	tp_fib > tp_outm && tp_lan4 > tp_fib && tp_lan6 > tp_lan4 && tp_go > tp_lan6 &&
+	index(fam_tp, 'ct mark & 0x30 == 0x20 goto acl_proxy_udp') < 0,
+	'prerouting_acl (dstnat - 10) guards invalid/untracked after 0x10 fastpath and prerouting_tproxy (dstnat + 4) enforces udp-first, lo-sink, invalid/untracked guard, and trailing goto acl_proxy_udp');
 
 // fakeip_* must no longer be accepted by reload_sets / build_set_reload_script
 check(nft.build_set_reload_script({ fakeip_v4: [ '198.18.0.0/15' ], fakeip_v6: [ 'fc00::/18' ] }) == '',
@@ -1097,9 +1126,11 @@ check(nft.build_set_reload_script({ fakeip_v4: [ '198.18.0.0/15' ], fakeip_v6: [
 
 // Check all 4 (has_lan_proxy, has_any_block) combinations for hot-reload ct mark closure & forward_acl 4 states
 // Case A: (proxy=true, block=false) already verified above in fam_res (forward_acl uses != 0x20 return, no forward_acl_block)
+let fam_fwd = extract_chain(fam_res.rules, 'forward_acl');
 check(index(fam_res.rules, 'chain forward_acl_block {') < 0 &&
-	index(fam_res.rules, 'ct mark & 0x30 != 0x20 return') >= 0,
-	'(proxy=true, block=false) forward_acl uses single ct mark & 0x30 != 0x20 return');
+	index(fam_fwd, 'ct mark & 0x30 != 0x20 return') >= 0 &&
+	index(fam_fwd, 'ct state invalid,untracked return') >= 0,
+	'(proxy=true, block=false) forward_acl uses single ct mark & 0x30 != 0x20 return + ct state invalid,untracked return');
 
 // Case B: (proxy=false, block=true)
 let blk_only = nft.apply_rules({
@@ -1116,6 +1147,7 @@ let blk_pre = extract_chain(blk_only.rules, 'prerouting_acl');
 let blk_fwd = extract_chain(blk_only.rules, 'forward_acl');
 check(blk_only.ok === true &&
 	index(blk_only.rules, 'chain prerouting_tcp {') < 0 &&
+	index(blk_only.rules, 'chain prerouting_tproxy {') < 0 &&
 	index(blk_only.rules, 'chain tproxy_udp_v4 {') < 0 &&
 	index(blk_only.rules, 'chain acl_proxy_udp {') < 0 &&
 	index(blk_only.rules, 'chain forward_acl_block {') < 0 &&
@@ -1123,8 +1155,10 @@ check(blk_only.ok === true &&
 	index(blk_pre, 'ct mark & 0x30 == 0x30 return') >= 0 &&
 	index(blk_pre, '\t\tgoto acl_traffic_eval\n') >= 0 &&
 	index(blk_fwd, 'ct mark & 0x30 != 0x30 return') >= 0 &&
+	index(blk_fwd, 'ct state invalid,untracked return') >= 0 &&
+	index(blk_fwd, 'ct status dnat return') < 0 &&
 	index(blk_fwd, 'counter name "acl_blocked" reject with tcp reset') >= 0,
-	'(proxy=false, block=true) omits prerouting_tcp/tproxy_udp, re-evaluates stale 0x20 marks, and uses != 0x30 early exit in forward_acl');
+	'(proxy=false, block=true) omits prerouting_tcp/prerouting_tproxy/tproxy_udp and dnat exemption in forward_acl, re-evaluates stale 0x20 marks, and uses != 0x30 + invalid/untracked early exit');
 
 // Case C: (proxy=false, block=false) with default_proxy + default_policy=bypass
 let byp_only = nft.apply_rules({
@@ -1139,11 +1173,12 @@ let byp_only = nft.apply_rules({
 });
 check(byp_only.ok === true &&
 	index(byp_only.rules, 'chain prerouting_tcp {') < 0 &&
+	index(byp_only.rules, 'chain prerouting_tproxy {') < 0 &&
 	index(byp_only.rules, 'chain forward_acl {') < 0 &&
 	index(byp_only.rules, 'chain tproxy_udp_v4 {') < 0 &&
 	index(byp_only.rules, 'ct mark & 0x30 == 0x10 return') >= 0 &&
 	index(byp_only.rules, '\t\tgoto acl_traffic_eval\n') >= 0,
-	'(proxy=false, block=false) omits prerouting_tcp/forward_acl/tproxy_udp and re-evaluates stale 0x20/0x30 marks');
+	'(proxy=false, block=false) omits prerouting_tcp/prerouting_tproxy/forward_acl/tproxy_udp and re-evaluates stale 0x20/0x30 marks');
 
 // Case D: (proxy=true, block=true) without dev_rules (promoted 0x10 + inline 0x00 goto acl_traffic_eval + 2-bit forward_acl)
 let both_nod = nft.apply_rules({
@@ -1161,14 +1196,15 @@ let both_pre = extract_chain(both_nod.rules, 'prerouting_acl');
 check(both_nod.ok === true &&
 	index(both_nod.rules, 'chain acl_lan_proxy {') < 0 &&
 	index(both_pre, 'ct mark & 0x30 == 0x10 return') < index(both_pre, 'fib daddr type') &&
-	index(both_pre, 'ct mark & 0x30 == 0x20 goto acl_proxy_udp') >= 0 &&
+	index(both_pre, 'ct mark & 0x30 == 0x20 return') >= 0 &&
 	index(both_pre, 'ct mark & 0x30 == 0x00 goto acl_traffic_eval') >= 0 &&
+	index(both_nod.rules, 'chain prerouting_tproxy {') >= 0 &&
 	index(both_nod.rules, 'chain forward_acl_block {') >= 0 &&
 	index(both_nod.rules, 'ct mark & 0x20 == 0 return') >= 0 &&
 	index(both_nod.rules, 'ct mark & 0x10 != 0 goto forward_acl_block') >= 0,
-	'(proxy=true, block=true) without dev_rules promotes 0x10, uses 0x00 goto acl_traffic_eval (implicit 0x30), and 2-bit forward_acl');
+	'(proxy=true, block=true) without dev_rules promotes 0x10, uses 0x00 goto acl_traffic_eval (implicit 0x30), emits prerouting_tproxy, and 2-bit forward_acl');
 
-// output_udp Fake-IP fast-path fix (R6) + single-family nfproto guard (closes stale 0x20 trap) + no dead trailing return
+// output_udp Fake-IP fast-path fix (R6) + single-family nfproto guard (closes stale 0x20 trap) + lo-only prerouting_tproxy (no prerouting_acl)
 let out_fk = nft.apply_rules({
 	nft_bin: nft_bin,
 	check_only: true,
@@ -1185,8 +1221,9 @@ let out_fk_tcp_v4 = extract_chain(out_fk.rules, 'output_tcp_eval_v4');
 let out_fk_tcp = extract_chain(out_fk.rules, 'output_tcp');
 let out_fk_udp_v4 = extract_chain(out_fk.rules, 'output_udp_eval_v4');
 let out_fk_udp = extract_chain(out_fk.rules, 'output_udp');
-let out_fk_pre = extract_chain(out_fk.rules, 'prerouting_acl');
+let out_fk_tproxy = extract_chain(out_fk.rules, 'prerouting_tproxy');
 check(out_fk.ok === true &&
+	index(out_fk.rules, 'chain prerouting_acl {') < 0 &&
 	index(out_fk.rules, 'chain output_tcp_eval_v6 {') < 0 &&
 	index(out_fk.rules, 'chain output_udp_eval_v6 {') < 0 &&
 	index(out_fk.rules, 'set reserved_v6 {') < 0 &&
@@ -1199,11 +1236,11 @@ check(out_fk.ok === true &&
 	index(out_fk_udp, 'udp sport 546 udp dport 547') < 0 &&
 	index(out_fk_udp, '\t\tgoto output_udp_eval_v4\n') >= 0 &&
 	index(out_fk_udp_v4, 'ip daddr @fakeip_v4 ct mark set ct mark & 0xffffffcf | 0x20 meta mark set 0x1 accept') >= 0 &&
-	index(out_fk_pre, 'meta mark 0x1 iifname "lo" goto acl_proxy_udp') >= 0 &&
-	index(out_fk_pre, 'iifname != @lan_ifaces') < 0,
-	'proxy_local=1 + default_policy=bypass + fakeip_v4 adds single-family nfproto guard before 0x20 fast-path, omits idle v6 output chains/DHCPv6/trailing return, and keeps lo-only prerouting_acl');
+	index(out_fk_tproxy, 'meta l4proto != udp return') < index(out_fk_tproxy, 'meta mark 0x1 iifname "lo" goto acl_proxy_udp') &&
+	index(out_fk_tproxy, 'iifname != @lan_ifaces') < 0,
+	'proxy_local=1 + default_policy=bypass + fakeip_v4 adds single-family nfproto guard before 0x20 fast-path, omits idle v6/prerouting_acl chains, and uses lo-only prerouting_tproxy');
 
-// UDP-only IPv6-only proxy_local omits output_tcp & reserved_v4 while keeping lo-only prerouting_acl & v6-only output_udp
+// UDP-only IPv6-only proxy_local omits output_tcp, prerouting_acl & reserved_v4 while keeping lo-only prerouting_tproxy & v6-only output_udp
 let out_udp_v6_only = nft.apply_rules({
 	nft_bin: nft_bin,
 	check_only: true,
@@ -1217,8 +1254,9 @@ let out_udp_v6_only = nft.apply_rules({
 	}
 });
 let out_u6_chain = extract_chain(out_udp_v6_only.rules, 'output_udp');
-let out_u6_pre = extract_chain(out_udp_v6_only.rules, 'prerouting_acl');
+let out_u6_tproxy = extract_chain(out_udp_v6_only.rules, 'prerouting_tproxy');
 check(out_udp_v6_only.ok === true &&
+	index(out_udp_v6_only.rules, 'chain prerouting_acl {') < 0 &&
 	index(out_udp_v6_only.rules, 'chain output_tcp {') < 0 &&
 	index(out_udp_v6_only.rules, 'chain output_udp_eval_v4 {') < 0 &&
 	index(out_udp_v6_only.rules, 'chain output_udp_eval_v6 {') >= 0 &&
@@ -1228,9 +1266,9 @@ check(out_udp_v6_only.ok === true &&
 	index(out_u6_chain, 'udp sport 68 udp dport 67') < 0 &&
 	index(out_u6_chain, 'udp sport 546 udp dport 547 return') >= 0 &&
 	index(out_u6_chain, '\t\tgoto output_udp_eval_v6\n') >= 0 &&
-	index(out_u6_pre, 'meta mark 0x1 iifname "lo" goto acl_proxy_udp') >= 0 &&
-	index(out_u6_pre, 'iifname != @lan_ifaces') < 0,
-	'udp-only v6-only output proxy omits output_tcp/reserved_v4/DHCPv4 and enforces meta nfproto != ipv6 return');
+	index(out_u6_tproxy, 'meta mark 0x1 iifname "lo" goto acl_proxy_udp') >= 0 &&
+	index(out_u6_tproxy, 'iifname != @lan_ifaces') < 0,
+	'udp-only v6-only output proxy omits output_tcp/prerouting_acl/reserved_v4/DHCPv4 and enforces meta nfproto != ipv6 return with lo-only prerouting_tproxy');
 
 // Pure device-block mode (default_bypass + block device only, no proxy device) in both tproxy_redirect and lockdown
 let pure_dev_blk_uci = {
@@ -1427,7 +1465,7 @@ let dns_redir_main = nft.check_fw4_lan_input(
 	}
 );
 check(length(dns_redir_main) == 1 &&
-	index(dns_redir_main[0], 'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_acl (dstnat + 2)') == 0,
+	index(dns_redir_main[0], 'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4)') == 0,
 	'check_fw4_lan_input detects enabled dnsmasq dns_redirect=1 even when hijack_lan_dns=0 on main router');
 
 let dns_redir_disabled = nft.check_fw4_lan_input(
@@ -1575,5 +1613,140 @@ check(multi_rules.ok === true &&
 	index(big_script, '{ \n') < 0 &&
 	index(big_script, '\n }') < 0,
 	'multi-line (>16) set blocks in rules.nft and reload scripts emit clean braces without extra spaces and pass nft -c -f');
+
+// 12. P0 kernel priority-inversion & hardening regressions:
+// 12a. Live Linux kernel coexistence test with isolated dstnat (-100) stub proving dstnat - 10 ACL runs BEFORE nf_nat_inet_fn() (-100)
+let fw4_stub = work_dir + '/fw4_coexist_stub.nft';
+check(common.atomic_write(fw4_stub,
+	'table inet nimbus_fw4_stub\ndelete table inet nimbus_fw4_stub\n' +
+	'table inet nimbus_fw4_stub {\n' +
+	'\tchain dstnat {\n' +
+	'\t\ttype nat hook prerouting priority dstnat; policy accept;\n' +
+	'\t}\n' +
+	'\tchain out_dstnat_probe {\n' +
+	'\t\ttype nat hook output priority dstnat; policy accept;\n' +
+	'\t\ttcp dport 19999 counter redirect to :19998\n' +
+	'\t}\n' +
+	'}\n',
+	0600), 'write isolated dstnat coexistence stub');
+let nimbus_fw4_test = work_dir + '/nimbus_fw4_coexist.nft';
+let fw4_live_res = nft.apply_rules({
+	nft_bin: nft_bin,
+	output_path: nimbus_fw4_test,
+	mode: 'tproxy_redirect',
+	uci: {
+		global: { topology: 'main' },
+		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
+	}
+});
+let nat_probe_nft = work_dir + '/nf_nat_prio_probe.nft';
+check(common.atomic_write(nat_probe_nft,
+	'table inet nimbus_probe\ndelete table inet nimbus_probe\n' +
+	'table inet nimbus_probe {\n' +
+	'\tcounter acl_seen {}\n' +
+	'\tcounter tcp_proxied {}\n' +
+	'\tchain probe_acl {\n' +
+	'\t\ttype filter hook output priority dstnat - 10; policy accept;\n' +
+	'\t\ttcp dport { 18080, 19999 } counter name "acl_seen" ct mark set ct mark & 0xffffffcf | 0x20 return\n' +
+	'\t}\n' +
+	'\tchain probe_tcp {\n' +
+	'\t\ttype nat hook output priority dstnat + 3; policy accept;\n' +
+	'\t\tmeta l4proto != tcp return\n' +
+	'\t\tct status dnat return\n' +
+	'\t\tct mark & 0x30 != 0x20 return\n' +
+	'\t\tmeta nfproto ipv4 meta l4proto tcp counter name "tcp_proxied" redirect to :17891\n' +
+	'\t}\n' +
+	'}\n',
+	0600), 'write live nf_nat_inet_fn priority probe');
+check(system([ nft_bin, '-f', fw4_stub ]) == 0 && fw4_live_res.ok === true &&
+	system([ nft_bin, '-f', nat_probe_nft ]) == 0,
+	'load real table inet nimbus alongside isolated nimbus_fw4_stub::dstnat in Linux kernel');
+// Send real non-DNAT TCP packet (port 18080) and stub-DNATed TCP packet (port 19999)
+system([ '/bin/sh', '-c', 'wget -q -T 1 -O /dev/null http://127.0.0.1:18080/ >/dev/null 2>&1 || true' ]);
+system([ '/bin/sh', '-c', 'wget -q -T 1 -O /dev/null http://127.0.0.1:19999/ >/dev/null 2>&1 || true' ]);
+let probe_ctrs_json = work_dir + '/nat_probe_ctrs.json';
+check(system([ '/bin/sh', '-c', nft_bin + ' -j list counters table inet nimbus_probe > "' + probe_ctrs_json + '"' ]) == 0,
+	'query live kernel nf_nat_inet_fn priority probe counters');
+let probe_obj = common.read_json(probe_ctrs_json);
+let p_acl_seen = null;
+let p_tcp_proxied = null;
+for (let ent in (probe_obj?.nftables || [])) {
+	if (ent?.counter?.name == 'acl_seen')
+		p_acl_seen = ent.counter.packets;
+	else if (ent?.counter?.name == 'tcp_proxied')
+		p_tcp_proxied = ent.counter.packets;
+}
+check(p_acl_seen == 2 && p_tcp_proxied == 1,
+	'dstnat - 10 ACL marks ct mark before nf_nat_inet_fn (-100) runs dstnat stub and dstnat + 3 TCP redirect (acl_seen=2, tcp_proxied=1, DNAT skipped)');
+check(system([ nft_bin, 'delete', 'table', 'inet', 'nimbus_probe' ]) == 0 &&
+	system([ nft_bin, 'delete', 'table', 'inet', 'nimbus_fw4_stub' ]) == 0 &&
+	nft.delete_table({ nft_bin: nft_bin }).ok === true,
+	'clean up isolated dstnat coexistence and probe tables');
+
+// 12b. generate_rules() honors explicit options.acl_direct_dns and NEVER resurrects stale context.acl_direct_dns or options.direct_dns_server
+let explicit_dns_rules = nft.generate_rules({
+	uci: { global: { proxy_local: '1' }, dns: { mode: 'dnsmasq_singbox' } },
+	mode: 'tproxy_redirect',
+	proxy_local: '1',
+	acl_direct_dns: '222.246.129.80'
+});
+let null_dns_rules = nft.generate_rules({
+	uci: { global: { proxy_local: '1' }, dns: { mode: 'dnsmasq_singbox' } },
+	mode: 'tproxy_redirect',
+	proxy_local: '1',
+	acl_direct_dns: null,
+	context: { acl_direct_dns: '222.246.129.80' },
+	direct_dns_server: '223.5.5.5',
+	access_rules: [
+		{ id: 'r_byp', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'cn.example.com' ], policy: 'bypass' }
+	]
+});
+let omitted_dns_rules = nft.generate_rules({
+	uci: { global: { proxy_local: '1' }, dns: { mode: 'dnsmasq_singbox' } },
+	mode: 'tproxy_redirect',
+	proxy_local: '1',
+	context: { acl_direct_dns: '222.246.129.80' },
+	direct_dns_server: '223.5.5.5',
+	access_rules: [
+		{ id: 'r_byp', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'cn.example.com' ], policy: 'bypass' }
+	]
+});
+check(index(explicit_dns_rules, 'ip daddr 222.246.129.80 tcp dport 53 return') >= 0 &&
+	index(explicit_dns_rules, 'ip daddr 222.246.129.80 udp dport 53 ct mark set ct mark & 0xffffffcf | 0x10 return') >= 0 &&
+	index(null_dns_rules, '222.246.129.80') < 0 &&
+	index(null_dns_rules, '223.5.5.5') < 0 &&
+	index(omitted_dns_rules, '222.246.129.80') < 0 &&
+	index(omitted_dns_rules, '223.5.5.5') < 0,
+	'generate_rules honors explicit options.acl_direct_dns and never resurrects stale context.acl_direct_dns or options.direct_dns_server when null or omitted');
+
+// 12c. delete_table() fallback flush runs ONLY on res.rc > 0 without creating a zombie table, and skips flush on negative timeout/spawn rc
+let del_calls = [];
+let del_fb = nft.delete_table({
+	nft_bin: '/usr/sbin/nft',
+	runner: (argv) => {
+		let script_txt = fs.readfile(argv[2]) || '';
+		push(del_calls, script_txt);
+		if (length(del_calls) == 1)
+			return { rc: 1, output: 'Device or resource busy' };
+		return { rc: 0, output: '' };
+	}
+});
+check(del_fb.ok === false && length(del_calls) == 2 &&
+	del_calls[0] == 'table inet nimbus\ndelete table inet nimbus\n' &&
+	del_calls[1] == 'flush table inet nimbus\n',
+	'delete_table runs flush-only fallback (without table inet nimbus declaration) on rc > 0 and still returns ok=false');
+
+let del_to_calls = [];
+let del_to = nft.delete_table({
+	nft_bin: '/usr/sbin/nft',
+	runner: (argv) => {
+		let script_txt = fs.readfile(argv[2]) || '';
+		push(del_to_calls, script_txt);
+		return { rc: -9, output: 'command timed out' };
+	}
+});
+check(del_to.ok === false && length(del_to_calls) == 1 &&
+	del_to_calls[0] == 'table inet nimbus\ndelete table inet nimbus\n',
+	'delete_table skips fallback flush on negative timeout/spawn rc (-9) and returns ok=false');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

@@ -273,21 +273,21 @@ table inet nimbus {
         flags timeout
         timeout 2h
     }
-    chain tproxy_udp_v4 {
-        meta nfproto ipv4 meta l4proto udp tproxy ip to :7892 meta mark set 0x1 counter name "udp_proxied" accept
-        drop
+    set rule_ports_const {
+        type inet_service
+        flags constant
+        elements = { 80, 443 }
     }
     chain prerouting_acl {
         type filter hook prerouting priority dstnat - 10; policy accept;
         iifname != @lan_ifaces return
         ct status dnat return
         ct direction reply return
+        ct mark & 0x30 != 0 return
         meta mark 0xff return
         ct state invalid,untracked return
         fib daddr type { local, broadcast, multicast, anycast } return
-        ct mark & 0x30 == 0x10 return
-        ct mark & 0x30 == 0x20 return
-        ct mark & 0x30 == 0x30 return
+        meta l4proto { tcp, udp } th dport @rule_ports_const ct mark set ct mark & 0xffffffcf | 0x10 return
         ip daddr @src_cn_v4 ct mark set ct mark & 0xffffffcf | 0x10 return
         ip daddr @dom_r1_v4 ct mark set ct mark & 0xffffffcf | 0x30 return
         ct mark set ct mark & 0xffffffcf | 0x20 return
@@ -296,21 +296,23 @@ table inet nimbus {
         type nat hook prerouting priority dstnat + 3; policy accept;
         meta l4proto != tcp return
         iifname != @lan_ifaces return
-        ct status dnat return
         ct mark & 0x30 != 0x20 return
-        meta nfproto ipv4 meta l4proto tcp counter name "tcp_proxied" redirect to :7891
+        ct status dnat return
+        meta l4proto tcp counter name "tcp_proxied" redirect to :7891
     }
     chain prerouting_tproxy {
         type filter hook prerouting priority dstnat + 4; policy accept;
         meta l4proto != udp return
         iifname != @lan_ifaces return
-        ct state invalid,untracked return
         ct mark & 0x30 != 0x20 return
+        ct state invalid,untracked return
         ct status dnat return
         ct direction reply return
         meta mark 0xff return
         fib daddr type { local, broadcast, multicast, anycast } return
-        goto tproxy_udp_v4
+        meta nfproto ipv4 meta l4proto udp tproxy ip to :7892 meta mark set 0x1 counter name "udp_proxied" accept
+        meta nfproto ipv6 meta l4proto udp tproxy ip6 to :7892 meta mark set 0x1 counter name "udp_proxied" accept
+        drop
     }
     chain forward_acl {
         type filter hook forward priority filter - 1; policy accept;

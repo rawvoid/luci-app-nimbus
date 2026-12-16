@@ -2195,14 +2195,10 @@ function build_set_reload_parts(sets_map, opts) {
 			push(target_names, sname);
 	}
 
-	let combined_lines = [];
-	let flush_lines = [];
-	let add_lines = [];
+	let lines = [];
 	let sanitized_counts = {};
 	for (let sname in target_names) {
-		let fl = sprintf('flush set inet nimbus %s', sname);
-		push(combined_lines, fl);
-		push(flush_lines, fl);
+		push(lines, sprintf('flush set inet nimbus %s', sname));
 		let elems = sanitize_set_elements(sname, input[sname], trusted);
 		sanitized_counts[sname] = length(elems);
 		if (length(elems) > 0) {
@@ -2210,17 +2206,13 @@ function build_set_reload_parts(sets_map, opts) {
 			let quote = (sname == 'lan_ifaces');
 			for (let el in elems)
 				push(formatted, quote ? sprintf('"%s"', el) : ('' + el));
-			let al = sprintf('add element inet nimbus %s %s', sname, format_element_chunks(formatted, '\t'));
-			push(combined_lines, al);
-			push(add_lines, al);
+			push(lines, sprintf('add element inet nimbus %s %s', sname, format_element_chunks(formatted, '\t')));
 		}
 	}
 
 	return {
 		target_names: target_names,
-		script: (length(combined_lines) > 0) ? (join('\n', combined_lines) + '\n') : '',
-		flush_script: (length(flush_lines) > 0) ? (join('\n', flush_lines) + '\n') : '',
-		add_script: (length(add_lines) > 0) ? (join('\n', add_lines) + '\n') : null,
+		script: (length(lines) > 0) ? (join('\n', lines) + '\n') : '',
 		counts: sanitized_counts
 	};
 }
@@ -2287,24 +2279,6 @@ function reload_sets(sets_map, opts) {
 		? [ nft_bin, '-c', '-f', tmp_path ]
 		: [ nft_bin, '-f', tmp_path ];
 	let res = run_nft_cmd(argv, options);
-
-	// Fallback for Linux 5.15 nft_rbtree single-batch flush+add EEXIST/interval edge case
-	if (res.rc != 0 && !options.check_only && parts.add_script != null) {
-		let err_lc = lc(res.output || '');
-		if (index(err_lc, 'file exists') >= 0 || index(err_lc, 'interval') >= 0) {
-			let flush_tmp = common.next_tmp_path(out_path + '.flush');
-			let add_tmp = common.next_tmp_path(out_path + '.add');
-			if (common.atomic_write(flush_tmp, parts.flush_script, 0600) &&
-				common.atomic_write(add_tmp, parts.add_script, 0600)) {
-				let r_fl = run_nft_cmd([ nft_bin, '-f', flush_tmp ], options);
-				if (r_fl.rc == 0)
-					res = run_nft_cmd([ nft_bin, '-f', add_tmp ], options);
-			}
-			fs.unlink(flush_tmp);
-			fs.unlink(add_tmp);
-		}
-	}
-
 	if (res.rc != 0) {
 		fs.unlink(tmp_path);
 		return {

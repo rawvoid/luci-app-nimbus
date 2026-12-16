@@ -459,10 +459,10 @@ jobs:
           </head>
           <body>
             <h1>luci-app-nimbus OpenWrt Repository</h1>
-            <p>Architecture-independent (<code>all</code>) dual-format feed for OpenWrt 23.05+ (<code>opkg</code>) and OpenWrt 25.12+ (<code>apk</code>).</p>
+            <p>Architecture-independent (<code>all</code>) dual-format feed for OpenWrt 24.10 (<code>opkg</code>) and OpenWrt 25.12+ (<code>apk</code>).</p>
             ${VERSION_LINE}
 
-            <h2>OpenWrt 23.05 / 24.10 (<code>opkg</code>)</h2>
+            <h2>OpenWrt 24.10 (<code>opkg</code>)</h2>
             <pre><code>wget -O /etc/opkg/keys/${USIGN_KEY_ID} ${PAGES_URL}/keys/nimbus-usign.pub
           grep -qxF 'src/gz nimbus ${PAGES_URL}/opkg/all' /etc/opkg/customfeeds.conf || echo 'src/gz nimbus ${PAGES_URL}/opkg/all' >> /etc/opkg/customfeeds.conf
           opkg update

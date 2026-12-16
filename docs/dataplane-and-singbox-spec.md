@@ -81,7 +81,7 @@
    - **动态接口集合**：`lan_ifaces`、`lan_v4`、`lan_v6` 始终声明；`wan_v4`、`wan_v6` 仅 `topology == 'main'` 时声明与匹配（供主路由拨号后 `hotplug` 热刷；旁路由恒空且 `reload_iface_sets` 已跳过，彻底省略）。主路由扫描 `wan_interfaces` 时，若 `ubus` 中存在 OpenWrt PPPoE 自动生成的 `<wname>_6` 动态 IPv6 接口且不在 `lan_interfaces` 内，自动纳入扫描，并在填充 `wan_v6` 时过滤链路本地 `fe80::/10` 地址/前缀（`@wan_v4` 与其余前缀原样保留）。
    - **静态按需集合（先建链记录 `used_sets` 再精确声明）**：`reserved_v4` / `reserved_v6` 仅对应族存在实际链引用时声明；`fakeip_v4` / `fakeip_v6` 永不热刷，仅对应族非空且存在实际链引用时声明。
    - **IP 列表源与规则集合（`src_<id>_v4/v6`、`rule_<id>_v4/v6`、`rule_<id>_ports`）**：严格按实际被生成链引用（`used_sets`）声明，并由 `nft_manager.get_declared_src_sets()` 与 `list_updater.uc` 共享同一事实来源（`short_circuit_bypass`、纯设备阻断或仅单族/单协议 `output_*` 模式下彻底省略无引用集合且 `ip_sets_only` 零误刷）；IP 集合使用 `type ipv4_addr/ipv6_addr; flags interval; auto-merge;`；单端口/单区间规则直接内联而不声明 `rule_<id>_ports`，多端口集合按是否含区间（`-`）分别声明 `flags interval; auto-merge;` 或纯离散 `flags constant;`。远程与本地 `list_source` 强制最小前缀长度（IPv4 `>= 8`、IPv6 `>= 16`）与保留段/Fake-IP 双向重叠拦截；单条 `access_rule` 手填 IP/CIDR 禁止 `/0` 默认路由并清零主机位。同一 `list_source` 仅按其 `family`（`ipv4` 仅声明 `_v4`、`ipv6` 仅声明 `_v6`、`auto` 声明双族）实例化，零恒空异族集合且多规则引用零内存重复。
-   - **动态域名集合（`dom_<id>_v4/v6`）**：为所有已启用的非 `block` `domain`/`domain_list` 规则始终声明双栈集合（与 `dnsmasq` `99-nimbus-acl.conf` 的 `nftset=` 严格对齐，避免 `dnsmasq` 触发 `ENOENT` 日志刷屏）；**严禁声明 `flags interval`**，固定使用纯内核哈希表 `type ipv4_addr/ipv6_addr; flags timeout; timeout 2h;`，实现 $O(1)$ 查找、内核自动过期回收，并彻底规避 Linux 5.15 `interval + timeout + auto-merge` 组合内核缺陷。
+   - **动态域名集合（`dom_<id>_v4/v6`）**：为所有已启用的非 `block` `domain`/`domain_list` 规则始终声明双栈集合（与 `dnsmasq` `99-nimbus-acl.conf` 的 `nftset=` 严格对齐，避免 `dnsmasq` 触发 `ENOENT` 日志刷屏）；**严禁声明 `flags interval`**，固定使用纯内核哈希表 `type ipv4_addr/ipv6_addr; flags timeout; timeout 2h;`，实现 $O(1)$ 查找与内核自动过期回收。
 
 ### 2.2 公共 Set 与具名计数器定义（双态共享）
 
@@ -384,7 +384,7 @@ table inet nimbus {
 flush set inet nimbus src_cn_ipv4_v4
 add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 ```
-> 当存量源（`prev_meta.family != null`）的 `family` 发生漂移（或 `format` 变化触发域名重载）时跳过 `ip_sets_only` 直接全表重建，首次下载（`prev_meta == null`）保持 `ip_sets_only` 快速路径；若 `ip_sets_only` 因表/集合缺失回退全量重载，须先以 `ip_sets_only: false` 重新收集域名条目后再编译 `dnsmasq` 规则，防止回退误清 `domain_list`；保留旧版 Linux 5.15 内核单事务 `flush + add` 报 `File exists`/`interval` 时的两步拆批回退机制。
+> 当存量源（`prev_meta.family != null`）的 `family` 发生漂移（或 `format` 变化触发域名重载）时跳过 `ip_sets_only` 直接全表重建，首次下载（`prev_meta == null`）保持 `ip_sets_only` 快速路径；若 `ip_sets_only` 因表/集合缺失回退全量重载，须先以 `ip_sets_only: false` 重新收集域名条目后再编译 `dnsmasq` 规则，防止回退误清 `domain_list`。
 
 #### 接口集合热更新 (`/var/run/nimbus/wan_sets.nft`)
 由 `hotplug.d/iface/90-nimbus` 触发，按 `state.json` 中当前已加载主表的运行态 `topology` 原子刷新 `lan_ifaces`、`lan_v4`、`lan_v6` 与主路由下的 `wan_v4`、`wan_v6`（即使在省略空 Hook 链的 `short_circuit_bypass` 模式下接口集合也始终保留，且在 UCI 拓扑修改尚未重载完成前不会误刷不匹配的 `wan_*`）；表缺失时重放 `rules.nft`（及 `list_sets.nft`）自愈，重放仍失败则按 `fail_open` 切入应急 Lockdown。
@@ -691,7 +691,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 
 1. **进程托管与 PID**：注入 `GOMEMLIMIT` 与 `GOGC=50`，拉起 `sing-box run -c /var/run/nimbus/config.json -D /var/run/nimbus`，将真实子进程 PID 写入 `/var/run/nimbus/sing-box.pid`。
 2. **主动停机、等待退出与异常崩溃区分**：
-   - 捕获 `SIGTERM` / `SIGINT`（OpenWrt 24.10+ 优先使用 `uloop.signal`，在 OpenWrt 23.05 等未导出 `uloop.signal` 的 `ucode` 版本上回退至内建 `signal()` 配合 `uc_vm_signal_notifyfd` 唤醒 `uloop`）：置 `stopping = true`，向 `sing-box` 发送 `SIGTERM`（最多等待 5 秒后发送 `SIGKILL`），按自身 PID 校验清理 `sing-box.pid`（严禁误删新启动实例的 PID）后干净退出，**不触发** Fail Handler；`init.d/nimbus` 声明 `procd_set_param term_timeout 10` 确保 `procd` 不提前 `SIGKILL` 监督器。
+   - 通过 `uloop.signal` 捕获 `SIGTERM` / `SIGINT`：置 `stopping = true`，向 `sing-box` 发送 `SIGTERM`（最多等待 5 秒后发送 `SIGKILL`），按自身 PID 校验清理 `sing-box.pid`（严禁误删新启动实例的 PID）后干净退出，**不触发** Fail Handler；`init.d/nimbus` 声明 `procd_set_param term_timeout 10` 确保 `procd` 不提前 `SIGKILL` 监督器。
    - `init.d/nimbus` 在 `service_stopped()`（`rc.common` 保证在 `procd_kill` 之后无条件执行）中先调用 `supervisor.uc --wait-exit >/dev/null || true`（`ucode` 内部 `sleep(50)` 轮询最多 6s，避免 BusyBox `sleep` 不支持小数及 `restart` 并发抢端口），随后在非包升级（`PKG_UPGRADE != 1`）时执行 `supervisor.uc --stop >/dev/null`（保留 stderr 诊断输出并向上传递拆表/还原异常退出码，卸载钩子 `prerm` 另行兜底非阻塞）。`cmd_stop()` 先以 `10s` 超时尝试获取互斥锁：正常持锁停机在完整执行拆表、清路由与还原 `dnsmasq` 后统一写入一次最终 `state: "stopped"`；仅在锁超时无锁强制拆机（`!lock_fh`）时先于拆机前提前写入 `state: "stopped"` 以阻断并发 `hotplug` 自愈或唤醒重入，并在拆机完成后再次写入最终状态与全部警告/错误并返回非零退出码，严禁停机留残。`delete_table()` 仅在主原子 `delete table` 返回正退出码（`res.rc > 0`，如内核 `EBUSY`；绝不在负值超时或 spawn 失败如 `-9` 时重入）时，追加仅含 `flush table inet nimbus\n`（不写 `table inet nimbus\n`，绝不凭空创建僵尸空表）的独立事务清空规则，使现有基础链回落至 `policy accept`，且所有 `res.rc != 0` 均向上返回 `{ ok: false }`。
 3. **崩溃重试窗口、锁竞争退出码与 Fail Handler**：
    - 若非 `stopping` 下 `sing-box` 异常退出，内部维护重试窗口（默认阈值 `60s`、退避 `1s`、最多重试 `3` 次）：窗口内瞬时崩溃直接拉起并更新 `sing-box.pid`，期间防火墙表与路由保持在线零泄漏。
@@ -706,7 +706,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 
 ## 10. 内核与 OpenWrt 工程防坑铁律（经真核对抗审查沉淀）
 
-本节沉淀在 OpenWrt 23.05（`nftables 1.0.8`）与 OpenWrt 24.10（`nftables 1.1.1` + `dnsmasq 2.93` + 真核 VRF/veth 抓包）两轮对抗审查中实证定位的关键底层陷阱，后续任何重构均严禁违背：
+本节沉淀在 OpenWrt 24.10+（`nftables 1.1.1+` + `dnsmasq 2.93` + 真核 VRF/veth 抓包）对抗审查中实证定位的关键底层陷阱，后续任何重构均严禁违背：
 
 1. **`tproxy` 的 `NFT_BREAK` 穿透效应**：Linux 内核 `nft_tproxy_eval()` 在透明套接字缺失时不会执行同规则后续动作，而是直接跳向链中下一条规则。严禁把 `tproxy` 与其他状态写入/兜底规则混写在同一主链；必须以独立的 3 行尾部序列（`meta nfproto ipv4 ... tproxy ip ... accept`、`meta nfproto ipv6 ... tproxy ip6 ... accept`、尾随无条件 `drop`；`has_output_udp` 时封装为共享子链 `acl_proxy_udp`，否则置于 `prerouting_tproxy` 链尾）彻底隔断穿透，杜绝 `@fakeip_v6` 落入 `@reserved_v6` 覆写 `ct mark=0x10` 或携带 `fwmark` 误入本机 `dnsmasq :53` / `WireGuard`。
 2. **`prerouting_acl` 必须早于 `-100`（`nf_nat_inet_fn()`），且 `prerouting_tproxy` 必须在 `fw4::dstnat` 之后**：Linux 内核 `nf_nat_register_fn()` 会把全部 `type nat` 链（无论声明 `-99`/`dstnat`/`-97`）合并挂入优先度固定为 `NF_IP_PRI_NAT_DST = -100` 的单一调度器 `nf_nat_inet_fn()` 中按优先级顺序求值并短路，因此所有依赖 `prerouting_acl` 写入 `ct mark` 再在 `prerouting_tcp`（`type nat`）读取的架构，必须将 `prerouting_acl` 置于 `dstnat - 10`（`-110`，晚于 `mwan3`/`pbr` 的 `-150` 且严格早于 `-100`）；反之 UDP TPROXY 若放在 `dstnat` 之前会导致 `fw4` UDP DNAT / `prerouting_dns` 的第 1 包在 `ct status dnat` 置位前被抢走（首包脑裂），故将 `prerouting_tproxy`（`type filter`）放在 `dstnat + 4`（`-96`，在 `-100` `nf_nat_inet_fn()` 之后），并在 `forward_acl` 的 `0x20` 防泄漏段前置 `ct status dnat return`（严格置于 `0x30` 阻断之后），同时对 `prerouting_acl`、`prerouting_tproxy` 与 `forward_acl` 补齐 `ct state invalid,untracked return` 保护，防止 `ct == NULL` / `invalid` 穿透及旁路由非对称 TCP 跌入线性扫描退化。
@@ -714,7 +714,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 4. **启动/重载永远“先路由、后规则”**：若先装 `table inet nimbus` 再建 `ip rule`/`table 100`，或重载时先删正在生效的 `ip rule`，未命中 TPROXY 或 `output_udp` 打标包将沿 `main` 表直接漏出 WAN。
 5. **OpenWrt `dnsmasq` 默认 `rebind_protection='1'` 会 100% 吞掉 `fc00::/18`**：`dnsmasq` 将 RFC 4193 `fc00::/7` 视作私有重绑定空间且无 IP 前缀白名单选项；`dns.mode='dnsmasq_singbox'` 仅当生效 Fake-IP 与私有/ULA 网段重叠时按需关闭 `rebind_protection` 并支持旧备份补录无损还原。
 6. **旁路由 IPv6 无 `send_redirects` sysctl 且 `all.rp_filter=0` 有副作用**：IPv6 必须靠 `nft` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` 防止客户端绕过旁路由；IPv4 严禁修改 `all.rp_filter`（会削弱 WAN 侧严格 RPF），利用 Linux `max(all, dev) = max(1, 2) = 2` 仅在开启严格 RPF 时为 LAN 设备设宽松值 `2`。
-7. **IP 列表源必须防超网折叠且严禁 `O(N²)` 去重**：`1.0.0.0/1 + 128.0.0.0/1` 经 `nftables auto-merge` 会折叠为 `0.0.0.0/0` 击穿代理与 Lockdown，必须执行双向重叠拦截 + 最小前缀限制（v4 `>= 8`、v6 `>= 16`）；`nft_manager.uc` 必须用 `O(1)` 哈希去重（8500 条列表 `O(N²)` 在嵌入式路由器可卡死 20–45s 并打爆 5s 锁超时）；保留 `auto-merge`（不在 `ucode` 手写易溢出的 128 位 IPv6 区间合并），仅对旧 5.15 内核 `reload_sets()` 失败做两步 `flush` 回退。
+7. **IP 列表源必须防超网折叠且严禁 `O(N²)` 去重**：`1.0.0.0/1 + 128.0.0.0/1` 经 `nftables auto-merge` 会折叠为 `0.0.0.0/0` 击穿代理与 Lockdown，必须执行双向重叠拦截 + 最小前缀限制（v4 `>= 8`、v6 `>= 16`）；`nft_manager.uc` 必须用 `O(1)` 哈希去重（8500 条列表 `O(N²)` 在嵌入式路由器可卡死 20–45s 并打爆 5s 锁超时）；保留 `auto-merge`（不在 `ucode` 手写易溢出的 128 位 IPv6 区间合并）。
 8. **OpenWrt `rc.common` / BusyBox / `opkg` 生命周期铁律**：
    - `/etc/rc.common` 的 `stop()` 先跑 `stop_service` 再异步 `procd_kill`，最后无条件跑 `service_stopped`——因此清理必须在 `service_stopped()` 执行并先等旧进程退出；
    - OpenWrt BusyBox `sleep` 不支持小数（`sleep 0.1` 直接报错）且无 `usleep`，等待逻辑必须放在 `ucode`（`supervisor.uc --wait-exit`）；

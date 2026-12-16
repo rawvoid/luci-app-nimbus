@@ -1152,7 +1152,6 @@ function run_supervisor_daemon(paths) {
 	let retry_timer = null;
 	let kill_timer = null;
 	let log_timer = null;
-	let use_uloop_signal = (type(uloop.signal) == 'function');
 	let sig_term = null;
 	let sig_int = null;
 
@@ -1172,18 +1171,13 @@ function run_supervisor_daemon(paths) {
 	}
 
 	function cleanup_signals() {
-		if (use_uloop_signal) {
-			if (sig_term) {
-				sig_term.delete();
-				sig_term = null;
-			}
-			if (sig_int) {
-				sig_int.delete();
-				sig_int = null;
-			}
-		} else if (type(signal) == 'function') {
-			signal('SIGTERM', 'default');
-			signal('SIGINT', 'default');
+		if (sig_term) {
+			sig_term.delete();
+			sig_term = null;
+		}
+		if (sig_int) {
+			sig_int.delete();
+			sig_int = null;
 		}
 	}
 
@@ -1303,15 +1297,8 @@ function run_supervisor_daemon(paths) {
 		common.ensure_dir(paths.work_dir, 0755);
 		uloop.init();
 
-		if (use_uloop_signal) {
-			sig_term = uloop.signal('SIGTERM', handle_stop_signal);
-			sig_int = uloop.signal('SIGINT', handle_stop_signal);
-		} else if (type(signal) == 'function') {
-			sig_term = signal('SIGTERM', handle_stop_signal);
-			sig_int = signal('SIGINT', handle_stop_signal);
-		} else {
-			die('neither uloop.signal nor global signal() is available');
-		}
+		sig_term = uloop.signal('SIGTERM', handle_stop_signal);
+		sig_int = uloop.signal('SIGINT', handle_stop_signal);
 
 		common.truncate_log_hysteresis(paths.log_file, common.LOG_HIGH_BYTES, common.LOG_KEEP_BYTES);
 		schedule_log_truncation();

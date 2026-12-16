@@ -114,9 +114,10 @@ function write_proc_value(path, val) {
 		return false;
 	let s = '' + val + '\n';
 	let w = fh.write(s);
-	fh.flush();
-	fh.close();
-	return (w != null && w == length(s));
+	let ok = (w != null && w == length(s) && fh.flush() === true);
+	if (!fh.close())
+		ok = false;
+	return ok;
 }
 
 function tune_udp_buffers(opts) {

@@ -551,6 +551,24 @@ check(live_ctrs.ok === true &&
 	'live get_counters queries tcp_proxied, udp_proxied, acl_blocked, and lockdown_dropped');
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'delete live_src table');
 
+// Verify reload_sets remains strictly single-batch atomic on nft -f failure (no two-step flush+add fallback)
+let reload_fail_cmds = [];
+let reload_fail_res = nft.reload_sets({
+	src_cn_ipv4_v4: [ '1.0.1.0/24', '1.0.2.0/24' ]
+}, {
+	nft_bin: '/usr/sbin/nft',
+	force_apply: true,
+	output_path: work_dir + '/list_sets_fail.nft',
+	runner: (argv) => {
+		push(reload_fail_cmds, join(' ', argv));
+		return { rc: 1, output: 'Error: Could not process rule: File exists (interval overlap)' };
+	}
+});
+check(reload_fail_res.ok === false && length(reload_fail_cmds) == 1 &&
+	index(reload_fail_cmds[0], '/usr/sbin/nft -f ') == 0 &&
+	fs.stat(work_dir + '/list_sets_fail.nft') == null,
+	'reload_sets stays strictly single-batch atomic on nft -f error without two-step flush+add fallback');
+
 let sample_counters_json = sprintf('%J', {
 	nftables: [
 		{ metainfo: { version: '1.1.1', json_schema_version: 1 } },

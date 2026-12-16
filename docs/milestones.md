@@ -151,7 +151,7 @@
 ### 验收标准
 - [ ] 全部 JS 文件通过 ESLint 语法与规范检查；所有用户可见字符串均使用 `_('...')` 包裹，中英文翻译无遗漏
 - [ ] 双轨 SDK 发布流水线成功产出已签名的 `opkg`（`Packages.sig`）与 `apk`（`packages.adb`）双格式软件源并部署至 GitHub Pages
-- [ ] **实机 / VM 端到端验证清单**（覆盖至少一套 `opkg` 环境 OpenWrt 23.05/24.10 与一套 `apk` 环境 OpenWrt 25.12+）：
+- [ ] **实机 / VM 端到端验证清单**（覆盖至少一套 `opkg` 环境 OpenWrt 24.10 与一套 `apk` 环境 OpenWrt 25.12+）：
   1. 通过 GitHub Pages 软件源直接 `opkg install luci-app-nimbus` / `apk add luci-app-nimbus` 安装成功
   2. 在 `Core` 页无代理冷启动（或经镜像）一键拉取并安装 `sing-box` 二进制成功
   3. 上传只读 JSON 配置跑通 `tproxy_redirect` 模式，验证 IPv4 + IPv6 代理正常、统一 `ct mark` 三态缓存生效、直连规则命中且保留 Flow Offloading、Fake-IP 正常走代理

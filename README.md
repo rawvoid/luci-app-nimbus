@@ -1,6 +1,6 @@
 # luci-app-nimbus
 
-面向 **OpenWrt 23.05+**（同时支持 `opkg` 与 OpenWrt 25.12+ `apk`）的现代 `sing-box` 透明代理控制器，包含后端核心包 `nimbus` 与 LuCI 前端包 `luci-app-nimbus`（全架构通用 `PKGARCH:=all`）。
+面向 **OpenWrt 24.10+**（同时支持 `opkg` 与 OpenWrt 25.12+ `apk`）的现代 `sing-box` 透明代理控制器，包含后端核心包 `nimbus` 与 LuCI 前端包 `luci-app-nimbus`（全架构通用 `PKGARCH:=all`）。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ## 系统要求
 
-- **OpenWrt 23.05 / 24.10**（`opkg`）或 **OpenWrt 25.12+**（`apk`）
+- **OpenWrt 24.10**（`opkg`）或 **OpenWrt 25.12+**（`apk`）
 - 包管理器会自动解析安装所需依赖：`ucode`、`ucode-mod-*`、`rpcd-mod-ucode`、`nftables-json`、`ip-full`、`curl`、`ca-bundle`、`kmod-nft-core`、`kmod-nft-fib`、`kmod-nft-nat`、`kmod-nft-tproxy` 等。
   > 注意：`nimbus` 强依赖 `nftables-json`（用于 `nft -j`），若固件预装了精简版 `nftables-nojson`，请先替换为 `nftables-json`。
 
@@ -33,7 +33,7 @@
 
 推荐直接添加本项目的 GitHub Pages 签名软件源（`https://rawvoid.github.io/luci-app-nimbus/`），也可从 [GitHub Releases](https://github.com/rawvoid/luci-app-nimbus/releases) 手动下载 `.ipk` / `.apk` 安装。
 
-### OpenWrt 23.05 / 24.10（`opkg`）
+### OpenWrt 24.10（`opkg`）
 
 ```sh
 wget -O /tmp/nimbus-usign.pub https://rawvoid.github.io/luci-app-nimbus/keys/nimbus-usign.pub

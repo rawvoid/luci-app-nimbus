@@ -187,7 +187,7 @@ function atomic_write(path, content, mode) {
 		return false;
 	}
 
-	if (fh.flush() === false) {
+	if (!fh.flush()) {
 		fh.close();
 		fs.unlink(tmp_path);
 		return false;
@@ -999,13 +999,12 @@ function truncate_log_hysteresis(log_path, high_bytes, keep_bytes) {
 	}
 
 	let written = fh.write(tail);
-	if (written == null || written != length(tail)) {
+	if (written == null || written != length(tail) || !fh.flush()) {
 		let err = fs.error() || 'write tail failed';
 		fh.close();
 		return { ok: false, truncated: false, error: err };
 	}
 
-	fh.flush();
 	if (!fh.truncate(length(tail))) {
 		let err = fs.error() || 'truncate failed';
 		fh.close();
@@ -1243,9 +1242,10 @@ function log_msg(level, msg, log_path) {
 		return false;
 
 	let w = fh.write(line);
-	fh.flush();
-	fh.close();
-	return (w != null && w == length(line));
+	let ok = (w != null && w == length(line) && fh.flush() === true);
+	if (!fh.close())
+		ok = false;
+	return ok;
 }
 
 export {

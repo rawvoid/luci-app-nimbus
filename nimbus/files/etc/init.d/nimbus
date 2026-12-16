@@ -66,42 +66,56 @@ start_service() {
 	procd_close_instance
 }
 
-reload_service() {
-	enabled=0
-	config_load nimbus
-	config_get_bool enabled global enabled 0
-	if [ "$enabled" -ne 1 ]; then
-		stop
-		return 0
-	fi
-
-	rc=0
-	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --prepare-reload || rc=$?
-
-	if [ "$rc" -eq 10 ]; then
-		return 0
-	elif [ "$rc" -eq 0 ]; then
-		NIMBUS_PREPARED=1
-		start
-		NIMBUS_PREPARED=0
-		return 0
-	elif [ "$rc" -eq 11 ]; then
-		return 11
-	elif [ "$rc" -eq 12 ]; then
-		if command -v procd_kill >/dev/null 2>&1; then
-			procd_kill "nimbus" "" >/dev/null 2>&1 || true
-		fi
-		"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --wait-exit >/dev/null 2>&1 || true
-		rm -f /var/run/nimbus/sing-box.pid
-		return 0
-	fi
-
+stop_daemon_only() {
 	if command -v procd_kill >/dev/null 2>&1; then
 		procd_kill "nimbus" "" >/dev/null 2>&1 || true
 	fi
 	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --wait-exit >/dev/null 2>&1 || true
 	rm -f /var/run/nimbus/sing-box.pid
-	return "$rc"
+}
+
+run_live_transition() {
+	lt_mode="$1"
+	lt_enabled=0
+
+	config_load nimbus
+	config_get_bool lt_enabled global enabled 0
+	if [ "$lt_enabled" -ne 1 ]; then
+		stop
+		return $?
+	fi
+
+	lt_rc=0
+	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" "--prepare-$lt_mode" || lt_rc=$?
+
+	if [ "$lt_rc" -eq 10 ]; then
+		return 0
+	elif [ "$lt_rc" -eq 0 ]; then
+		if [ "$lt_mode" = "restart" ]; then
+			stop_daemon_only
+		fi
+		lt_start_rc=0
+		NIMBUS_PREPARED=1
+		start || lt_start_rc=$?
+		NIMBUS_PREPARED=0
+		return "$lt_start_rc"
+	elif [ "$lt_rc" -eq 11 ]; then
+		return 11
+	elif [ "$lt_rc" -eq 12 ]; then
+		stop_daemon_only
+		return 0
+	fi
+
+	stop_daemon_only
+	return "$lt_rc"
+}
+
+reload_service() {
+	run_live_transition reload
+}
+
+restart() {
+	run_live_transition restart
 }
 
 service_stopped() {

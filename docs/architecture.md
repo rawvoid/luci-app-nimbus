@@ -152,7 +152,7 @@
 | **转换场景** | **`sing-box` 进程（经 `supervisor.uc`）** | **`table inet nimbus`** | **策略路由** | **`dnsmasq`** |
 | :--- | :--- | :--- | :--- | :--- |
 | **`STOPPED -> PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`，保留未过期动态域名 IP） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 按需备份原 UCI、生成 `tmpfs` 访问控制域名片段（`dnsmasq --test` 预检）并同步接管配置 |
-| **`PREPARING -> WAITING`（配置合法且含 `type="local"` DNS，但 OpenWrt 尚无上游 DNS）** | 不启动 `sing-box`（`--prepare-start`/`--prepare-reload` 返回退出码 `12`，`init.d` 立即正常退出不阻塞开机） | `fail_open='0'` 时原子加载 `lockdown` forward 护栏防 WAN 刚通瞬间泄漏（始终放行路由器管理）；`fail_open='1'` 时清表不阻断 | 清理代理策略路由 | `fail_open='0'` 且 `dns.mode='dnsmasq_singbox'` 时维持防泄漏隔离；`fail_open='1'` 时无损还原 |
+| **`PREPARING -> WAITING`（配置合法且含 `type="local"` DNS，但 OpenWrt 尚无上游 DNS）** | 不启动 `sing-box`（`--prepare-start`/`--prepare-reload`/`--prepare-restart` 返回退出码 `12`，`init.d` 立即正常退出不阻塞开机） | `fail_open='0'` 时原子加载 `lockdown` forward 护栏防 WAN 刚通瞬间泄漏（始终放行路由器管理）；`fail_open='1'` 时清表不阻断 | 清理代理策略路由 | `fail_open='0'` 且 `dns.mode='dnsmasq_singbox'` 时维持防泄漏隔离；`fail_open='1'` 时无损还原 |
 | **`WAITING -> RUNNING`（`hotplug` 检测到上游 DNS 就绪）** | `90-nimbus` 触发 `supervisor.uc --hotplug` 以 `NIMBUS_HOTPLUG_WAKEUP=1 /etc/init.d/nimbus reload` 原子校验并拉起服务（若期间已被并发唤醒或手动停止则跳过） | 原子切换为 `running` 规则表 | 加载表 `100` 双栈 `local` 路由 | 同步接管配置与直连域名规则 |
 | **`RUNNING` 访问控制与列表源更新** | **不重启、零感知** | IP 列表源变更走单事务 `nft -f` 刷新 `@src_<id>_v4/v6`；规则结构变更原子重建规则表并自动保留存量动态域名 Set | 不变 | `99-nimbus-acl.conf` 文本内容直接比对未变时不触碰；变化时经 `--test` 预检后重启生效 |
 | **`RUNNING` 期间内核瞬时崩溃（`supervisor.uc` 重试窗口内）** | `supervisor.uc` 按退避策略自动重新拉起并更新 `sing-box.pid` | 维持 `running` 规则不撤除（流量指向无监听本机端口，零泄漏窗口） | 维持 | 维持 |
@@ -196,12 +196,12 @@
   1. `procd` 会在进程任何退出（包括 `exit 0`）后强制拉起，且崩溃耗尽 `respawn` 后**不提供脚本回调**，既无法触发 `LOCKDOWN` 也无法在进入 `LOCKDOWN` 后阻止 `procd` 把服务再次拉起。
   2. 因此 `procd` 仅直接托管 `/usr/share/nimbus/supervisor.uc`（**不配置 `procd_set_param respawn`**）。`supervisor.uc`（纯 `ucode` + `uloop`）负责：
      - 拉起 `sing-box` 并将其真实 PID 写入 `/var/run/nimbus/sing-box.pid`；
-     - 捕获 `SIGTERM`/`SIGINT` 标记主动停机，转发 `SIGTERM` 给 `sing-box`（5s 宽限后 `SIGKILL`；`procd` 声明 `term_timeout 10` 防止提前强杀监督器），按自身 PID 校验清理 PID 文件后干净退出（**不触发** Fail Handler）；`init.d/nimbus` 在 `service_stopped()` 中先执行 `supervisor.uc --wait-exit`，再于非升级场景执行 `--stop`（`PKG_UPGRADE=1` 时跳过拆表以防 `opkg`/`apk` 升级窗口泄漏）；
+     - 捕获 `SIGTERM`/`SIGINT` 标记主动停机，转发 `SIGTERM` 给 `sing-box`（5s 宽限后 `SIGKILL`；`procd` 声明 `term_timeout 10` 防止提前强杀监督器），按自身 PID 校验清理 PID 文件后干净退出（**不触发** Fail Handler）；`init.d/nimbus` 在 `service_stopped()` 中先执行 `supervisor.uc --wait-exit`，再于非升级场景执行 `--stop`（`PKG_UPGRADE=1` 时跳过拆表以防 `opkg` 升级窗口泄漏，`apk` 升级则走无删表原子 `restart`）；
      - 内部维护崩溃重试窗口（默认 60s 窗口 / 1s 退避 / 最多 3 次）；瞬时崩溃期间保留防火墙表与路由；耗尽重试次数后删除 PID 文件、执行统一 Fail Handler（按 `fail_open` 切入 `LOCKDOWN` 或回落直连）并自身退出；
      - 每 30s 通过 `uloop.timer` 检查 `/var/log/nimbus.log`：超过 512KB 时就地截断保留尾部 256KB（对齐换行边界），配合 `sing-box` 原生 `O_APPEND` 打开模式避免管道转发开销与空洞文件。
 - **异常回调**：启动校验失败或 `supervisor.uc` 重试耗尽时，统一调用 Fail Handler 按 `fail_open` 执行切入 `LOCKDOWN` 或回落直连。
 - **进程身份与双防环路（`UID=0` + `GID=nimbus`）**：`nimbus` 包通过 `USERID:=nimbus:nimbus`（并在 `uci-defaults` / `postinst` 经 `/lib/functions.sh` 的 `group_add_next nimbus` 兜底兼容 `apk` 升级）创建专用 `nimbus` 组；`init.d/nimbus` 在该组存在时仅声明 `procd_set_param group "nimbus"`（不降 `user`，保留 `UID=0` 与 `CAP_NET_ADMIN`，零 `procd-ujail`/`libcap` 依赖），由 `nft_manager.uc` 在 `output` 链注入 `meta skgid <gid> return` 叠加 `meta mark $OUTBOUND_MARK return`。
-- **智能差异化重载（`reload_service`）**：`init.d` 通过 `procd_add_reload_trigger "nimbus"` 响应 UCI 变更；`reload_service` 先合成临时配置 `/var/run/nimbus/config.json.tmp` 并将其 `SHA256` 与在线 `/var/run/nimbus/config.json` 比对，按**先策略路由、后防火墙规则**顺序原子刷新，并同步 `dnsmasq` 与 `crond`；若互斥锁超时返回退出码 `11`，`reload_service` 跳过 `procd_kill` 保护健康运行中的进程并由 RPC 映射为 `E_LOCKED`；若 `config.json` 哈希、内核二进制、`GOMEMLIMIT` 以及运行进程 `/proc/<pid>/status` 中的有效 `Gid` 均未变化，则**跳过重启 `sing-box` 进程**（仍确保双态规则/Set 与定时任务同步）。
+- **智能差异化重载（`reload_service`）与无删表原子重启（`restart`）**：`init.d` 通过 `procd_add_reload_trigger "nimbus"` 响应 UCI 变更，并由共享的在线切换路径同时驱动 `reload_service`（`--prepare-reload`）与 `restart`（`--prepare-restart`）。两者均先校验合成 `/var/run/nimbus/config.json` 并按**先策略路由、后防火墙规则**顺序原子替换 `table inet nimbus`，全程不触发 `service_stopped()` / `nft delete table`，彻底消除重启期间的 Fail-Closed 泄漏窗口；互斥锁超时时统一返回退出码 `11` 并跳过 `procd_kill` 保护健康运行中的进程。差异仅在于：`reload_service` 在 `config.json` 哈希、内核二进制、`GOMEMLIMIT` 与运行进程有效 `Gid` 均未变化时返回 `10` 跳过重启 `sing-box` 并保留计数器；`restart` 则重置计数器并在准备完成后仅停止旧守护进程（`procd_kill` + `--wait-exit`）再拉起全新 `sing-box` 实例。
 
 ### 6.3 `hotplug.d/iface/90-nimbus` 事件自愈与上游 DNS 感知
 监听网络接口的 `ifup` / `ifupdate` / `ifdown` 事件（透传 `${ACTION:-}` 至 `supervisor.uc --hotplug`）：

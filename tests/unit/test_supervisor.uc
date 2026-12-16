@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as uloop from 'uloop';
 import * as common from 'common';
+import * as nft from 'nft_manager';
 
 let passed = 0;
 
@@ -18,6 +19,7 @@ function check(cond, msg) {
 let repo_root = getenv('NIMBUS_REPO_ROOT') || '/work';
 let nimbus_lib = repo_root + '/nimbus/files/usr/share/nimbus';
 let sup_script = nimbus_lib + '/supervisor.uc';
+let nft_bin = getenv('NFT_BIN') || '/usr/sbin/nft';
 let tmp_root = getenv('TMPDIR') || '/tmp';
 let work_dir = sprintf('%s/sup_test_%d', tmp_root, time());
 check(common.ensure_dir(work_dir, 0755), 'create work_dir');
@@ -632,7 +634,7 @@ check(run_sup_cmd('--stop', live_hotplug_env) == 0, 'clean up live table after h
 // Verify init.d/nimbus, 90-nimbus, and Makefile lifecycle hardening contracts
 let init_v2 = fs.readfile(repo_root + '/nimbus/files/etc/init.d/nimbus') || '';
 check(index(init_v2, 'procd_set_param term_timeout 10') >= 0 &&
-	index(init_v2, 'elif [ "$rc" -eq 11 ]; then') >= 0 &&
+	index(init_v2, 'elif [ "$lt_rc" -eq 11 ]; then') >= 0 &&
 	index(init_v2, 'service_stopped()') >= 0 &&
 	index(init_v2, '--wait-exit') >= 0 &&
 	index(init_v2, 'if [ "${PKG_UPGRADE:-0}" = "1" ]; then') >= 0,
@@ -1052,5 +1054,249 @@ check(rc_forced_stop == 1 &&
 
 check(index(init_v2, ' --stop >/dev/null\n') >= 0 && index(init_v2, '--stop >/dev/null 2>&1 || true') < 0,
 	'init.d/nimbus service_stopped preserves --stop stderr and non-zero exit code');
+
+// 16. Leak-free atomic restart (--prepare-restart + init.d/nimbus restart() override)
+let restart_dir = work_dir + '/restart_atomic';
+check(common.ensure_dir(restart_dir, 0755), 'create restart_atomic dir');
+let restart_env = {
+	...wait_env,
+	NIMBUS_WORK_DIR: restart_dir,
+	NIMBUS_RUNTIME_DIR: restart_dir,
+	NIMBUS_STATE_FILE: restart_dir + '/state.json',
+	NIMBUS_PID_FILE: restart_dir + '/sing-box.pid',
+	NIMBUS_LOCK_FILE: restart_dir + '/nimbus.lock',
+	NIMBUS_CONFIG_FILE: restart_dir + '/config.json',
+	NIMBUS_RULES_FILE: restart_dir + '/rules.nft',
+	NIMBUS_LIST_SETS_FILE: restart_dir + '/list_sets.nft',
+	NIMBUS_WAN_SETS_FILE: restart_dir + '/wan_sets.nft',
+	NIMBUS_LOG_FILE: restart_dir + '/nimbus.log',
+	NIMBUS_CHECK_DIR: restart_dir + '/check',
+	NIMBUS_DNS_BACKUP_FILE: restart_dir + '/dns_backup.json',
+	NIMBUS_PROFILE_PATH: fixture_profile,
+	NIMBUS_NFT_DRY_RUN: '0',
+	NIMBUS_NFT_CHECK_ONLY: '0'
+};
+check(write_uci_nimbus('0', 'none', '0'), 'reset uci for --prepare-restart tests');
+check(run_sup_cmd('--prepare-start', restart_env) == 0, 'live --prepare-start loads table inet nimbus before --prepare-restart');
+check(common.atomic_write(restart_env.NIMBUS_PID_FILE, self_pid + '\n', 0644), 'seed alive PID before --prepare-restart');
+
+// Seed non-zero nft counter to verify --prepare-reload preserves it while --prepare-restart resets it
+let seeded_rules = replace(fs.readfile(restart_env.NIMBUS_RULES_FILE) || '',
+	'counter tcp_proxied {}',
+	'counter tcp_proxied { packets 7 bytes 700 }');
+let seeded_rules_file = restart_dir + '/seeded_counters.nft';
+check(common.atomic_write(seeded_rules_file, seeded_rules, 0600) &&
+	system([ nft_bin, '-f', seeded_rules_file ]) == 0,
+	'seed non-zero tcp_proxied counter before --prepare-reload/--prepare-restart');
+
+// Unchanged config + core + gid: --prepare-reload returns 10 (and preserves counters), whereas --prepare-restart MUST return 0 and reset counters
+check(run_sup_cmd('--prepare-reload', restart_env) == 10, '--prepare-reload skips restart (rc=10) when unchanged');
+let ctrs_after_reload = nft.get_counters({ nft_bin: nft_bin });
+check(ctrs_after_reload.ok === true &&
+	ctrs_after_reload.tcp_packets == 7 &&
+	ctrs_after_reload.tcp_bytes == 700,
+	'--prepare-reload preserves existing nftables counters');
+check(run_sup_cmd('--prepare-restart', restart_env) == 0, '--prepare-restart always returns 0 even when config/core/gid are unchanged');
+let ctrs_after_restart = nft.get_counters({ nft_bin: nft_bin });
+check(nft.table_exists({ nft_bin: nft_bin }) &&
+	ctrs_after_restart.ok === true &&
+	ctrs_after_restart.tcp_packets == 0 &&
+	ctrs_after_restart.tcp_bytes == 0 &&
+	common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'running',
+	'--prepare-restart keeps table inet nimbus intact, resets counters, and maintains state=running');
+
+// Lock contention on --prepare-restart returns 11 (E_LOCKED) and preserves healthy running state
+let restart_lock = common.acquire_lock(0, restart_env.NIMBUS_LOCK_FILE);
+check(restart_lock != null, 'acquire lock for --prepare-restart contention test');
+check(run_sup_cmd('--prepare-restart', { ...restart_env, NIMBUS_LOCK_TIMEOUT_MS: '40' }) == 11,
+	'--prepare-restart returns 11 (E_LOCKED) on lock contention');
+check(common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'running',
+	'--prepare-restart lock contention preserves running state');
+common.release_lock(restart_lock);
+
+// Validation failure on --prepare-restart preserves live PID for procd_kill + --wait-exit and enters fail-closed lockdown
+check(run_sup_cmd('--prepare-restart', { ...restart_env, NIMBUS_BIN_PATH: '/nonexistent/sing-box' }) == 1,
+	'--prepare-restart returns 1 on validation failure');
+check(common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'lockdown' &&
+	fs.stat(restart_env.NIMBUS_PID_FILE) != null &&
+	nft.table_exists({ nft_bin: nft_bin }),
+	'--prepare-restart failure enters fail-closed lockdown while preserving live sing-box.pid and table inet nimbus');
+
+// Waiting upstream on --prepare-restart returns 12 and preserves live PID
+check(run_sup_cmd('--prepare-start', restart_env) == 0, 'restore running state before waiting --prepare-restart test');
+check(common.atomic_write(restart_env.NIMBUS_PID_FILE, self_pid + '\n', 0644), 're-seed alive PID before waiting --prepare-restart');
+common.atomic_write(wait_resolv, '# empty\n', 0644);
+check(run_sup_cmd('--prepare-restart', {
+	...restart_env,
+	NIMBUS_PROFILE_PATH: wait_profile,
+	NIMBUS_RESOLV_AUTO_PATH: wait_resolv
+}) == 12 &&
+	common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'waiting' &&
+	fs.stat(restart_env.NIMBUS_PID_FILE) != null,
+	'--prepare-restart returns 12 on missing upstream DNS and preserves live sing-box.pid');
+
+check(run_sup_cmd('--stop', restart_env) == 0, 'clean up live table after --prepare-restart tests');
+
+// Behavioral tests for real init.d/nimbus run_live_transition (restart & reload_service) across all branches
+let init_harness = work_dir + '/test_init_behavior.sh';
+let init_mock_ucode = work_dir + '/mock_ucode.sh';
+let init_trace = work_dir + '/init_trace.log';
+check(common.atomic_write(init_mock_ucode,
+	'#!/bin/sh\n' +
+	'for arg in "$@"; do last="$arg"; done\n' +
+	'printf "ucode:%s\\n" "$last" >> "$MOCK_TRACE"\n' +
+	'case "$last" in\n' +
+	'\t--prepare-*) exit "${MOCK_PREP_RC:-0}" ;;\n' +
+	'\t--wait-exit) exit 0 ;;\n' +
+	'esac\n' +
+	'exit 0\n',
+	0755), 'write mock_ucode for init.d behavioral test');
+check(common.atomic_write(init_harness,
+	'#!/bin/sh\n' +
+	'set -u\n' +
+	'config_load() { :; }\n' +
+	'config_get_bool() { eval "$1=${MOCK_ENABLED:-1}"; }\n' +
+	'procd_kill() { printf "procd_kill:%s:%s\\n" "$1" "$2" >> "$MOCK_TRACE"; }\n' +
+	'start() {\n' +
+	'\tprintf "start:prepared=%s\\n" "${NIMBUS_PREPARED:-0}" >> "$MOCK_TRACE"\n' +
+	'\treturn "${MOCK_START_RC:-0}"\n' +
+	'}\n' +
+	'stop() {\n' +
+	'\tprintf "stop\\n" >> "$MOCK_TRACE"\n' +
+	'\treturn "${MOCK_STOP_RC:-0}"\n' +
+	'}\n' +
+	'. "$1"\n' +
+	'UCODE_BIN="$2"\n' +
+	'action="$3"\n' +
+	': > "$MOCK_TRACE"\n' +
+	'rc=0\n' +
+	'"$action" || rc=$?\n' +
+	'printf "post_prepared=%s\\n" "${NIMBUS_PREPARED:-0}" >> "$MOCK_TRACE"\n' +
+	'exit "$rc"\n',
+	0755), 'write init.d behavioral harness');
+
+function run_init_case(action, env_ov) {
+	let argv = [
+		'/usr/bin/env',
+		'MOCK_TRACE=' + init_trace,
+		'MOCK_ENABLED=' + (env_ov.enabled ?? '1'),
+		'MOCK_PREP_RC=' + (env_ov.prep_rc ?? '0'),
+		'MOCK_START_RC=' + (env_ov.start_rc ?? '0'),
+		'MOCK_STOP_RC=' + (env_ov.stop_rc ?? '0'),
+		'/bin/sh', init_harness,
+		repo_root + '/nimbus/files/etc/init.d/nimbus',
+		init_mock_ucode,
+		action
+	];
+	let rc = system(argv);
+	return { rc: rc, trace: trim(fs.readfile(init_trace) || '') };
+}
+
+let c_restart_ok = run_init_case('restart', { prep_rc: '0', start_rc: '0' });
+check(c_restart_ok.rc == 0 &&
+	c_restart_ok.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nstart:prepared=1\npost_prepared=0',
+	'init.d restart rc=0 runs --prepare-restart -> stop_daemon_only -> start (no stop/table delete) and resets NIMBUS_PREPARED');
+
+let c_restart_start_fail = run_init_case('restart', { prep_rc: '0', start_rc: '4' });
+check(c_restart_start_fail.rc == 4 &&
+	c_restart_start_fail.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nstart:prepared=1\npost_prepared=0',
+	'init.d restart propagates non-zero start exit code and resets NIMBUS_PREPARED');
+
+let c_reload_skip = run_init_case('reload_service', { prep_rc: '10' });
+check(c_reload_skip.rc == 0 &&
+	c_reload_skip.trace == 'ucode:--prepare-reload\npost_prepared=0',
+	'init.d reload_service rc=10 skips stop_daemon_only and start');
+
+let c_reload_apply = run_init_case('reload_service', { prep_rc: '0', start_rc: '0' });
+check(c_reload_apply.rc == 0 &&
+	c_reload_apply.trace == 'ucode:--prepare-reload\nstart:prepared=1\npost_prepared=0',
+	'init.d reload_service rc=0 calls start directly without stop_daemon_only');
+
+let c_restart_locked = run_init_case('restart', { prep_rc: '11' });
+check(c_restart_locked.rc == 11 &&
+	c_restart_locked.trace == 'ucode:--prepare-restart\npost_prepared=0',
+	'init.d restart rc=11 preserves running daemon and returns 11 (E_LOCKED)');
+
+let c_restart_wait = run_init_case('restart', { prep_rc: '12' });
+check(c_restart_wait.rc == 0 &&
+	c_restart_wait.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\npost_prepared=0',
+	'init.d restart rc=12 stops old daemon only and exits 0 in waiting state');
+
+let c_restart_fail = run_init_case('restart', { prep_rc: '1' });
+check(c_restart_fail.rc == 1 &&
+	c_restart_fail.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\npost_prepared=0',
+	'init.d restart validation failure stops old daemon only and propagates exit 1');
+
+let c_restart_disabled = run_init_case('restart', { enabled: '0', stop_rc: '3' });
+check(c_restart_disabled.rc == 3 &&
+	c_restart_disabled.trace == 'stop\npost_prepared=0',
+	'init.d restart when enabled=0 delegates to stop and propagates non-zero stop exit code');
+
+// 17. Regression test: SIGTERM during crash-retry backoff (child_pid == null) MUST NOT unlink a newer instance's sing-box.pid
+let backoff_dir = work_dir + '/backoff_pid';
+check(common.ensure_dir(backoff_dir, 0755), 'create backoff_dir');
+let backoff_pid_file = backoff_dir + '/sing-box.pid';
+let backoff_count_file = backoff_dir + '/crash_count.txt';
+let backoff_crash_bin = backoff_dir + '/mock-crash-once.sh';
+check(common.atomic_write(backoff_count_file, '0\n', 0644), 'init backoff_count_file');
+check(common.atomic_write(backoff_crash_bin, sprintf(
+	'#!/bin/sh\n' +
+	'c=$(cat "%s" 2>/dev/null || echo 0)\n' +
+	'printf "%%d\\n" "$((c + 1))" > "%s"\n' +
+	'exit 1\n',
+	backoff_count_file, backoff_count_file
+), 0755), 'write backoff_crash_bin');
+
+uloop.init();
+let backoff_exit_code = null;
+let backoff_proc = uloop.process(
+	'/usr/bin/ucode',
+	[ '-S', '-L', nimbus_lib, sup_script ],
+	{
+		...sup_env,
+		NIMBUS_BIN_PATH: backoff_crash_bin,
+		NIMBUS_WORK_DIR: backoff_dir,
+		NIMBUS_PID_FILE: backoff_pid_file,
+		NIMBUS_STATE_FILE: backoff_dir + '/state.json',
+		NIMBUS_LOCK_FILE: backoff_dir + '/nimbus.lock',
+		NIMBUS_LOG_FILE: backoff_dir + '/nimbus.log',
+		NIMBUS_MAX_RETRIES: '3',
+		NIMBUS_RETRY_BACKOFF_MS: '2000',
+		NIMBUS_LOG_TIMER_MS: '60000'
+	},
+	(code) => {
+		backoff_exit_code = code;
+		uloop.end();
+	}
+);
+let backoff_log_file = backoff_dir + '/nimbus.log';
+let backoff_signaled = false;
+let backoff_polls = 0;
+let backoff_timer = null;
+function check_backoff_and_stop() {
+	backoff_polls++;
+	let cnt = trim(fs.readfile(backoff_count_file) || '0');
+	let log_txt = fs.readfile(backoff_log_file) || '';
+	if (!backoff_signaled && cnt == '1' && fs.stat(backoff_pid_file) == null && index(log_txt, 'retry 1/3') >= 0) {
+		backoff_signaled = true;
+		backoff_timer = null;
+		common.atomic_write(backoff_pid_file, self_pid + '\n', 0644);
+		system([ '/bin/kill', '-TERM', '' + backoff_proc.pid() ]);
+		return;
+	}
+	if (backoff_polls > 80) {
+		backoff_timer = null;
+		system([ '/bin/kill', '-KILL', '' + backoff_proc.pid() ]);
+		uloop.end();
+		return;
+	}
+	backoff_timer = uloop.timer(25, check_backoff_and_stop);
+}
+backoff_timer = uloop.timer(25, check_backoff_and_stop);
+uloop.run();
+
+check(backoff_signaled === true && backoff_exit_code == 0 &&
+	trim(fs.readfile(backoff_pid_file) || '') == self_pid,
+	'SIGTERM during retry backoff (child_pid == null) exits cleanly and preserves newer instance sing-box.pid');
 
 printf('test_supervisor.uc: %d assertions passed\n', passed);

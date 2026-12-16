@@ -51,7 +51,7 @@
    - 每次全量加载 `/var/run/nimbus/rules.nft` 时，文件顶部固定使用 `table inet nimbus` + `delete table inet nimbus` 两行幂等原子重建事务。`/var/run/nimbus/rules.nft` 始终持久化不含运行态动态元素与计数值的规范化结构脚本（供等价性比对与 `hotplug` `replay_rules_file` 自愈使用）。
    - **未变更快速跳过（No-Op Skip）**：`apply_rules` 先生成规范化结构脚本并与上一次提交的 `rules.nft` 比对；若完全一致且内核中 `table inet nimbus` 已存在（同时未指定 `force_apply`、`reset_counters`、`exclude_dom_sets` 或显式快照覆盖），直接跳过 `nft -f` 重建。
    - **防客户端 DNS 缓存期漏匹配（Terse 预筛选快照）**：在执行删表重建（含 `running <-> lockdown` 切换）前，`snapshot_dynamic_dom_sets` 先通过轻量级 `nft -j -t list sets table inet nimbus`（`terse` 模式，零元素导出，绝不导出大型静态区间集合）预筛选当前表中实际存在的 `dom_<rule_id>_v4/v6` 集合名，再仅对目标 `dom_*` 集合逐个执行 `nft -j list set inet nimbus <name>` 导出尚未过期的元素及剩余 `expires` 秒数，并在新表声明中以 `<ip> timeout 2h expires <N>s` 原地回填。
-   - **具名计数器跨重载保留**：重建已有表前（除非新启动服务传入 `reset_counters: true`），`nft_manager.uc` 先快照非零表级具名计数器（`tcp_proxied`、`udp_proxied`、`acl_blocked`、`lockdown_dropped`），并在新表加载脚本中以 `counter <name> { packets <P> bytes <B> }` 原地恢复，避免规则热重载或状态切换清零累计流量统计。
+   - **具名计数器跨重载保留**：重建已有表前（除非新启动或重启服务传入 `reset_counters: true`），`nft_manager.uc` 先快照非零表级具名计数器（`tcp_proxied`、`udp_proxied`、`acl_blocked`、`lockdown_dropped`），并在新表加载脚本中以 `counter <name> { packets <P> bytes <B> }` 原地恢复，避免规则热重载或状态切换清零累计流量统计。
 3. **前置 `prerouting_acl` 首包裁决链 + 后置 `prerouting_tproxy` + 2-bit 状态机 + 按协议族分链架构（避开 `nf_nat_inet_fn()` `-100` 合流陷阱）**：
    - **按协议族拆分子链**：`acl_traffic_eval`、`forward_lockdown_eval`、`output_tcp` 与 `output_udp` 均按地址族拆分为 `*_v4` / `*_v6` 子链，入口用 2 条内联 `meta nfproto ipv4/ipv6 goto ...` 分发（2–4 项小分支严禁使用 `vmap`，因为 Linux 6.12 内联 `nft_cmp_fast_eval` 严格快于构造匿名哈希 Set `__map%d` 的 `vmap` 查找），将首包异族错配开销降至零。
    - **省略无业务需求的空 Hook 链**：无对应业务路径时不注册对应基础 Hook 链（如 `short_circuit_bypass` 时省略 `prerouting_acl`/`prerouting_dns`/`prerouting_tcp`/`forward_acl`/`forward_lockdown`，即使 `has_output_udp` 为真也仅保留 `prerouting_tproxy` 承载 `lo` 回流；`!need_traffic_eval` 时省略 `prerouting_dns`；无 LAN 代理路径时省略 `prerouting_tcp`；仅 `has_lan_proxy || has_output_udp` 时生成 `prerouting_tproxy`，且仅 `has_output_udp` 时另行生成 3 行共享子链 `acl_proxy_udp`，无本机 UDP 代理时直接内联至 `prerouting_tproxy` 链尾），但始终保留 `lan_ifaces`/`lan_v4`/`lan_v6`（主路由含 `wan_v4`/`wan_v6`）、活跃非 `block` 域名规则的 `dom_<id>_v4/v6` 及 4 个具名计数器，保障 `hotplug` `reload_iface_sets()`、`dnsmasq` `nftset=`、`table_exists()` 与 `get_counters()` 始终正常。
@@ -696,8 +696,9 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 3. **崩溃重试窗口、锁竞争退出码与 Fail Handler**：
    - 若非 `stopping` 下 `sing-box` 异常退出，内部维护重试窗口（默认阈值 `60s`、退避 `1s`、最多重试 `3` 次）：窗口内瞬时崩溃直接拉起并更新 `sing-box.pid`，期间防火墙表与路由保持在线零泄漏。
    - 连续崩溃耗尽重试上限时，清理 `sing-box.pid`，获取锁并调用统一 Fail Handler（`fail_open='0'` 切换为 `LOCKDOWN`；`fail_open='1'` 删表清路由并还原 `dnsmasq`）后主动退出，由 `procd` 保持停止态不再拉起。
-   - `--prepare-reload` 在互斥锁超时时返回独立退出码 `11`（不调用 Fail Handler）：`init.d/nimbus` 跳过 `procd_kill` 保护健康运行中的 `sing-box`，`luci.nimbus.uc` 将 `rc=11` 映射为 `E_LOCKED` 交由前端自动重试。
-   - `--prepare-start` / `--prepare-reload` 在配置通过 `sing-box check` 校验但 `type: "local"` 尚无可用上游 DNS 时返回退出码 `12`：按 `fail_open` 加载护栏（`fail_open='0'` 加载 `lockdown` forward 护栏，`fail_open='1'` 不阻断）并写入 `state: "waiting"`，`init.d/nimbus` 立即正常返回 `0`（不拉起 `procd` 进程、不阻塞开机），等待 `hotplug` 唤醒启动。
+   - `--prepare-reload` / `--prepare-restart` 在互斥锁超时时返回独立退出码 `11`（不调用 Fail Handler）：`init.d/nimbus` 跳过 `procd_kill` 保护健康运行中的 `sing-box`，`luci.nimbus.uc` 将 `rc=11` 映射为 `E_LOCKED` 交由前端自动重试。
+   - `--prepare-start` / `--prepare-reload` / `--prepare-restart` 在配置通过 `sing-box check` 校验但 `type: "local"` 尚无可用上游 DNS 时返回退出码 `12`：按 `fail_open` 加载护栏（`fail_open='0'` 加载 `lockdown` forward 护栏，`fail_open='1'` 不阻断）并写入 `state: "waiting"`，`init.d/nimbus` 立即正常返回 `0`（不拉起 `procd` 进程、不阻塞开机），等待 `hotplug` 唤醒启动。
+   - `init.d/nimbus` 显式覆写 `restart()` 与 `reload_service()` 共享在线切换逻辑：`restart()` 通过 `--prepare-restart` 原子刷新规则（`reset_counters: true`）并在成功后仅执行 `procd_kill` + `--wait-exit` 停止旧进程再重新 `start`，不调用 `stop` / `service_stopped()`，避免删表引发 Fail-Closed 泄漏窗口；校验失败或进入 `waiting` 时同样保留 `table inet nimbus` 护栏并仅停止旧进程。
 4. **日志滞回截断轮转**：
    - 注册 `30s` 周期 `uloop.timer` 检查 `/var/log/nimbus.log` 大小：当体积超过 `524288` 字节（`512KB`）时，就地截取末尾 `262144` 字节（`256KB`，并对齐至首个 `\n` 完整行首），通过原地回写 + `f.truncate()` 完成截断；利用 `sing-box` 原生 `O_APPEND` 打开日志文件的特性，杜绝管道转发开销、空洞文件及删除 inode 导致的内存泄漏。
 
@@ -717,5 +718,5 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 8. **OpenWrt `rc.common` / BusyBox / `opkg` 生命周期铁律**：
    - `/etc/rc.common` 的 `stop()` 先跑 `stop_service` 再异步 `procd_kill`，最后无条件跑 `service_stopped`——因此清理必须在 `service_stopped()` 执行并先等旧进程退出；
    - OpenWrt BusyBox `sleep` 不支持小数（`sleep 0.1` 直接报错）且无 `usleep`，等待逻辑必须放在 `ucode`（`supervisor.uc --wait-exit`）；
-   - `opkg upgrade` 时 `default_prerm` 会携带 `PKG_UPGRADE=1` 调用 `/etc/init.d/nimbus stop`（`apk upgrade` 则在 `postinst` 携带 `PKG_UPGRADE=1` 调用 `restart`），`service_stopped()` 在 `PKG_UPGRADE=1` 时跳过拆表还原，消除升级期间 Fail-Open 泄漏窗口；
+   - `opkg upgrade` 时 `default_prerm` 会携带 `PKG_UPGRADE=1` 调用 `/etc/init.d/nimbus stop`，`service_stopped()` 在 `PKG_UPGRADE=1` 时跳过拆表还原，消除升级期间 Fail-Open 泄漏窗口；`apk upgrade` 在 `postinst` 调用的 `restart` 本身已走无删表原子重启路径；
    - BusyBox `ip -6 route show table <N>` 对 `local` 路由输出为空而 `ip -6 route show table all` 正常输出，`ensure_routes()` 必须支持空输出回退检查 `table all`。

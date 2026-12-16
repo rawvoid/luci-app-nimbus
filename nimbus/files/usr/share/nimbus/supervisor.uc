@@ -108,10 +108,8 @@ function is_pid_alive(pid_path) {
 }
 
 function unlink_own_pid(pid_path, expected_pid) {
-	if (expected_pid == null) {
-		fs.unlink(pid_path);
+	if (expected_pid == null)
 		return;
-	}
 	let raw = fs.readfile(pid_path);
 	if (type(raw) == 'string' && trim(raw) == ('' + expected_pid))
 		fs.unlink(pid_path);
@@ -605,12 +603,14 @@ function enter_waiting_upstream(bres, paths, existing_lock, uci_cfg, old_state, 
 	});
 }
 
-function cmd_prepare_start(paths, is_reload) {
+function cmd_prepare_start(paths, mode) {
+	let is_reload = (mode == 'reload');
+	let is_live_transition = (mode == 'reload' || mode == 'restart');
 	let lock_ms = env_int('NIMBUS_LOCK_TIMEOUT_MS', LOCK_TIMEOUT_MS);
 	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
 	if (!lock_fh) {
 		common.log_msg('error', 'failed to acquire lock for service preparation', paths.log_file);
-		return is_reload ? LOCK_EXIT_CODE : 1;
+		return is_live_transition ? LOCK_EXIT_CODE : 1;
 	}
 
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
@@ -622,7 +622,7 @@ function cmd_prepare_start(paths, is_reload) {
 	let old_hash = old_state.config_hash || common.sha256_file(paths.config_file);
 	let core_bin = resolve_core_bin(paths, uci_cfg);
 
-	if (!is_reload) {
+	if (!is_live_transition) {
 		common.write_state(build_state_payload('preparing', uci_cfg, {
 			core_bin: core_bin,
 			bin_sha256: old_state?.core?.bin_sha256 ?? null
@@ -651,7 +651,7 @@ function cmd_prepare_start(paths, is_reload) {
 		if (recheck_pre.server) {
 			bres = cb.build_config(build_opts);
 		} else {
-			enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_reload);
+			enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition);
 			// Re-check once after applying standby guard while still holding nimbus.lock so a
 			// concurrent hotplug ifup that timed out on nimbus.lock cannot cause a lost wakeup.
 			let recheck_post = cb.resolve_wan_upstream_dns(uci_cfg, build_opts);
@@ -665,11 +665,11 @@ function cmd_prepare_start(paths, is_reload) {
 	if (!bres.ok) {
 		if (bres.waiting_upstream === true) {
 			if (common.read_state(paths.state_file)?.state != 'waiting')
-				enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_reload);
+				enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition);
 			common.release_lock(lock_fh);
 			return WAIT_UPSTREAM_EXIT_CODE;
 		}
-		execute_fail_handler(bres.error || 'configuration validation failed', paths, lock_fh, { preserve_live_pid: is_reload });
+		execute_fail_handler(bres.error || 'configuration validation failed', paths, lock_fh, { preserve_live_pid: is_live_transition });
 		common.release_lock(lock_fh);
 		return 1;
 	}
@@ -714,7 +714,7 @@ function cmd_prepare_start(paths, is_reload) {
 			uci_savedir: paths.uci_savedir
 		});
 		if (!rt_res.ok) {
-			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_reload });
+			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_live_transition });
 			common.release_lock(lock_fh);
 			return 1;
 		}
@@ -764,14 +764,14 @@ function cmd_prepare_start(paths, is_reload) {
 	});
 
 	if (!nft_res.ok) {
-		execute_fail_handler(nft_res.error || 'failed to apply nftables rules', paths, lock_fh, { preserve_live_pid: is_reload });
+		execute_fail_handler(nft_res.error || 'failed to apply nftables rules', paths, lock_fh, { preserve_live_pid: is_live_transition });
 		common.release_lock(lock_fh);
 		return 1;
 	}
 
 	let dns_res = maybe_apply_dns(uci_cfg, bres.context?.effective_dns_port, bres.context?.fakeip, acc_model.source_entries, paths, pre_dns_comp);
 	if (type(dns_res) == 'object' && dns_res.ok === false) {
-		execute_fail_handler(dns_res.error || 'failed to apply dnsmasq configuration', paths, lock_fh, { preserve_live_pid: is_reload });
+		execute_fail_handler(dns_res.error || 'failed to apply dnsmasq configuration', paths, lock_fh, { preserve_live_pid: is_live_transition });
 		common.release_lock(lock_fh);
 		return 1;
 	}
@@ -826,26 +826,29 @@ function cmd_prepare_start(paths, is_reload) {
 	let running_state = build_state_payload('running', uci_cfg, state_ctx, new_hash, warnings, null, acc_for_state, old_state, paths);
 	common.write_state(running_state, paths.state_file);
 
-	let old_bin_path = old_state?.core?.bin_path;
-	let old_bin_sha = old_state?.core?.bin_sha256;
-	let old_core_ver = old_state?.core?.version;
-	let core_changed = (
-		old_bin_path != core_bin ||
-		(old_bin_sha != null && new_bin_sha != old_bin_sha) ||
-		(old_bin_sha == null && old_core_ver != null && ver_str != null && old_core_ver != ver_str)
-	);
-	let old_mem = old_state?.effective?.gomemlimit;
-	let mem_changed = (old_mem != null && old_mem != effective_gomemlimit);
-	let live_gid = common.read_pid_gid(paths.pid_file);
-	let gid_changed = (expected_skgid != null && live_gid != null && live_gid != expected_skgid);
-	let skip_restart = (is_reload &&
-		old_state.state == 'running' &&
-		old_hash != null &&
-		new_hash == old_hash &&
-		!core_changed &&
-		!mem_changed &&
-		!gid_changed &&
-		is_pid_alive(paths.pid_file));
+	let skip_restart = false;
+	if (is_reload) {
+		let old_bin_path = old_state?.core?.bin_path;
+		let old_bin_sha = old_state?.core?.bin_sha256;
+		let old_core_ver = old_state?.core?.version;
+		let core_changed = (
+			old_bin_path != core_bin ||
+			(old_bin_sha != null && new_bin_sha != old_bin_sha) ||
+			(old_bin_sha == null && old_core_ver != null && ver_str != null && old_core_ver != ver_str)
+		);
+		let old_mem = old_state?.effective?.gomemlimit;
+		let mem_changed = (old_mem != null && old_mem != effective_gomemlimit);
+		let live_gid = common.read_pid_gid(paths.pid_file);
+		let gid_changed = (expected_skgid != null && live_gid != null && live_gid != expected_skgid);
+		skip_restart = (
+			old_state.state == 'running' &&
+			old_hash != null &&
+			new_hash == old_hash &&
+			!core_changed &&
+			!mem_changed &&
+			!gid_changed &&
+			is_pid_alive(paths.pid_file));
+	}
 
 	common.release_lock(lock_fh);
 	return skip_restart ? 10 : 0;
@@ -1282,7 +1285,6 @@ function run_supervisor_daemon(paths) {
 			return;
 		}
 
-		unlink_own_pid(paths.pid_file, child_pid);
 		cleanup_timers();
 		uloop.end();
 	}
@@ -1329,7 +1331,7 @@ function run_supervisor_daemon(paths) {
 			execute_fail_handler(sprintf('supervisor unexpected error: %s', msg), paths, null);
 			return 1;
 		}
-		fs.unlink(paths.pid_file);
+		unlink_own_pid(paths.pid_file, child_pid);
 		return 0;
 	}
 }
@@ -1338,9 +1340,11 @@ let paths = get_runtime_paths();
 let cmd = ARGV[0] || '--daemon';
 
 if (cmd == '--prepare-start')
-	exit(cmd_prepare_start(paths, false));
+	exit(cmd_prepare_start(paths, 'start'));
 else if (cmd == '--prepare-reload')
-	exit(cmd_prepare_start(paths, true));
+	exit(cmd_prepare_start(paths, 'reload'));
+else if (cmd == '--prepare-restart')
+	exit(cmd_prepare_start(paths, 'restart'));
 else if (cmd == '--stop')
 	exit(cmd_stop(paths));
 else if (cmd == '--wait-exit')

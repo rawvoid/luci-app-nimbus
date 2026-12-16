@@ -1979,13 +1979,16 @@ msgstr ""
 msgid "Invalid interface name \"%s\": must be 1–64 characters matching [A-Za-z0-9_.+-]."
 msgstr ""
 
+msgid "Interface \"%s\" cannot appear in both LAN Interfaces and WAN Interfaces."
+msgstr ""
+
 msgid "LAN Interfaces"
 msgstr ""
 
 msgid "WAN Interfaces"
 msgstr ""
 
-msgid "Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology."
+msgid "Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology. Missing interfaces are ignored, and dynamic PPPoE IPv6 interfaces (such as wan_6) are discovered automatically."
 msgstr ""
 
 msgid "Proxy Router Outbound Traffic"

@@ -64,8 +64,13 @@ return view.extend({
 		var ifaces = Array.isArray(data[1]) ? data[1] : [];
 
 		var ifaceNames = [];
+		var dynamicIfaces = {};
 		ifaces.forEach(function(item) {
-			if (item && item.interface && ifaceNames.indexOf(item.interface) < 0)
+			if (!item || !item.interface)
+				return;
+			if (item.dynamic === true)
+				dynamicIfaces[item.interface] = true;
+			if (ifaceNames.indexOf(item.interface) < 0)
 				ifaceNames.push(item.interface);
 		});
 		if (ifaceNames.indexOf('lan') < 0)
@@ -113,10 +118,10 @@ return view.extend({
 			oActiveProfile.value(curActiveId, curLabel);
 		}
 
-		o = sGlobal.option(form.ListValue, 'topology', _('Network Topology'));
-		o.value('main', _('Main Router'));
-		o.value('side', _('Side Router (Bypass Gateway)'));
-		o.default = 'main';
+		var oTopology = sGlobal.option(form.ListValue, 'topology', _('Network Topology'));
+		oTopology.value('main', _('Main Router'));
+		oTopology.value('side', _('Side Router (Bypass Gateway)'));
+		oTopology.default = 'main';
 
 		o = sGlobal.option(form.ListValue, 'proxy_mode', _('Proxy Mode'));
 		o.value('tproxy_redirect', _('TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)'));
@@ -127,35 +132,71 @@ return view.extend({
 		o.default = '0';
 		o.rmempty = false;
 
-		var validateIfaceList = function(section_id, value) {
+		var normalizeIfaceList = function(value) {
 			if (value == null || value === '')
-				return true;
+				return [];
 			var items = Array.isArray(value) ? value : [ value ];
+			var out = [];
 			for (var i = 0; i < items.length; i++) {
 				var item = String(items[i] || '').trim();
-				if (!item)
-					continue;
-				if (item === '.' || item === '..' || item.length > 64 || !/^[A-Za-z0-9_.+-]+$/.test(item))
-					return _('Invalid interface name "%s": must be 1–64 characters matching [A-Za-z0-9_.+-].').format(item);
+				if (item && out.indexOf(item) < 0)
+					out.push(item);
 			}
-			return true;
+			return out;
 		};
 
-		o = sGlobal.option(form.DynamicList, 'lan_interfaces', _('LAN Interfaces'));
-		o.default = 'lan';
-		o.validate = validateIfaceList;
+		var findIfaceOverlap = function(section_id, value, otherOpt) {
+			var curTopo = String(oTopology.formvalue(section_id) || uci.get('nimbus', 'global', 'topology') || 'main').trim();
+			if (curTopo !== 'main' || !otherOpt)
+				return null;
+			var mine = normalizeIfaceList(value);
+			var others = normalizeIfaceList(otherOpt.formvalue(section_id));
+			for (var i = 0; i < mine.length; i++) {
+				if (others.indexOf(mine[i]) >= 0)
+					return mine[i];
+			}
+			return null;
+		};
+
+		var bindIfaceValidation = function(opt, getOther) {
+			opt.validate = function(section_id, value) {
+				var items = normalizeIfaceList(value);
+				for (var i = 0; i < items.length; i++) {
+					var item = items[i];
+					if (item === '.' || item === '..' || item.length > 64 || !/^[A-Za-z0-9_.+-]+$/.test(item))
+						return _('Invalid interface name "%s": must be 1–64 characters matching [A-Za-z0-9_.+-].').format(item);
+				}
+				var dup = findIfaceOverlap(section_id, items, getOther());
+				return dup ? _('Interface "%s" cannot appear in both LAN Interfaces and WAN Interfaces.').format(dup) : true;
+			};
+			opt.parse = function(section_id) {
+				if (this.isActive(section_id)) {
+					var dup = findIfaceOverlap(section_id, this.formvalue(section_id), getOther());
+					if (dup)
+						return Promise.reject(new TypeError(
+							_('Interface "%s" cannot appear in both LAN Interfaces and WAN Interfaces.').format(dup)
+						));
+				}
+				return form.DynamicList.prototype.parse.call(this, section_id);
+			};
+		};
+
+		var oLanIfaces, oWanIfaces;
+		oLanIfaces = sGlobal.option(form.DynamicList, 'lan_interfaces', _('LAN Interfaces'));
+		oLanIfaces.default = 'lan';
+		bindIfaceValidation(oLanIfaces, function() { return oWanIfaces; });
 		ifaceNames.forEach(function(name) {
-			if (name !== 'loopback')
-				o.value(name);
+			if (name !== 'loopback' && !dynamicIfaces[name] && !/^wan\d*$/i.test(name))
+				oLanIfaces.value(name);
 		});
 
-		o = sGlobal.option(form.DynamicList, 'wan_interfaces', _('WAN Interfaces'),
-			_('Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology.'));
-		o.depends('topology', 'main');
-		o.validate = validateIfaceList;
+		oWanIfaces = sGlobal.option(form.DynamicList, 'wan_interfaces', _('WAN Interfaces'),
+			_('Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology. Missing interfaces are ignored, and dynamic PPPoE IPv6 interfaces (such as wan_6) are discovered automatically.'));
+		oWanIfaces.depends('topology', 'main');
+		bindIfaceValidation(oWanIfaces, function() { return oLanIfaces; });
 		ifaceNames.forEach(function(name) {
-			if (name !== 'loopback' && name !== 'lan')
-				o.value(name);
+			if (name !== 'loopback' && name !== 'lan' && !dynamicIfaces[name])
+				oWanIfaces.value(name);
 		});
 
 		var oProxyLocal = sGlobal.option(form.Flag, 'proxy_local', _('Proxy Router Outbound Traffic'),

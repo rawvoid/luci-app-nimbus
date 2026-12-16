@@ -1984,14 +1984,17 @@ msgstr "关闭时（默认），服务异常将自动切入 Fail-Closed 阻断�
 msgid "Invalid interface name \"%s\": must be 1–64 characters matching [A-Za-z0-9_.+-]."
 msgstr "无效的接口名称“%s”：长度须为 1–64 个字符，且仅包含 [A-Za-z0-9_.+-]。"
 
+msgid "Interface \"%s\" cannot appear in both LAN Interfaces and WAN Interfaces."
+msgstr "接口“%s”不能同时出现在 LAN 逻辑接口与 WAN 逻辑接口中。"
+
 msgid "LAN Interfaces"
 msgstr "LAN 逻辑接口"
 
 msgid "WAN Interfaces"
 msgstr "WAN 逻辑接口"
 
-msgid "Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology."
-msgstr "主路由模式下自动提取公网 IPv4/IPv6 前缀加入绕行集合的 WAN 逻辑接口。"
+msgid "Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology. Missing interfaces are ignored, and dynamic PPPoE IPv6 interfaces (such as wan_6) are discovered automatically."
+msgstr "主路由模式下自动提取公网 IPv4/IPv6 前缀加入绕行集合的 WAN 逻辑接口。不存在的接口会被忽略，PPPoE 动态派生的 IPv6 接口（如 wan_6）会自动发现，无需手动添加。"
 
 msgid "Proxy Router Outbound Traffic"
 msgstr "代理路由器本机出站流量"

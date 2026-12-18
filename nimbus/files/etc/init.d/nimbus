@@ -71,6 +71,7 @@ stop_daemon_only() {
 		procd_kill "nimbus" "" >/dev/null 2>&1 || true
 	fi
 	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --wait-exit >/dev/null 2>&1 || true
+	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --persist-cache >/dev/null 2>&1 || true
 	rm -f /var/run/nimbus/sing-box.pid
 }
 

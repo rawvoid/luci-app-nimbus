@@ -440,43 +440,6 @@ function parse_release_info(release_input, arch_info, opts) {
 	};
 }
 
-function find_existing_dir(path) {
-	let cur = path || '/tmp';
-	while (type(cur) == 'string' && length(cur) > 0 && cur != '.' && cur != '/') {
-		let st = fs.stat(cur);
-		if (st && st.type == 'directory')
-			return cur;
-		let parent = fs.dirname(cur);
-		if (!parent || parent == cur)
-			break;
-		cur = parent;
-	}
-	return '/';
-}
-
-function query_df_kb(dir_path) {
-	let target = find_existing_dir(dir_path);
-	let res = run_cmd_capture([ '/bin/df', '-Pk', target ], 5000);
-	if (res.rc != 0 || length(res.output) == 0)
-		return { free_kb: 0, dev: target };
-
-	let lines = split(res.output, '\n');
-	if (length(lines) < 2)
-		return { free_kb: 0, dev: target };
-
-	let last = trim(lines[length(lines) - 1]);
-	let cols = split(last, /[ \t]+/);
-	if (length(cols) < 4 || !match(cols[3], /^[0-9]+$/))
-		return { free_kb: 0, dev: target };
-
-	let kb = int(cols[3], 10);
-	return {
-		free_kb: (!common.isnan(kb) && kb >= 0) ? kb : 0,
-		dev: cols[0] || target,
-		mount: cols[length(cols) - 1] || target
-	};
-}
-
 function get_disk_info(bin_path, opts) {
 	let options = opts || {};
 	let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
@@ -491,13 +454,13 @@ function get_disk_info(bin_path, opts) {
 		? { free_kb: options.tmp_free_kb, dev: 'mock_tmp' }
 		: ((options.tmp_free_bytes != null)
 			? { free_kb: int(options.tmp_free_bytes / 1024), dev: 'mock_tmp' }
-			: query_df_kb(tmp_dir));
+			: (common.get_fs_free(tmp_dir) || { free_kb: 0, dev: tmp_dir }));
 
 	let target_df = (options.target_free_kb != null)
 		? { free_kb: options.target_free_kb, dev: 'mock_target' }
 		: ((options.target_free_bytes != null)
 			? { free_kb: int(options.target_free_bytes / 1024), dev: 'mock_target' }
-			: query_df_kb(target_dir));
+			: (common.get_fs_free(target_dir) || { free_kb: 0, dev: target_dir }));
 
 	let tmp_bytes = options.tmp_free_bytes ?? (tmp_df.free_kb * 1024);
 	let target_bytes = options.target_free_bytes ?? (target_df.free_kb * 1024);
@@ -505,9 +468,7 @@ function get_disk_info(bin_path, opts) {
 	if (options.same_fs != null) {
 		same_fs = (options.same_fs === true);
 	} else if (tmp_df.mount != null && tmp_df.mount == target_df.mount) {
-		let tmp_st = fs.stat(find_existing_dir(tmp_dir));
-		let target_st = fs.stat(find_existing_dir(target_dir));
-		same_fs = (tmp_st?.dev != null && tmp_st.dev == target_st?.dev);
+		same_fs = (tmp_df.dev != null && tmp_df.dev == target_df.dev);
 	}
 
 	return {

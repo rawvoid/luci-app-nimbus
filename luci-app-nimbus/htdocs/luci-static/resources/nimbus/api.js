@@ -36,6 +36,11 @@ var callLogClear = rpc.declare({
 	method: 'log_clear'
 });
 
+var callClearCache = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'clear_cache'
+});
+
 var callProfileList = rpc.declare({
 	object: 'luci.nimbus',
 	method: 'profile_list'
@@ -327,6 +332,10 @@ return baseclass.extend({
 
 	logClear: function() {
 		return callLogClear();
+	},
+
+	clearCache: function() {
+		return callClearCache();
 	},
 
 	profileList: function() {

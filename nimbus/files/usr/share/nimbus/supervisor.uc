@@ -21,6 +21,7 @@ const LOCK_TIMEOUT_MS = 5000;
 const LOCK_STOP_TIMEOUT_MS = 10000;
 const LOCK_EXIT_CODE = 11;
 const WAIT_UPSTREAM_EXIT_CODE = 12;
+const CACHE_SPACE_RESERVE_BYTES = 524288;
 
 function env_int(name, fallback) {
 	let raw = getenv(name);
@@ -47,6 +48,8 @@ function get_runtime_paths() {
 		config_file: getenv('NIMBUS_CONFIG_FILE') || common.CONFIG_FILE,
 		work_dir: work_dir,
 		runtime_dir: runtime_dir,
+		runtime_cache_file: getenv('NIMBUS_CACHE_FILE') || (work_dir + '/' + common.CACHE_DB_NAME),
+		persist_cache_file: getenv('NIMBUS_PERSIST_CACHE_FILE') || common.PERSIST_CACHE_FILE,
 		core_stamp_file: getenv('NIMBUS_CORE_STAMP_FILE') || (runtime_dir + '/core.stamp'),
 		pid_file: getenv('NIMBUS_PID_FILE') || common.PID_FILE,
 		state_file: getenv('NIMBUS_STATE_FILE') || common.STATE_FILE,
@@ -99,14 +102,6 @@ function compute_gomemlimit(uci_val) {
 	return sprintf('%dMiB', mib);
 }
 
-function is_pid_alive(pid_path) {
-	let raw = fs.readfile(pid_path);
-	if (type(raw) != 'string' || !match(trim(raw), /^[0-9]+$/))
-		return false;
-	let pid = trim(raw);
-	return (fs.stat('/proc/' + pid) != null);
-}
-
 function unlink_own_pid(pid_path, expected_pid) {
 	if (expected_pid == null)
 		return;
@@ -118,10 +113,88 @@ function unlink_own_pid(pid_path, expected_pid) {
 function cmd_wait_exit(paths) {
 	let max_ms = env_int('NIMBUS_WAIT_EXIT_MS', DEFAULT_WAIT_EXIT_MS);
 	let waited = 0;
-	while (waited < max_ms && is_pid_alive(paths.pid_file)) {
+	while (waited < max_ms && common.is_pid_alive(paths.pid_file)) {
 		sleep(50);
 		waited += 50;
 	}
+	return 0;
+}
+
+function get_cache_free_bytes(dir_path) {
+	let raw_override = getenv('NIMBUS_CACHE_FREE_BYTES');
+	if (type(raw_override) == 'string' && match(trim(raw_override), /^[0-9]+$/)) {
+		let ov = int(trim(raw_override), 10);
+		if (!common.isnan(ov) && ov >= 0)
+			return ov;
+	}
+	return common.get_fs_free(dir_path)?.free_bytes ?? null;
+}
+
+function has_explicit_abs_cache_path(paths) {
+	let cf = common.read_json(paths.config_file)?.experimental?.cache_file;
+	return (type(cf) == 'object' && cf.enabled === true &&
+		type(cf.path) == 'string' && substr(trim(cf.path), 0, 1) == '/');
+}
+
+function restore_cache_snapshot(paths) {
+	if (has_explicit_abs_cache_path(paths) || fs.lstat(paths.runtime_cache_file) != null)
+		return false;
+
+	let st = fs.lstat(paths.persist_cache_file);
+	if (!st || st.type != 'file' || st.size <= 0)
+		return false;
+
+	if (!common.copy_file_atomic(paths.persist_cache_file, paths.runtime_cache_file, 0600)) {
+		common.log_msg('warn', sprintf('failed to restore cache.db from %s', paths.persist_cache_file), paths.log_file);
+		return false;
+	}
+
+	return true;
+}
+
+function persist_cache_snapshot(paths) {
+	if (common.is_pid_alive(paths.pid_file) || has_explicit_abs_cache_path(paths))
+		return false;
+
+	let st = fs.lstat(paths.runtime_cache_file);
+	if (!st || st.type != 'file' || st.size <= 0)
+		return false;
+
+	let dst_st = fs.lstat(paths.persist_cache_file);
+	if (dst_st && dst_st.type == 'file' && dst_st.size == st.size) {
+		let src_sha = common.sha256_file(paths.runtime_cache_file);
+		let dst_sha = src_sha ? common.sha256_file(paths.persist_cache_file) : null;
+		if (src_sha && src_sha == dst_sha)
+			return true;
+	}
+
+	let avail = get_cache_free_bytes(fs.dirname(paths.persist_cache_file));
+	let need = st.size + CACHE_SPACE_RESERVE_BYTES;
+	if (avail == null || avail < need) {
+		common.log_msg(
+			'warn',
+			sprintf('skipping cache.db persist: insufficient free space (%s bytes available, need %d bytes)',
+				(avail == null) ? 'unknown' : ('' + avail), need),
+			paths.log_file
+		);
+		return false;
+	}
+
+	if (!common.copy_file_atomic(paths.runtime_cache_file, paths.persist_cache_file, 0600)) {
+		common.log_msg('warn', sprintf('failed to persist cache.db to %s', paths.persist_cache_file), paths.log_file);
+		return false;
+	}
+
+	return true;
+}
+
+function cmd_persist_cache(paths) {
+	let lock_ms = env_int('NIMBUS_LOCK_TIMEOUT_MS', LOCK_TIMEOUT_MS);
+	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
+	if (!lock_fh)
+		return 0;
+	persist_cache_snapshot(paths);
+	common.release_lock(lock_fh);
 	return 0;
 }
 
@@ -280,7 +353,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 	let is_waiting = (mode_kind == 'waiting');
 	let extra = extra_opts || {};
 	let lock_fh = existing_lock || common.acquire_lock(LOCK_TIMEOUT_MS, paths.lock_file);
-	if (!(extra.preserve_live_pid === true && is_pid_alive(paths.pid_file)))
+	if (!(extra.preserve_live_pid === true && common.is_pid_alive(paths.pid_file)))
 		fs.unlink(paths.pid_file);
 
 	let uci_cfg = extra.uci_cfg || common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
@@ -868,7 +941,7 @@ function cmd_prepare_start(paths, mode) {
 			!core_changed &&
 			!mem_changed &&
 			!gid_changed &&
-			is_pid_alive(paths.pid_file));
+			common.is_pid_alive(paths.pid_file));
 	}
 
 	common.release_lock(lock_fh);
@@ -926,6 +999,8 @@ function cmd_stop(paths) {
 		}, paths.state_file);
 	}
 
+	if (old_state.state == 'running' && persist_cache_snapshot(paths))
+		fs.unlink(paths.runtime_cache_file);
 	fs.unlink(paths.pid_file);
 	fs.unlink(paths.list_sets_file);
 	fs.unlink(paths.wan_sets_file);
@@ -1320,6 +1395,7 @@ function run_supervisor_daemon(paths) {
 
 	try {
 		common.ensure_dir(paths.work_dir, 0755);
+		restore_cache_snapshot(paths);
 		uloop.init();
 
 		sig_term = uloop.signal('SIGTERM', handle_stop_signal);
@@ -1361,6 +1437,8 @@ else if (cmd == '--stop')
 	exit(cmd_stop(paths));
 else if (cmd == '--wait-exit')
 	exit(cmd_wait_exit(paths));
+else if (cmd == '--persist-cache')
+	exit(cmd_persist_cache(paths));
 else if (cmd == '--hotplug')
 	exit(cmd_hotplug(paths, ARGV[1] || ''));
 else if (cmd == '--fail-handler')

@@ -28,11 +28,14 @@ function get_cfg() {
 		(uci_confdir ? (uci_confdir + '/.uci') : null);
 	let repo_root = getenv('NIMBUS_REPO_ROOT');
 	let default_lib = repo_root ? (repo_root + '/nimbus/files/usr/share/nimbus') : '/usr/share/nimbus';
+	let state_file = ov.state_file ?? getenv('NIMBUS_STATE_FILE') ?? common.STATE_FILE;
 
 	return {
 		uci_confdir: uci_confdir,
 		uci_savedir: uci_savedir,
-		state_file: ov.state_file ?? getenv('NIMBUS_STATE_FILE') ?? common.STATE_FILE,
+		state_file: state_file,
+		runtime_cache_file: ov.runtime_cache_file ?? getenv('NIMBUS_CACHE_FILE') ?? (fs.dirname(state_file) + '/' + common.CACHE_DB_NAME),
+		persist_cache_file: ov.persist_cache_file ?? getenv('NIMBUS_PERSIST_CACHE_FILE') ?? common.PERSIST_CACHE_FILE,
 		config_file: ov.config_file ?? getenv('NIMBUS_CONFIG_FILE') ?? common.CONFIG_FILE,
 		rules_file: ov.rules_file ?? getenv('NIMBUS_RULES_FILE') ?? common.RULES_NFT_FILE,
 		list_sets_file: ov.list_sets_file ?? getenv('NIMBUS_LIST_SETS_FILE') ?? common.LIST_SETS_NFT_FILE,
@@ -279,6 +282,10 @@ function build_child_env(cfg) {
 		env.NIMBUS_LIST_SETS_FILE = cfg.list_sets_file;
 	if (cfg.pid_file)
 		env.NIMBUS_PID_FILE = cfg.pid_file;
+	if (cfg.runtime_cache_file)
+		env.NIMBUS_CACHE_FILE = cfg.runtime_cache_file;
+	if (cfg.persist_cache_file)
+		env.NIMBUS_PERSIST_CACHE_FILE = cfg.persist_cache_file;
 	if (cfg.log_file)
 		env.NIMBUS_LOG_FILE = cfg.log_file;
 	if (cfg.composers_dir)
@@ -544,6 +551,20 @@ function normalize_state_name(raw) {
 	return 'stopped';
 }
 
+function format_init_action_error(st_after, action, rc, extra) {
+	let next_state = normalize_state_name(st_after?.state);
+	if (rc == 11)
+		return fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress', extra);
+	if (rc != 0 || (action != 'stop' && (next_state == 'lockdown' || st_after?.state == 'error'))) {
+		return fail(
+			common.ERR_VALIDATE_FAILED,
+			st_after?.last_error || sprintf('service %s failed (exit %d)', action, rc),
+			extra
+		);
+	}
+	return null;
+}
+
 function spawn_init_reload_reply(cfg, reply_once, ok_payload, make_err_extra) {
 	let jid = ++job_seq;
 	let job = { proc: null };
@@ -555,16 +576,9 @@ function spawn_init_reload_reply(cfg, reply_once, ok_payload, make_err_extra) {
 			let st_after = common.read_state(cfg.state_file) || {};
 			let next_state = normalize_state_name(st_after.state);
 			let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
-			if (rc == 11) {
-				reply_once(fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress', extra));
-				return;
-			}
-			if (rc != 0 || next_state == 'lockdown' || st_after.state == 'error') {
-				reply_once(fail(
-					common.ERR_VALIDATE_FAILED,
-					st_after.last_error || sprintf('service reload failed (exit %d)', rc),
-					extra
-				));
+			let err = format_init_action_error(st_after, 'reload', rc, extra);
+			if (err) {
+				reply_once(err);
 				return;
 			}
 			reply_once({ ...ok_payload, state: next_state });
@@ -708,6 +722,18 @@ function read_process_status(pid_file) {
 	};
 }
 
+function read_cache_status(cfg) {
+	let run_st = fs.lstat(cfg.runtime_cache_file);
+	if (run_st != null && run_st.type == 'file')
+		return { size: run_st.size || 0, source: 'runtime' };
+
+	let per_st = fs.lstat(cfg.persist_cache_file);
+	if (per_st != null && per_st.type == 'file')
+		return { size: per_st.size || 0, source: 'persisted' };
+
+	return { size: 0, source: 'none' };
+}
+
 function sanitize_apis(raw_apis) {
 	let sb_in = (type(raw_apis?.singbox_api) == 'object') ? raw_apis.singbox_api : {};
 	let ca_in = (type(raw_apis?.clash_api) == 'object') ? raw_apis.clash_api : {};
@@ -811,7 +837,7 @@ function format_access_summary(sa, nftset_bool, uci_cfg) {
 	};
 }
 
-function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_release_type, slot_ch, cnt, active_target, composer_summary, access_summary) {
+function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_release_type, slot_ch, cnt, active_target, composer_summary, access_summary, cache_info) {
 	let g = uci_cfg?.global || {};
 	let p = uci_cfg?.proxy || {};
 	let d = uci_cfg?.dns || {};
@@ -837,6 +863,7 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 		active_name: active_name,
 		composer: (active_kind == 'composer') ? (composer_summary ?? null) : null,
 		process: proc_info,
+		cache: cache_info || { size: 0, source: 'none' },
 		core: {
 			bin_path: bin_path,
 			managed: (slot_ch != null),
@@ -1126,10 +1153,12 @@ const methods = {
 					need_access = true;
 			}
 
+			let cache_info = read_cache_status(cfg);
+
 			if (!need_nft && !need_ver && !need_nftset && !need_access && !need_composer) {
 				let cnt = cfg.mock_counters || {};
 				let acc_sum = format_access_summary(pre_access, cached_nftset, uci_cfg);
-				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_rel_type, slot_ch, cnt, active_target, pre_composer, acc_sum);
+				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_rel_type, slot_ch, cnt, active_target, pre_composer, acc_sum, cache_info);
 			}
 
 			return dispatch_async_read(req, cfg, 'status_probe', {
@@ -1161,7 +1190,7 @@ const methods = {
 				let nftset_bool = cached_nftset ?? probe_res?.dnsmasq_nftset ?? false;
 				let acc_sum = format_access_summary(pre_access ?? probe_res?.access_summary, nftset_bool, uci_cfg);
 				let comp_sum = pre_composer ?? probe_res?.composer_summary ?? null;
-				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, ver, rel_type, slot_ch, cnt, active_target, comp_sum, acc_sum);
+				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, ver, rel_type, slot_ch, cnt, active_target, comp_sum, acc_sum, cache_info);
 			});
 		}
 	},
@@ -1205,21 +1234,9 @@ const methods = {
 					in_flight_write = false;
 					let st = common.read_state(cfg.state_file) || {};
 					let next_state = normalize_state_name(st.state);
-
-					if (rc == 11) {
-						return fail(
-							common.ERR_LOCKED,
-							'another nimbus operation is currently in progress',
-							{ state: next_state }
-						);
-					}
-					if (rc != 0 || (action != 'stop' && (next_state == 'lockdown' || st.state == 'error'))) {
-						return fail(
-							common.ERR_VALIDATE_FAILED,
-							st.last_error || sprintf('service %s failed (exit %d)', action, rc),
-							{ state: next_state }
-						);
-					}
+					let err = format_init_action_error(st, action, rc, { state: next_state });
+					if (err)
+						return err;
 					return { ok: true, state: next_state };
 				}, () => {
 					in_flight_write = false;
@@ -1304,6 +1321,47 @@ const methods = {
 				if (!ok_trunc)
 					return fail(common.ERR_INTERNAL, 'failed to truncate log file');
 				return { ok: true };
+			});
+		}
+	},
+
+	clear_cache: {
+		args: {},
+		call: function(req) {
+			let cfg = get_cfg();
+			return with_write_lock(cfg, (release_once) => {
+				// Remove persisted snapshot first (flash I/O is more failure-prone), then runtime cache so restart won't persist stale cache.db.
+				let per_st = fs.lstat(cfg.persist_cache_file);
+				if (per_st != null && per_st.type == 'file' && !fs.unlink(cfg.persist_cache_file))
+					return fail(common.ERR_INTERNAL, 'failed to remove persisted cache.db');
+
+				let run_st = fs.lstat(cfg.runtime_cache_file);
+				if (run_st != null && run_st.type == 'file' && !fs.unlink(cfg.runtime_cache_file))
+					return fail(common.ERR_INTERNAL, 'failed to remove runtime cache.db');
+
+				let st = common.read_state(cfg.state_file) || {};
+				let st_name = normalize_state_name(st.state);
+				let active = (st_name == 'running' || st_name == 'preparing' || common.is_pid_alive(cfg.pid_file));
+
+				if (!active)
+					return { ok: true, restarted: false, state: st_name };
+
+				in_flight_write = true;
+				release_once();
+
+				let ar = run_async(req, cfg, cfg.init_script, [ 'restart' ], (rc) => {
+					in_flight_write = false;
+					let st_after = common.read_state(cfg.state_file) || {};
+					let next_state = normalize_state_name(st_after.state);
+					let err = format_init_action_error(st_after, 'restart', rc, { state: next_state });
+					if (err)
+						return err;
+					return { ok: true, restarted: (next_state == 'running'), state: next_state };
+				}, () => {
+					in_flight_write = false;
+					release_once();
+				});
+				return { __async_result: ar };
 			});
 		}
 	},
@@ -2897,20 +2955,14 @@ const methods = {
 				release_once();
 				let ar = run_async(req, cfg, cfg.init_script, [ 'reload' ], (rc) => {
 					in_flight_write = false;
-					if (rc == 11)
-						return fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress');
 					let st_after = common.read_state(cfg.state_file) || {};
-					let next_state = normalize_state_name(st_after.state);
-					if (rc != 0 || next_state == 'lockdown' || st_after.state == 'error') {
-						return fail(
-							common.ERR_VALIDATE_FAILED,
-							st_after.last_error || sprintf('service reload failed (exit %d)', rc)
-						);
-					}
+					let err = format_init_action_error(st_after, 'reload', rc, null);
+					if (err)
+						return err;
 					return {
 						ok: true,
 						reloaded: true,
-						state: next_state,
+						state: normalize_state_name(st_after.state),
 						core_missing: false
 					};
 				}, () => {

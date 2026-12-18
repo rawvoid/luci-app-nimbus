@@ -546,8 +546,9 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
        - **离线校验/预览（`validate_only == true`）**：保留原生 `type: "local"` 原样通过 `sing-box check`，记录 `local_dns_source = 'pending'`、`waiting_upstream = true` 并附加只读提示，不阻断离线编辑与保存；
        - **实际启动/重载（`validate_only != true`）**：先以保留 `type: "local"` 的配置执行 `sing-box check` 确认配置本身无语法或结构错误（若配置有误则立即报错进入 Fail Handler）；校验通过后返回 `code: "E_WAIT_UPSTREAM"`、`waiting_upstream: true`，由 `supervisor.uc` 切入事件驱动 `waiting` 状态（退出码 `12`），待 `hotplug` 检测到上游 DNS 就绪后自动拉起。
 
-#### Step 5：Fake-IP 网段自动探测
-遍历 `cfg.dns.servers`（现代 `sing-box` 1.12+ 规范格式），筛选 `type == "fakeip"` 的条目，收集 `inet4_range` 与 `inet6_range`，校验格式合法后输出至 `fakeip.ipv4` / `fakeip.ipv6`，交由 `nft_manager.uc` 写入 `fakeip_v4` / `fakeip_v6` Set。
+#### Step 5：Fake-IP 网段探测与 `cache_file` 路径规范化
+- 遍历 `cfg.dns.servers`（现代 `sing-box` 1.12+ 规范格式），筛选 `type == "fakeip"` 的条目，收集 `inet4_range` 与 `inet6_range`，校验格式合法后输出至 `fakeip.ipv4` / `fakeip.ipv6`，交由 `nft_manager.uc` 写入 `fakeip_v4` / `fakeip_v6` Set。
+- 当 `cfg.experimental.cache_file.enabled === true` 时：若 `path` 未设置或为非绝对路径，统一规范化为 `"cache.db"`（对应 `-D /var/run/nimbus` 下的 `/var/run/nimbus/cache.db`；原相对路径非空且不为 `"cache.db"` 时写入 `warning`）；若用户显式指定绝对路径（以 `/` 开头），仅裁剪首尾空白并原样保留。
 
 #### Step 6：双 API 与 Dashboard 自动探测
 1. **原生 sing-box API**：遍历顶层 `cfg.services`（数组），筛选 `type == "api"` 的条目：
@@ -702,16 +703,16 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 
 由 `/etc/init.d/nimbus` 通过 `procd` 直接启动（**不开启 `procd_set_param respawn`**），采用纯 `ucode` + `uloop` 实现：
 
-1. **进程托管与 PID**：注入 `GOMEMLIMIT` 与 `GOGC=50`，拉起 `sing-box run -c /var/run/nimbus/config.json -D /var/run/nimbus`，将真实子进程 PID 写入 `/var/run/nimbus/sing-box.pid`。
-2. **主动停机、等待退出与异常崩溃区分**：
+1. **进程托管、缓存还原与 PID**：启动 `sing-box` 前，若 `/var/run/nimbus/config.json` 未显式指定绝对 `experimental.cache_file.path`、`/var/run/nimbus/cache.db` 不存在且 `/etc/nimbus/cache.db` 为非空普通文件，原子还原至 `/var/run/nimbus/cache.db`（权限 `0600`）；随后注入 `GOMEMLIMIT` 与 `GOGC=50`，拉起 `sing-box run -c /var/run/nimbus/config.json -D /var/run/nimbus`，将真实子进程 PID 写入 `/var/run/nimbus/sing-box.pid`。
+2. **主动停机、缓存回写、等待退出与异常崩溃区分**：
    - 通过 `uloop.signal` 捕获 `SIGTERM` / `SIGINT`：置 `stopping = true`，向 `sing-box` 发送 `SIGTERM`（最多等待 5 秒后发送 `SIGKILL`），按自身 PID 校验清理 `sing-box.pid`（严禁误删新启动实例的 PID）后干净退出，**不触发** Fail Handler；`init.d/nimbus` 声明 `procd_set_param term_timeout 10` 确保 `procd` 不提前 `SIGKILL` 监督器。
-   - `init.d/nimbus` 在 `service_stopped()`（`rc.common` 保证在 `procd_kill` 之后无条件执行）中先调用 `supervisor.uc --wait-exit >/dev/null || true`（`ucode` 内部 `sleep(50)` 轮询最多 6s，避免 BusyBox `sleep` 不支持小数及 `restart` 并发抢端口），随后在非包升级（`PKG_UPGRADE != 1`）时执行 `supervisor.uc --stop >/dev/null`（保留 stderr 诊断输出并向上传递拆表/还原异常退出码，卸载钩子 `prerm` 另行兜底非阻塞）。`cmd_stop()` 先以 `10s` 超时尝试获取互斥锁：正常持锁停机在完整执行拆表、清路由与还原 `dnsmasq` 后统一写入一次最终 `state: "stopped"`；仅在锁超时无锁强制拆机（`!lock_fh`）时先于拆机前提前写入 `state: "stopped"` 以阻断并发 `hotplug` 自愈或唤醒重入，并在拆机完成后再次写入最终状态与全部警告/错误并返回非零退出码，严禁停机留残。`delete_table()` 仅在主原子 `delete table` 返回正退出码（`res.rc > 0`，如内核 `EBUSY`；绝不在负值超时或 spawn 失败如 `-9` 时重入）时，追加仅含 `flush table inet nimbus\n`（不写 `table inet nimbus\n`，绝不凭空创建僵尸空表）的独立事务清空规则，使现有基础链回落至 `policy accept`，且所有 `res.rc != 0` 均向上返回 `{ ok: false }`。
+   - `init.d/nimbus` 在 `service_stopped()`（`rc.common` 保证在 `procd_kill` 之后无条件执行）中先调用 `supervisor.uc --wait-exit >/dev/null || true`（`ucode` 内部 `sleep(50)` 轮询最多 6s，避免 BusyBox `sleep` 不支持小数及 `restart` 并发抢端口），随后在非包升级（`PKG_UPGRADE != 1`）时执行 `supervisor.uc --stop >/dev/null`（保留 stderr 诊断输出并向上传递拆表/还原异常退出码，卸载钩子 `prerm` 另行兜底非阻塞）。`cmd_stop()` 先以 `10s` 超时尝试获取互斥锁：若停机前 `state` 为 `running`，先执行 `cache.db` 持久化回写（确认进程已退出、未配置显式绝对 `cache_file.path`、`SHA256` 相对 `/etc/nimbus/cache.db` 有变化且目标闪存剩余空间可查且 `>= 文件体积 + 512 KiB` 时原子回写权限 `0600`；回写成功或内容已一致时清理 `/var/run/nimbus/cache.db` 释放 `tmpfs`），再正常持锁完成拆表、清路由与还原 `dnsmasq` 后统一写入一次最终 `state: "stopped"`；仅在锁超时无锁强制拆机（`!lock_fh`）时先于拆机前提前写入 `state: "stopped"` 以阻断并发 `hotplug` 自愈或唤醒重入，并在拆机完成后再次写入最终状态与全部警告/错误并返回非零退出码，严禁停机留残。`delete_table()` 仅在主原子 `delete table` 返回正退出码（`res.rc > 0`，如内核 `EBUSY`；绝不在负值超时或 spawn 失败如 `-9` 时重入）时，追加仅含 `flush table inet nimbus\n`（不写 `table inet nimbus\n`，绝不凭空创建僵尸空表）的独立事务清空规则，使现有基础链回落至 `policy accept`，且所有 `res.rc != 0` 均向上返回 `{ ok: false }`。
 3. **崩溃重试窗口、锁竞争退出码与 Fail Handler**：
    - 若非 `stopping` 下 `sing-box` 异常退出，内部维护重试窗口（默认阈值 `60s`、退避 `1s`、最多重试 `3` 次）：窗口内瞬时崩溃直接拉起并更新 `sing-box.pid`，期间防火墙表与路由保持在线零泄漏。
    - 连续崩溃耗尽重试上限时，清理 `sing-box.pid`，获取锁并调用统一 Fail Handler（`fail_open='0'` 切换为 `LOCKDOWN`；`fail_open='1'` 删表清路由并还原 `dnsmasq`）后主动退出，由 `procd` 保持停止态不再拉起。
    - `--prepare-reload` / `--prepare-restart` 在互斥锁超时时返回独立退出码 `11`（不调用 Fail Handler）：`init.d/nimbus` 跳过 `procd_kill` 保护健康运行中的 `sing-box`，`luci.nimbus.uc` 将 `rc=11` 映射为 `E_LOCKED` 交由前端自动重试。
    - `--prepare-start` / `--prepare-reload` / `--prepare-restart` 在配置通过 `sing-box check` 校验但 `type: "local"` 尚无可用上游 DNS 时返回退出码 `12`：按 `fail_open` 加载护栏（`fail_open='0'` 加载 `lockdown` forward 护栏，`fail_open='1'` 不阻断）并写入 `state: "waiting"`，`init.d/nimbus` 立即正常返回 `0`（不拉起 `procd` 进程、不阻塞开机），等待 `hotplug` 唤醒启动。
-   - `init.d/nimbus` 显式覆写 `restart()` 与 `reload_service()` 共享在线切换逻辑：`restart()` 通过 `--prepare-restart` 原子刷新规则（`reset_counters: true`）并在成功后仅执行 `procd_kill` + `--wait-exit` 停止旧进程再重新 `start`，不调用 `stop` / `service_stopped()`，避免删表引发 Fail-Closed 泄漏窗口；校验失败或进入 `waiting` 时同样保留 `table inet nimbus` 护栏并仅停止旧进程。
+   - `init.d/nimbus` 显式覆写 `restart()` 与 `reload_service()` 共享在线切换逻辑：`restart()` 通过 `--prepare-restart` 原子刷新规则（`reset_counters: true`）并在成功后仅执行 `procd_kill` + `--wait-exit` + `--persist-cache`（在 `nimbus.lock` 保护下按需回写 `cache.db` 并保留内存副本供新实例直接复用）停止旧进程再重新 `start`，不调用 `stop` / `service_stopped()`，避免删表引发 Fail-Closed 泄漏窗口；校验失败或进入 `waiting` 时同样保留 `table inet nimbus` 护栏并仅停止旧进程。
 4. **日志滞回截断轮转**：
    - 注册 `30s` 周期 `uloop.timer` 检查 `/var/log/nimbus.log` 大小：当体积超过 `524288` 字节（`512KB`）时，就地截取末尾 `262144` 字节（`256KB`，并对齐至首个 `\n` 完整行首），通过原地回写 + `f.truncate()` 完成截断；利用 `sing-box` 原生 `O_APPEND` 打开日志文件的特性，杜绝管道转发开销、空洞文件及删除 inode 导致的内存泄漏。
 

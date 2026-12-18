@@ -28,6 +28,8 @@ const CORE_STABLE_NAME = 'sing-box-stable';
 const CORE_PRERELEASE_NAME = 'sing-box-prerelease';
 const SYSTEM_CORE_DIRS = [ '/usr/bin', '/usr/sbin', '/usr/local/bin', '/bin' ];
 const DNS_BACKUP_FILE = '/etc/nimbus/dns_backup.json';
+const CACHE_DB_NAME = 'cache.db';
+const PERSIST_CACHE_FILE = '/etc/nimbus/cache.db';
 const DNSMASQ_ACL_FILENAME = '99-nimbus-acl.conf';
 const CRONTABS_ROOT = '/etc/crontabs/root';
 
@@ -205,6 +207,73 @@ function atomic_write(path, content, mode) {
 	}
 
 	if (!fs.rename(tmp_path, path)) {
+		fs.unlink(tmp_path);
+		return false;
+	}
+
+	return true;
+}
+
+function copy_file_atomic(src, dst, mode) {
+	if (type(src) != 'string' || length(src) == 0 || type(dst) != 'string' || length(dst) == 0)
+		return false;
+
+	let st = fs.lstat(src);
+	if (!st || st.type != 'file')
+		return false;
+
+	let file_mode = (mode != null) ? mode : 0600;
+	let parent = fs.dirname(dst);
+	if (parent && parent != '.' && parent != '/' && !ensure_dir(parent, 0755))
+		return false;
+
+	let in_fh = fs.open(src, 'r');
+	if (!in_fh)
+		return false;
+
+	let tmp_path = next_tmp_path(dst);
+	let out_fh = fs.open(tmp_path, 'wx', 0600);
+	if (!out_fh) {
+		in_fh.close();
+		return false;
+	}
+
+	let ok = true;
+	while (true) {
+		let chunk = in_fh.read(65536);
+		if (chunk == null) {
+			ok = false;
+			break;
+		}
+		if (length(chunk) == 0)
+			break;
+		let written = out_fh.write(chunk);
+		if (written == null || written != length(chunk)) {
+			ok = false;
+			break;
+		}
+	}
+
+	in_fh.close();
+
+	if (!ok) {
+		out_fh.close();
+		fs.unlink(tmp_path);
+		return false;
+	}
+
+	if (!out_fh.flush()) {
+		out_fh.close();
+		fs.unlink(tmp_path);
+		return false;
+	}
+
+	if (!out_fh.close()) {
+		fs.unlink(tmp_path);
+		return false;
+	}
+
+	if (!fs.chmod(tmp_path, file_mode) || !fs.rename(tmp_path, dst)) {
 		fs.unlink(tmp_path);
 		return false;
 	}
@@ -715,6 +784,46 @@ function run_cmd_capture(argv, timeout_ms, runner_fn) {
 	fs.unlink(tmp_out.path);
 
 	return { rc: rc, output: trim(raw_out || '') };
+}
+
+function find_existing_dir(path) {
+	let cur = path;
+	while (type(cur) == 'string' && length(cur) > 0) {
+		let st = fs.stat(cur);
+		if (st && st.type == 'directory')
+			return cur;
+		let parent = fs.dirname(cur);
+		if (!parent || parent == cur)
+			break;
+		cur = parent;
+	}
+	return '/';
+}
+
+function get_fs_free(dir_path) {
+	let target = find_existing_dir(dir_path);
+	let st = fs.stat(target);
+	let dev = (type(st?.dev) == 'object')
+		? sprintf('%d:%d', st.dev.major, st.dev.minor)
+		: (st?.dev ?? null);
+	let res = run_cmd_capture([ '/bin/df', '-P', '-k', target ], 5000, null);
+	if (res.rc != 0 || type(res.output) != 'string')
+		return null;
+	let lines = split(res.output, '\n');
+	if (length(lines) < 2)
+		return null;
+	let cols = split(trim(lines[length(lines) - 1]), /[ \t]+/);
+	if (length(cols) < 6 || !match(cols[3], RE_DIGITS))
+		return null;
+	let free_kb = int(cols[3], 10);
+	if (isnan(free_kb) || free_kb < 0)
+		return null;
+	return {
+		free_kb: free_kb,
+		free_bytes: free_kb * 1024,
+		dev: dev,
+		mount: join(' ', slice(cols, 5))
+	};
 }
 
 function sha256_file(path) {
@@ -1363,6 +1472,8 @@ export {
 	CORE_PRERELEASE_NAME,
 	SYSTEM_CORE_DIRS,
 	DNS_BACKUP_FILE,
+	CACHE_DB_NAME,
+	PERSIST_CACHE_FILE,
 	DNSMASQ_ACL_FILENAME,
 	CRONTABS_ROOT,
 	CHECK_DIR,
@@ -1412,6 +1523,7 @@ export {
 	next_tmp_path,
 	ensure_dir,
 	atomic_write,
+	copy_file_atomic,
 	read_json,
 	write_json_atomic,
 	fast_hash_hex,
@@ -1434,6 +1546,8 @@ export {
 	is_valid_mac,
 	parse_mac_list,
 	run_cmd_capture,
+	find_existing_dir,
+	get_fs_free,
 	sha256_file,
 	is_valid_cron_expr,
 	is_pid_alive,

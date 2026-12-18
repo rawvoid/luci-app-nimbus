@@ -195,6 +195,14 @@ return view.extend({
 			return missing;
 		}
 
+		function notifyActionError(res) {
+			if (!res || res.ok === false) {
+				var errText = (res && res.error) ? String(res.error) : '';
+				if (!errText || status.last_error !== errText)
+					nimbusApi.notifyError(res);
+			}
+		}
+
 		function runAction(action) {
 			if (actionPending)
 				return;
@@ -222,11 +230,33 @@ return view.extend({
 				return nimbusApi.serviceAction(action).then(function(res) {
 					actionPending = false;
 					return refreshStatus().then(function() {
-						if (!res || res.ok === false) {
-							var errText = (res && res.error) ? String(res.error) : '';
-							if (!errText || status.last_error !== errText)
-								nimbusApi.notifyError(res);
-						}
+						notifyActionError(res);
+					});
+				});
+			}).catch(function(err) {
+				actionPending = false;
+				nimbusApi.notifyError(err);
+				return refreshStatus();
+			});
+		}
+
+		function handleClearCache() {
+			if (actionPending)
+				return;
+			var isActive = (status.state === 'running' || status.state === 'preparing' || (status.process && status.process.running));
+			var msg = isActive
+				? _('Clear the sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)? sing-box will restart briefly to apply.')
+				: _('Clear the persisted sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)?');
+
+			nimbusApi.confirmAction(_('Clear sing-box Cache'), msg).then(function(confirmed) {
+				if (!confirmed || actionPending)
+					return;
+				actionPending = true;
+				renderAll(status);
+				return nimbusApi.clearCache().then(function(res) {
+					actionPending = false;
+					return refreshStatus().then(function() {
+						notifyActionError(res);
 					});
 				});
 			}).catch(function(err) {
@@ -505,12 +535,32 @@ return view.extend({
 				rows.push([ _('Composer Summary'), compLabel ]);
 			}
 
+			var cache = st.cache || {};
+			var hasCache = (cache.source === 'runtime' || cache.source === 'persisted');
+			var cacheLabel;
+			if (cache.source === 'runtime')
+				cacheLabel = nimbusApi.formatBytes(cache.size || 0);
+			else if (cache.source === 'persisted')
+				cacheLabel = '%s (%s)'.format(nimbusApi.formatBytes(cache.size || 0), _('Persisted'));
+			else
+				cacheLabel = E('em', {}, _('Empty'));
+
+			var btnClearCache = E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-neutral',
+				'disabled': (actionPending || !hasCache) ? 'disabled' : null,
+				'click': handleClearCache
+			}, _('Clear Cache'));
+
+			var cacheContent = [ cacheLabel, ' ', btnClearCache ];
+
 			rows.push(
 				[ _('Network Topology'), st.topology === 'side' ? _('Side Router') : _('Main Router') ],
 				[ _('Proxy Mode'), formatProxyMode(st.proxy_mode) ],
 				[ _('Failure Policy'), st.fail_open ? _('Fail-Open (Direct Fallback)') : _('Fail-Closed (Lockdown)') ],
 				[ _('sing-box Core'), coreContent ],
-				[ _('Access Control'), accessContent ]
+				[ _('Access Control'), accessContent ],
+				[ _('sing-box Cache'), cacheContent ]
 			);
 
 			dom.content(statusBox, [

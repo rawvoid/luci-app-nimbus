@@ -175,14 +175,14 @@ function call_rpc(name, args) {
 	return out;
 }
 
-// 1. Verify exact 39 methods (15 read + 24 write) and 100% parity with acl.d & menu.d
+// 1. Verify exact 40 methods (15 read + 25 write) and 100% parity with acl.d & menu.d
 let expected_read = [
 	'status', 'log_read', 'profile_list', 'profile_read', 'profile_preview',
 	'access_status', 'list_read', 'core_info', 'core_check_update', 'core_task_status',
 	'composer_list', 'composer_get', 'composer_nodes', 'composer_preview', 'composer_import'
 ];
 let expected_write = [
-	'api_secret', 'service_action', 'log_clear', 'profile_save',
+	'api_secret', 'service_action', 'log_clear', 'clear_cache', 'profile_save',
 	'profile_meta_save', 'profile_delete', 'profile_update',
 	'access_policy_save', 'access_rule_save', 'access_rule_delete',
 	'access_device_save', 'access_device_delete', 'access_reorder',
@@ -198,8 +198,8 @@ check(type(menu_doc?.['admin/services/nimbus']) == 'object', 'menu.d JSON is val
 
 let acl_read = acl_doc['luci-app-nimbus']?.read?.ubus?.['luci.nimbus'] || [];
 let acl_write = acl_doc['luci-app-nimbus']?.write?.ubus?.['luci.nimbus'] || [];
-check(length(acl_read) == 15 && length(acl_write) == 24, 'acl.d splits 15 read + 24 write methods');
-check(length(keys(rpc)) == 39, 'luci.nimbus exposes exact 39 methods');
+check(length(acl_read) == 15 && length(acl_write) == 25, 'acl.d splits 15 read + 25 write methods');
+check(length(keys(rpc)) == 40, 'luci.nimbus exposes exact 40 methods');
 
 for (let m in expected_read) {
 	check(index(acl_read, m) >= 0 && index(acl_write, m) < 0, sprintf('acl.d places "%s" strictly in read', m));
@@ -317,6 +317,7 @@ let locked_calls = [
 	[ 'api_secret', {} ],
 	[ 'service_action', { action: 'reload' } ],
 	[ 'log_clear', {} ],
+	[ 'clear_cache', {} ],
 	[ 'profile_save', { filename: 'x.json', content: '{}', validate: false } ],
 	[ 'profile_meta_save', { name: 'X', type: 'local', filename: 'x.json', as_config: true } ],
 	[ 'profile_delete', { section_id: 'x' } ],
@@ -348,7 +349,7 @@ for (let c in locked_calls) {
 }
 let t_lock1 = clock(true);
 let lock_elapsed_ms = ((t_lock1[0] - t_lock0[0]) * 1000) + int((t_lock1[1] - t_lock0[1]) / 1000000);
-check(lock_elapsed_ms < 500, sprintf('all 24 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
+check(lock_elapsed_ms < 500, sprintf('all 25 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
 common.release_lock(held_lock);
 fs.unlink(upload_bin_path);
 
@@ -2042,5 +2043,56 @@ check(common.atomic_write(init_script,
 let sa_stop_wait = call_rpc('service_action', { action: 'stop' });
 check(sa_stop_wait.ok === true && sa_stop_wait.state == 'stopped',
 	'service_action(stop) cleanly transitions waiting -> stopped');
+
+// 17. Test status.cache reporting and clear_cache RPC (stopped direct unlink & active restart dispatch)
+let rpc_run_cache = run_dir + '/cache.db';
+let rpc_persist_cache = work_dir + '/persist_cache.db';
+rpc_cfg.runtime_cache_file = rpc_run_cache;
+rpc_cfg.persist_cache_file = rpc_persist_cache;
+check(common.atomic_write(rpc_run_cache, '1234567890', 0600), 'seed runtime cache.db for status/clear_cache');
+check(common.atomic_write(rpc_persist_cache, '123456', 0600), 'seed persisted cache.db for status/clear_cache');
+check(common.write_state({ state: 'stopped', last_error: null, warnings: [] }, state_file), 'seed stopped state for cache tests');
+fs.unlink(pid_file);
+
+let st_cache1 = call_rpc('status', {});
+check(st_cache1.ok === true &&
+	st_cache1.cache?.source == 'runtime' && st_cache1.cache?.size == 10,
+	'status prefers runtime cache.db when present');
+
+fs.unlink(rpc_run_cache);
+let st_cache_persisted = call_rpc('status', {});
+check(st_cache_persisted.ok === true &&
+	st_cache_persisted.cache?.source == 'persisted' && st_cache_persisted.cache?.size == 6,
+	'status falls back to persisted cache.db when runtime cache.db is absent');
+
+check(common.atomic_write(rpc_run_cache, '1234567890', 0600), 're-seed runtime cache.db before stopped clear_cache');
+let cc_stopped = call_rpc('clear_cache', {});
+check(cc_stopped.ok === true && cc_stopped.restarted === false && cc_stopped.state == 'stopped' &&
+	fs.stat(rpc_run_cache) == null && fs.stat(rpc_persist_cache) == null,
+	'clear_cache directly unlinks both cache files without restarting when service is stopped');
+
+let st_cache2 = call_rpc('status', {});
+check(st_cache2.ok === true &&
+	st_cache2.cache?.source == 'none' && st_cache2.cache?.size == 0,
+	'status reports source=none and size=0 after clear_cache');
+
+// Active state: clear_cache unlinks both files first, then releases nimbus.lock and invokes init_script restart asynchronously
+check(common.atomic_write(rpc_run_cache, 'ACTIVE_CACHE_DATA', 0600), 're-seed runtime cache.db');
+check(common.atomic_write(rpc_persist_cache, 'PERSIST_CACHE_DATA', 0600), 're-seed persisted cache.db');
+check(common.write_state({ state: 'running', last_error: null, warnings: [] }, state_file), 'seed running state for active clear_cache');
+let clear_cache_init_log = work_dir + '/clear_cache_init.log';
+check(common.atomic_write(init_script, sprintf(
+	'#!/bin/sh\n' +
+	'printf "%%s\\n" "$1" > "%s"\n' +
+	'printf \'{"state":"running","last_error":null,"warnings":[]}\\n\' > "%s"\n' +
+	'exit 0\n',
+	clear_cache_init_log, state_file
+), 0755), 'write mock init script for clear_cache');
+
+let cc_active = call_rpc('clear_cache', {});
+check(cc_active.ok === true && cc_active.restarted === true && cc_active.state == 'running' &&
+	trim(fs.readfile(clear_cache_init_log) || '') == 'restart' &&
+	fs.stat(rpc_run_cache) == null && fs.stat(rpc_persist_cache) == null,
+	'clear_cache unlinks both cache files and asynchronously invokes init.d/nimbus restart when service is active');
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

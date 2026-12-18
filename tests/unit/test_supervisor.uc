@@ -1194,12 +1194,12 @@ function run_init_case(action, env_ov) {
 
 let c_restart_ok = run_init_case('restart', { prep_rc: '0', start_rc: '0' });
 check(c_restart_ok.rc == 0 &&
-	c_restart_ok.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nstart:prepared=1\npost_prepared=0',
+	c_restart_ok.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nucode:--persist-cache\nstart:prepared=1\npost_prepared=0',
 	'init.d restart rc=0 runs --prepare-restart -> stop_daemon_only -> start (no stop/table delete) and resets NIMBUS_PREPARED');
 
 let c_restart_start_fail = run_init_case('restart', { prep_rc: '0', start_rc: '4' });
 check(c_restart_start_fail.rc == 4 &&
-	c_restart_start_fail.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nstart:prepared=1\npost_prepared=0',
+	c_restart_start_fail.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nucode:--persist-cache\nstart:prepared=1\npost_prepared=0',
 	'init.d restart propagates non-zero start exit code and resets NIMBUS_PREPARED');
 
 let c_reload_skip = run_init_case('reload_service', { prep_rc: '10' });
@@ -1219,12 +1219,12 @@ check(c_restart_locked.rc == 11 &&
 
 let c_restart_wait = run_init_case('restart', { prep_rc: '12' });
 check(c_restart_wait.rc == 0 &&
-	c_restart_wait.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\npost_prepared=0',
+	c_restart_wait.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nucode:--persist-cache\npost_prepared=0',
 	'init.d restart rc=12 stops old daemon only and exits 0 in waiting state');
 
 let c_restart_fail = run_init_case('restart', { prep_rc: '1' });
 check(c_restart_fail.rc == 1 &&
-	c_restart_fail.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\npost_prepared=0',
+	c_restart_fail.trace == 'ucode:--prepare-restart\nprocd_kill:nimbus:\nucode:--wait-exit\nucode:--persist-cache\npost_prepared=0',
 	'init.d restart validation failure stops old daemon only and propagates exit 1');
 
 let c_restart_disabled = run_init_case('restart', { enabled: '0', stop_rc: '3' });
@@ -1332,5 +1332,224 @@ let st_empty_core = common.read_state(empty_core_env.NIMBUS_STATE_FILE);
 check(st_empty_core?.state == 'lockdown' &&
 	index(st_empty_core?.last_error || '', 'Core Management') >= 0,
 	'--prepare-start with empty core.active_bin records Core Management guidance error without fallback');
+
+// 19. sing-box cache.db persistence: restore on start, atomic write-back on --persist-cache/--stop, space & live-PID guards, and no write-back on crash
+let cache_dir = work_dir + '/cache_persist';
+let cache_etc_dir = work_dir + '/cache_etc';
+check(common.ensure_dir(cache_dir, 0755), 'create cache_dir');
+check(common.ensure_dir(cache_etc_dir, 0755), 'create cache_etc_dir');
+let run_cache = cache_dir + '/cache.db';
+let persist_cache = cache_etc_dir + '/cache.db';
+let cache_pid_file = cache_dir + '/sing-box.pid';
+let cache_log_file = cache_dir + '/nimbus.log';
+let cache_cfg_file = cache_dir + '/config.json';
+let cache_env = {
+	...sup_env,
+	NIMBUS_WORK_DIR: cache_dir,
+	NIMBUS_RUNTIME_DIR: cache_dir,
+	NIMBUS_CONFIG_FILE: cache_cfg_file,
+	NIMBUS_PID_FILE: cache_pid_file,
+	NIMBUS_STATE_FILE: cache_dir + '/state.json',
+	NIMBUS_LOCK_FILE: cache_dir + '/nimbus.lock',
+	NIMBUS_RULES_FILE: cache_dir + '/rules.nft',
+	NIMBUS_LOG_FILE: cache_log_file,
+	NIMBUS_CACHE_FILE: run_cache,
+	NIMBUS_PERSIST_CACHE_FILE: persist_cache,
+	NIMBUS_NFT_DRY_RUN: '1',
+	NIMBUS_SKIP_ROUTES: '1',
+	NIMBUS_SKIP_DNS_RELOAD: '1',
+	NIMBUS_SKIP_CRON_SYNC: '1'
+};
+
+// 19a. Daemon startup restores persisted cache.db -> runtime cache.db when runtime file is absent
+check(common.atomic_write(persist_cache, 'PERSISTED_SNAPSHOT_V1', 0600), 'seed persisted cache.db');
+fs.unlink(run_cache);
+let cache_mock_bin = cache_dir + '/mock-sb-cache.sh';
+let cache_seen_file = cache_dir + '/seen_cache.txt';
+check(common.atomic_write(cache_mock_bin, sprintf(
+	'#!/bin/sh\n' +
+	'cat "%s" > "%s" 2>/dev/null || true\n' +
+	'printf "RUNTIME_UPDATED_V2" > "%s"\n' +
+	'trap "exit 0" TERM INT\n' +
+	'while :; do sleep 1; done\n',
+	run_cache, cache_seen_file, run_cache
+), 0755), 'write mock-sb-cache.sh');
+
+uloop.init();
+let cache_sup_rc = null;
+let cache_sup_proc = uloop.process(
+	'/usr/bin/ucode',
+	[ '-S', '-L', nimbus_lib, sup_script ],
+	{ ...cache_env, NIMBUS_BIN_PATH: cache_mock_bin, NIMBUS_LOG_TIMER_MS: '60000' },
+	(code) => {
+		cache_sup_rc = code;
+		uloop.end();
+	}
+);
+let cache_polls = 0;
+let cache_timer = null;
+function poll_cache_sup() {
+	cache_polls++;
+	if (fs.stat(cache_seen_file) != null && fs.stat(cache_pid_file) != null) {
+		cache_timer = null;
+		system([ '/bin/kill', '-TERM', '' + cache_sup_proc.pid() ]);
+		return;
+	}
+	if (cache_polls > 60) {
+		cache_timer = null;
+		system([ '/bin/kill', '-KILL', '' + cache_sup_proc.pid() ]);
+		uloop.end();
+		return;
+	}
+	cache_timer = uloop.timer(30, poll_cache_sup);
+}
+cache_timer = uloop.timer(30, poll_cache_sup);
+uloop.run();
+check(cache_sup_rc == 0 && fs.readfile(cache_seen_file) == 'PERSISTED_SNAPSHOT_V1',
+	'supervisor restores persisted cache.db into tmpfs before spawning sing-box');
+
+// 19b. Existing runtime cache.db is NOT overwritten by older persisted snapshot on next start
+check(fs.readfile(run_cache) == 'RUNTIME_UPDATED_V2', 'runtime cache.db holds updated content');
+fs.unlink(cache_seen_file);
+uloop.init();
+let cache_sup_rc2 = null;
+let cache_sup_proc2 = uloop.process(
+	'/usr/bin/ucode',
+	[ '-S', '-L', nimbus_lib, sup_script ],
+	{ ...cache_env, NIMBUS_BIN_PATH: cache_mock_bin, NIMBUS_LOG_TIMER_MS: '60000' },
+	(code) => {
+		cache_sup_rc2 = code;
+		uloop.end();
+	}
+);
+let cache_polls2 = 0;
+let cache_timer2 = null;
+function poll_cache_sup2() {
+	cache_polls2++;
+	if (fs.stat(cache_seen_file) != null && fs.stat(cache_pid_file) != null) {
+		cache_timer2 = null;
+		system([ '/bin/kill', '-TERM', '' + cache_sup_proc2.pid() ]);
+		return;
+	}
+	if (cache_polls2 > 60) {
+		cache_timer2 = null;
+		system([ '/bin/kill', '-KILL', '' + cache_sup_proc2.pid() ]);
+		uloop.end();
+		return;
+	}
+	cache_timer2 = uloop.timer(30, poll_cache_sup2);
+}
+cache_timer2 = uloop.timer(30, poll_cache_sup2);
+uloop.run();
+check(cache_sup_rc2 == 0 && fs.readfile(cache_seen_file) == 'RUNTIME_UPDATED_V2',
+	'supervisor preserves existing runtime cache.db instead of overwriting with older flash snapshot');
+
+// 19c. --persist-cache skips when PID is alive or when flash free space is insufficient
+check(common.atomic_write(cache_pid_file, self_pid + '\n', 0644), 'seed live PID for --persist-cache guard');
+check(run_sup_cmd('--persist-cache', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0 &&
+	fs.readfile(persist_cache) == 'PERSISTED_SNAPSHOT_V1',
+	'--persist-cache skips write-back while sing-box PID is still alive');
+fs.unlink(cache_pid_file);
+
+check(run_sup_cmd('--persist-cache', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '1024' }) == 0 &&
+	fs.readfile(persist_cache) == 'PERSISTED_SNAPSHOT_V1' &&
+	index(fs.readfile(cache_log_file) || '', 'insufficient free space') >= 0,
+	'--persist-cache warns and skips write-back when free flash space is below file_size + 512KiB');
+
+// 19d. --persist-cache atomically writes back with mode 0600 and skips unchanged SHA256 rewrite
+check(run_sup_cmd('--persist-cache', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0,
+	'--persist-cache succeeds with sufficient flash space');
+let st_persist = fs.lstat(persist_cache);
+check(fs.readfile(persist_cache) == 'RUNTIME_UPDATED_V2' &&
+	st_persist != null && (st_persist.mode & 0777) == 0600,
+	'--persist-cache atomically writes runtime cache.db to flash with mode 0600');
+
+check(run_sup_cmd('--persist-cache', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0,
+	'--persist-cache succeeds on unchanged content');
+let st_persist_same = fs.lstat(persist_cache);
+check(st_persist_same != null && st_persist_same.ino == st_persist.ino,
+	'--persist-cache skips flash write when SHA256 matches existing persisted snapshot');
+
+// 19e. --fail-handler and lockdown --stop do NOT write back dirty cache.db; running --stop writes back & unlinks tmpfs copy
+check(common.atomic_write(run_cache, 'CRASH_DIRTY_V3', 0600), 'write dirty runtime cache.db before fail-handler');
+check(run_sup_cmd('--fail-handler', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0 &&
+	fs.readfile(persist_cache) == 'RUNTIME_UPDATED_V2',
+	'--fail-handler does NOT write back runtime cache.db to flash');
+
+check(run_sup_cmd('--stop', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0 &&
+	fs.readfile(persist_cache) == 'RUNTIME_UPDATED_V2',
+	'--stop from lockdown state does NOT write back dirty crash cache.db to flash');
+
+check(common.write_state({ state: 'running', last_error: null, warnings: [] }, cache_env.NIMBUS_STATE_FILE),
+	'seed running state before clean --stop');
+check(common.atomic_write(run_cache, 'CLEAN_STOP_V4', 0600), 'write clean runtime cache.db before --stop');
+check(run_sup_cmd('--stop', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '1024' }) == 0 &&
+	fs.readfile(persist_cache) == 'RUNTIME_UPDATED_V2' &&
+	fs.stat(run_cache) != null,
+	'--stop with insufficient flash space preserves runtime cache.db in tmpfs');
+
+check(common.write_state({ state: 'running', last_error: null, warnings: [] }, cache_env.NIMBUS_STATE_FILE),
+	're-seed running state before clean --stop with space');
+check(run_sup_cmd('--stop', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0 &&
+	fs.readfile(persist_cache) == 'CLEAN_STOP_V4' &&
+	fs.stat(run_cache) == null,
+	'--stop from running state atomically writes back cache.db and unlinks tmpfs copy');
+
+// 19f. Explicit absolute experimental.cache_file.path skips restore and write-back; --persist-cache honors nimbus.lock
+check(common.write_json_atomic(cache_cfg_file, {
+	experimental: { cache_file: { enabled: true, path: '/etc/nimbus/cache.db' } }
+}, 0600), 'write config with explicit absolute cache_file.path');
+check(common.atomic_write(run_cache, 'STALE_TMPFS_SHOULD_NOT_OVERWRITE', 0600), 'seed stale runtime cache.db');
+check(run_sup_cmd('--persist-cache', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0 &&
+	fs.readfile(persist_cache) == 'CLEAN_STOP_V4',
+	'--persist-cache skips write-back when config sets explicit absolute cache_file.path');
+fs.unlink(run_cache);
+fs.unlink(cache_seen_file);
+uloop.init();
+let cache_sup_rc3 = null;
+let cache_sup_proc3 = uloop.process(
+	'/usr/bin/ucode',
+	[ '-S', '-L', nimbus_lib, sup_script ],
+	{ ...cache_env, NIMBUS_BIN_PATH: cache_mock_bin, NIMBUS_LOG_TIMER_MS: '60000' },
+	(code) => {
+		cache_sup_rc3 = code;
+		uloop.end();
+	}
+);
+let cache_polls3 = 0;
+let cache_timer3 = null;
+function poll_cache_sup3() {
+	cache_polls3++;
+	if (fs.stat(cache_seen_file) != null && fs.stat(cache_pid_file) != null) {
+		cache_timer3 = null;
+		system([ '/bin/kill', '-TERM', '' + cache_sup_proc3.pid() ]);
+		return;
+	}
+	if (cache_polls3 > 60) {
+		cache_timer3 = null;
+		system([ '/bin/kill', '-KILL', '' + cache_sup_proc3.pid() ]);
+		uloop.end();
+		return;
+	}
+	cache_timer3 = uloop.timer(30, poll_cache_sup3);
+}
+cache_timer3 = uloop.timer(30, poll_cache_sup3);
+uloop.run();
+check(cache_sup_rc3 == 0 && fs.readfile(cache_seen_file) == '',
+	'supervisor skips restoring cache.db when config sets explicit absolute cache_file.path');
+fs.unlink(cache_cfg_file);
+
+check(common.atomic_write(run_cache, 'LOCKED_WRITE_V5', 0600), 'seed runtime cache.db for lock test');
+let cache_held_lock = common.acquire_lock(0, cache_env.NIMBUS_LOCK_FILE);
+check(cache_held_lock != null, 'acquire cache nimbus.lock');
+check(run_sup_cmd('--persist-cache', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760', NIMBUS_LOCK_TIMEOUT_MS: '50' }) == 0 &&
+	fs.readfile(persist_cache) == 'CLEAN_STOP_V4',
+	'--persist-cache honors nimbus.lock and skips write-back when lock is busy');
+common.release_lock(cache_held_lock);
+
+// 19g. Verify keep.d/nimbus sysupgrade registration
+let keep_text = fs.readfile(repo_root + '/nimbus/files/lib/upgrade/keep.d/nimbus') || '';
+check(index(keep_text, '/etc/nimbus/cache.db') >= 0,
+	'lib/upgrade/keep.d/nimbus registers /etc/nimbus/cache.db for sysupgrade');
 
 printf('test_supervisor.uc: %d assertions passed\n', passed);

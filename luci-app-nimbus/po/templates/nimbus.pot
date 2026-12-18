@@ -2485,3 +2485,24 @@ msgstr ""
 
 msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template."
 msgstr ""
+
+msgid "sing-box Cache"
+msgstr ""
+
+msgid "Persisted"
+msgstr ""
+
+msgid "Empty"
+msgstr ""
+
+msgid "Clear Cache"
+msgstr ""
+
+msgid "Clear sing-box Cache"
+msgstr ""
+
+msgid "Clear the sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)? sing-box will restart briefly to apply."
+msgstr ""
+
+msgid "Clear the persisted sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)?"
+msgstr ""

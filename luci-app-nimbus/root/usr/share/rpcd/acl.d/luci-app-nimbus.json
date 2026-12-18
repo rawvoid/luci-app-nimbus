@@ -32,6 +32,7 @@
 					"api_secret",
 					"service_action",
 					"log_clear",
+					"clear_cache",
 					"profile_save",
 					"profile_meta_save",
 					"profile_delete",

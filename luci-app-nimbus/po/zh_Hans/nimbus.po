@@ -2490,3 +2490,24 @@ msgstr "源 MAC 地址"
 
 msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template."
 msgstr "当前为逻辑规则（含嵌套 rules[]）。请在下方“匹配条件 JSON”中编辑完整规则，或通过上方“快速套用模板”切换为常规规则模板。"
+
+msgid "sing-box Cache"
+msgstr "sing-box 缓存"
+
+msgid "Persisted"
+msgstr "已持久化"
+
+msgid "Empty"
+msgstr "空"
+
+msgid "Clear Cache"
+msgstr "清除缓存"
+
+msgid "Clear sing-box Cache"
+msgstr "清除 sing-box 缓存"
+
+msgid "Clear the sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)? sing-box will restart briefly to apply."
+msgstr "确定清除 sing-box 缓存（含节点选择、规则集缓存与 Fake-IP 状态）吗？sing-box 将短暂重启以生效。"
+
+msgid "Clear the persisted sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)?"
+msgstr "确定清除已持久化的 sing-box 缓存（含节点选择、规则集缓存与 Fake-IP 状态）吗？"

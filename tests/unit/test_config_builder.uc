@@ -947,6 +947,69 @@ check(multi_loc.ok === true &&
 	multi_loc.config.dns.servers[1].type == 'udp' && multi_loc.config.dns.servers[1].server == '202.96.128.86',
 	'transform_config rewrites all type=local DNS servers to detected upstream DNS');
 
+// 13d. experimental.cache_file.path normalization
+let cf_default = cb.transform_config({
+	experimental: { cache_file: { enabled: true } },
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci());
+check(cf_default.ok === true &&
+	cf_default.config.experimental.cache_file.path == common.CACHE_DB_NAME &&
+	length(cf_default.context.warnings) == 0,
+	'injects deterministic cache.db path when cache_file.enabled=true and path is omitted');
+
+let cf_rel = cb.transform_config({
+	experimental: { cache_file: { enabled: true, path: 'custom.db' } },
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci());
+check(cf_rel.ok === true &&
+	cf_rel.config.experimental.cache_file.path == common.CACHE_DB_NAME &&
+	length(filter(cf_rel.context.warnings, (w) => index(w, 'experimental.cache_file.path "custom.db" normalized to "cache.db"') >= 0)) == 1,
+	'normalizes relative cache_file.path to cache.db with warning');
+
+let cf_abs = cb.transform_config({
+	experimental: { cache_file: { enabled: true, path: '/mnt/usb/cache.db' } },
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci());
+check(cf_abs.ok === true &&
+	cf_abs.config.experimental.cache_file.path == '/mnt/usb/cache.db' &&
+	length(cf_abs.context.warnings) == 0,
+	'preserves explicit absolute cache_file.path untouched');
+
+let cf_abs_ws = cb.transform_config({
+	experimental: { cache_file: { enabled: true, path: '  /mnt/usb/cache.db  ' } },
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci());
+check(cf_abs_ws.ok === true &&
+	cf_abs_ws.config.experimental.cache_file.path == '/mnt/usb/cache.db' &&
+	length(cf_abs_ws.context.warnings) == 0,
+	'trims surrounding whitespace on explicit absolute cache_file.path');
+
+let cf_canonical = cb.transform_config({
+	experimental: { cache_file: { enabled: true, path: 'cache.db' } },
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci());
+check(cf_canonical.ok === true &&
+	cf_canonical.config.experimental.cache_file.path == common.CACHE_DB_NAME &&
+	length(cf_canonical.context.warnings) == 0,
+	'keeps canonical relative cache.db path without warnings');
+
+let cf_non_str = cb.transform_config({
+	experimental: { cache_file: { enabled: true, path: 123 } },
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci());
+check(cf_non_str.ok === true &&
+	cf_non_str.config.experimental.cache_file.path === 123,
+	'leaves invalid non-string cache_file.path untouched for sing-box check');
+
+let cf_disabled = cb.transform_config({
+	experimental: { cache_file: { enabled: false, path: 'custom.db' } },
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci());
+check(cf_disabled.ok === true &&
+	cf_disabled.config.experimental.cache_file.path == 'custom.db' &&
+	length(cf_disabled.context.warnings) == 0,
+	'leaves cache_file.path untouched when cache_file.enabled is false');
+
 // 14. Confirm fixtures are untouched byte-for-byte
 for (let name in fixture_names) {
 	let p = fixtures_dir + '/' + name;

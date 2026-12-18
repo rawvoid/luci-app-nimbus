@@ -11,7 +11,7 @@
 - **非阻塞与并发安全**：
   - `rpcd-mod-ucode` 运行在 `rpcd` 单线程 `uloop` 主循环内，**严禁阻塞等锁或同步执行长耗时外部命令**。
   - 所有写方法均须先以非阻塞 `f.lock('xn')` 获取 `/var/run/nimbus/nimbus.lock`；若锁被占用，立即返回 `code: "E_LOCKED"`。
-  - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()` 异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`core_switch`、`core_settings_save`（变更目录重载时）、`service_action`、`profile_preview`、`profile_save`、`profile_update`、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
+  - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()` 异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`core_switch`、`core_settings_save`（变更目录重载时）、`service_action`、`clear_cache`（活动态重启时）、`profile_preview`、`profile_save`、`profile_update`、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
 - **文件名安全校验**：
   - Profile / Composer 文件名必须匹配 `^[A-Za-z0-9._-]+\.json$`，分别固定映射至 `/etc/nimbus/profiles/` 与 `/etc/nimbus/composers/`。
   - 本地列表源文件名必须匹配 `^[A-Za-z0-9._-]+\.txt$`，固定映射至 `/etc/nimbus/lists/local/`。
@@ -70,6 +70,10 @@
     "pid": 4312,
     "uptime": 86420,
     "rss_kb": 42180
+  },
+  "cache": {
+    "size": 131072,
+    "source": "runtime"
   },
   "core": {
     "bin_path": "/etc/nimbus/bin/sing-box-stable",
@@ -150,7 +154,7 @@
   "warnings": []
 }
 ```
-> `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。v1.0 中 `proxy_mode` 固定为 `"tproxy_redirect"`，`effective.tun_iface`、`effective.inbound_sources.tun` 与 `counters.tun_packets`/`tun_bytes` 保持 `null`/`0`（预留供 v1.1 扩展）。
+> `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`cache.source` 枚举值：`"runtime"` | `"persisted"` | `"none"`，`cache.size` 单位为字节。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。v1.0 中 `proxy_mode` 固定为 `"tproxy_redirect"`，`effective.tun_iface`、`effective.inbound_sources.tun` 与 `counters.tun_packets`/`tun_bytes` 保持 `null`/`0`（预留供 v1.1 扩展）。
 
 ### 2.2 `api_secret`（写）
 仅在前端用户点击“打开 / 复制控制面板连接配置”时按需调用，从 `/var/run/nimbus/config.json`（`0600`）实时读取探测到的明文 API `secret`。
@@ -202,6 +206,21 @@
 
 - **请求**：`{}`
 - **响应**：`{ "ok": true }`
+
+### 2.6 `clear_cache`（写，活动态异步非阻塞派发）
+在 `nimbus.lock` 保护下清除 `sing-box` 运行期缓存 `/var/run/nimbus/cache.db` 与闪存持久化快照 `/etc/nimbus/cache.db`。
+- 当服务未处于活动态且无存活 `sing-box.pid` 时，删除两份缓存文件后直接返回 `restarted: false`；
+- 当服务处于活动态或存在存活进程时，先删除两份缓存文件（运行中进程仅持有已 unlink 的旧文件描述符，退出时不会触发回写），再释放 `nimbus.lock` 并通过 `uloop.process` 异步复用 `/etc/init.d/nimbus restart` 无删表重启 `sing-box`，完成后返回最新 `state` 与 `restarted`。
+
+- **请求**：`{}`
+- **响应**：
+```json
+{
+  "ok": true,
+  "restarted": true,
+  "state": "running"
+}
+```
 
 ---
 
@@ -1065,6 +1084,7 @@
 					"api_secret",
 					"service_action",
 					"log_clear",
+					"clear_cache",
 					"profile_save",
 					"profile_meta_save",
 					"profile_delete",

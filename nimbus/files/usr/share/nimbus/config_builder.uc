@@ -946,6 +946,28 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 	return out;
 }
 
+function normalize_cache_file(cfg, warnings) {
+	let cf = cfg?.experimental?.cache_file;
+	if (type(cf) != 'object' || cf.enabled !== true)
+		return;
+	if (cf.path != null && type(cf.path) != 'string')
+		return;
+
+	let raw_path = (type(cf.path) == 'string') ? trim(cf.path) : '';
+	if (substr(raw_path, 0, 1) == '/') {
+		cf.path = raw_path;
+		return;
+	}
+
+	if (length(raw_path) > 0 && raw_path != common.CACHE_DB_NAME) {
+		push(warnings, sprintf(
+			'experimental.cache_file.path "%s" normalized to "%s"',
+			raw_path, common.CACHE_DB_NAME
+		));
+	}
+	cf.path = common.CACHE_DB_NAME;
+}
+
 function transform_config(raw_cfg, uci_cfg, opts) {
 	if (type(raw_cfg) != 'object')
 		return fail(common.ERR_VALIDATE_FAILED, 'source configuration top-level must be a JSON object');
@@ -1296,6 +1318,9 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			push(warnings, w);
 		}
 	}
+
+	// Normalize experimental.cache_file.path for deterministic tmpfs persistence
+	normalize_cache_file(cfg, warnings);
 
 	// Step 6: dual API & dashboard probe
 	let apis = probe_apis(cfg);

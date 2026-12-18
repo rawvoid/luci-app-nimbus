@@ -34,6 +34,14 @@ function formatChannelName(channel) {
 	return (channel === 'prerelease') ? _('Prerelease') : _('Stable');
 }
 
+function formatReleaseType(relType) {
+	if (relType === 'prerelease')
+		return _('Prerelease');
+	if (relType === 'stable')
+		return _('Stable');
+	return _('Unknown');
+}
+
 function normalizeAbsDir(val) {
 	var s = String(val || '').trim();
 	if (!s || s.charAt(0) !== '/' || /[\r\n\t]/.test(s))
@@ -96,7 +104,7 @@ return view.extend({
 		};
 
 		var checkingUpdate = false;
-		var switchingChannel = '';
+		var switchingBin = '';
 		var savingSettings = false;
 		var removingChannel = '';
 		var taskPollFn = null;
@@ -203,7 +211,7 @@ return view.extend({
 			return Boolean(
 				isTaskActive(task.state) ||
 				checkingUpdate ||
-				switchingChannel ||
+				switchingBin ||
 				savingSettings ||
 				removingChannel
 			);
@@ -391,12 +399,12 @@ return view.extend({
 				if (!ok)
 					return;
 
-				var upd = (source === 'github') ? updatesByChannel[channel] : null;
+				var upd = (source === 'github' && channel) ? updatesByChannel[channel] : null;
 				var dlUrl = (upd && upd.ok && upd.asset && upd.asset.download_url) ? upd.asset.download_url : '';
 				var dg = (upd && upd.ok && upd.asset && upd.asset.digest) ? upd.asset.digest : '';
 
 				return nimbusApi.coreInstall({
-					channel: channel,
+					channel: channel || '',
 					source: source,
 					download_url: dlUrl,
 					digest: dg
@@ -408,7 +416,7 @@ return view.extend({
 					showTaskBanner = true;
 					task = {
 						ok: true,
-						channel: channel,
+						channel: res.channel || channel || null,
 						state: 'checking_space',
 						progress: 5,
 						message: _('Starting core installation...'),
@@ -424,7 +432,7 @@ return view.extend({
 			});
 		}
 
-		function handleUploadCore(channel, btn) {
+		function handleUploadCore(btn) {
 			if (isAnyBusy())
 				return;
 
@@ -433,7 +441,7 @@ return view.extend({
 					return;
 
 				return nimbusApi.uploadCoreFile(btn).then(function() {
-					triggerInstall(channel, 'upload');
+					triggerInstall('', 'upload');
 				});
 			}).catch(function(err) {
 				if (!nimbusApi.isUploadCancelled(err))
@@ -441,31 +449,30 @@ return view.extend({
 			});
 		}
 
-		function handleSwitchChannel(channel) {
-			if (isAnyBusy())
+		function handleSwitchCore(binPath, displayLabel) {
+			if (isAnyBusy() || !binPath)
 				return;
 
-			switchingChannel = channel;
+			switchingBin = binPath;
 			renderChannelsSection();
 			syncSettingsButtonState();
 
-			nimbusApi.coreSwitch(channel).then(function(res) {
-				switchingChannel = '';
+			nimbusApi.coreSwitch(binPath).then(function(res) {
+				switchingBin = '';
 				if (!res || res.ok === false) {
 					nimbusApi.notifyError(res);
 					renderChannelsSection();
 					syncSettingsButtonState();
 					return;
 				}
-				var label = formatChannelName(channel);
 				if (res.reloaded && res.state === 'waiting') {
 					nimbusApi.notifyWarning(
-						_('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(label, res.version || '')
+						_('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(displayLabel || binPath, res.version || '')
 					);
 				}
 				return refreshInfo(false);
 			}).catch(function(err) {
-				switchingChannel = '';
+				switchingBin = '';
 				nimbusApi.notifyError(err);
 				renderChannelsSection();
 				syncSettingsButtonState();
@@ -473,10 +480,10 @@ return view.extend({
 		}
 
 		function handleRemoveSlot(slot) {
-			if (isAnyBusy() || !slot || slot.active)
+			if (isAnyBusy() || !slot || slot.active || slot.deletable === false)
 				return;
 
-			var label = formatChannelName(slot.channel);
+			var label = '%s · %s'.format(_('Managed'), formatChannelName(slot.channel));
 			nimbusApi.confirmAction(
 				_('Delete Core Binary'),
 				_('Delete %s core binary (%s) to free disk space?').format(label, slot.bin_path || '')
@@ -537,12 +544,76 @@ return view.extend({
 			]);
 		}
 
-		function buildChannelRow(channelKey) {
+		function renderVersionCell(entry) {
+			if (!entry.exists)
+				return E('em', {}, _('Not Installed'));
+			if (!entry.executable)
+				return E('span', { 'class': 'label warning' }, _('Not Executable'));
+			var verMeta = [];
+			if (entry.environment)
+				verMeta.push(entry.environment);
+			if (entry.revision)
+				verMeta.push(String(entry.revision).slice(0, 8));
+			var nodes = [
+				E('strong', {}, E('code', {}, entry.version || _('unknown')))
+			];
+			if (verMeta.length > 0)
+				nodes.push(E('br'), E('small', {}, verMeta.join(' · ')));
+			return nodes;
+		}
+
+		function renderFileCell(entry) {
+			return entry.exists
+				? [
+					nimbusApi.formatBytes(entry.size_bytes || 0),
+					E('br'),
+					E('small', {}, nimbusApi.formatTimestamp(entry.mtime))
+				]
+				: '-';
+		}
+
+		function buildSystemRow(sysCore) {
+			var isActive = Boolean(sysCore.active);
+			var busy = isAnyBusy();
+			var titleLabel = '%s · %s'.format(_('System'), formatReleaseType(sysCore.release_type));
+
+			var coreCell = [ E('strong', {}, titleLabel) ];
+			if (isActive)
+				coreCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
+			coreCell.push(
+				E('br'),
+				E('small', {}, E('code', { 'style': 'word-break:break-all;' }, sysCore.bin_path || '-'))
+			);
+
+			var actContent = '-';
+			if (!isActive) {
+				var canSwitch = Boolean(sysCore.exists && sysCore.executable);
+				actContent = E('div', {}, [
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-apply',
+						'disabled': (busy || !canSwitch) ? 'disabled' : null,
+						'click': function() { handleSwitchCore(sysCore.bin_path, titleLabel); }
+					}, switchingBin === sysCore.bin_path ? _('Switching...') : _('Use This Version'))
+				]);
+			}
+
+			return E('tr', { 'class': 'tr cbi-section-table-row' }, [
+				E('td', { 'class': 'td', 'data-title': _('Core') }, coreCell),
+				E('td', { 'class': 'td', 'data-title': _('Installed Version') }, renderVersionCell(sysCore)),
+				E('td', { 'class': 'td', 'data-title': _('File Status') }, renderFileCell(sysCore)),
+				E('td', { 'class': 'td', 'data-title': _('Latest Release') }, E('em', {}, _('System managed'))),
+				E('td', { 'class': 'td right cbi-section-actions' }, actContent)
+			]);
+		}
+
+		function buildManagedRow(channelKey) {
 			var slots = info.slots || {};
-			var activeCh = info.active_channel || 'stable';
 			var slot = slots[channelKey] || {
+				managed: true,
 				channel: channelKey,
-				active: (activeCh === channelKey),
+				active: false,
+				deletable: false,
 				exists: false,
 				executable: false,
 				bin_path: (savedSettings.bin_dir || '/etc/nimbus/bin') + '/sing-box-' + channelKey,
@@ -553,40 +624,15 @@ return view.extend({
 			var isActive = Boolean(slot.active);
 			var upd = updatesByChannel[channelKey];
 			var busy = isAnyBusy();
+			var titleLabel = '%s · %s'.format(_('Managed'), formatChannelName(channelKey));
 
-			var channelCell = [ E('strong', {}, formatChannelName(channelKey)) ];
+			var coreCell = [ E('strong', {}, titleLabel) ];
 			if (isActive)
-				channelCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
-			channelCell.push(
+				coreCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
+			coreCell.push(
 				E('br'),
 				E('small', {}, E('code', { 'style': 'word-break:break-all;' }, slot.bin_path || '-'))
 			);
-
-			var verCell;
-			if (!slot.exists) {
-				verCell = E('em', {}, _('Not Installed'));
-			} else if (!slot.executable) {
-				verCell = E('span', { 'class': 'label warning' }, _('Not Executable'));
-			} else {
-				var verMeta = [];
-				if (slot.environment)
-					verMeta.push(slot.environment);
-				if (slot.revision)
-					verMeta.push(String(slot.revision).slice(0, 8));
-				verCell = [
-					E('strong', {}, E('code', {}, slot.version || _('unknown')))
-				];
-				if (verMeta.length > 0)
-					verCell.push(E('br'), E('small', {}, verMeta.join(' · ')));
-			}
-
-			var fileCell = slot.exists
-				? [
-					nimbusApi.formatBytes(slot.size_bytes || 0),
-					E('br'),
-					E('small', {}, nimbusApi.formatTimestamp(slot.mtime))
-				]
-				: '-';
 
 			var remoteCell = '-';
 			if (upd) {
@@ -628,9 +674,9 @@ return view.extend({
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-apply',
 					'disabled': (busy || !canSwitch) ? 'disabled' : null,
-					'title': !canSwitch ? _('Install this channel first before switching.') : null,
-					'click': function() { handleSwitchChannel(channelKey); }
-				}, switchingChannel === channelKey ? _('Switching...') : _('Use This Version')));
+					'title': !canSwitch ? _('Install this slot first before switching.') : null,
+					'click': function() { handleSwitchCore(slot.bin_path, titleLabel); }
+				}, switchingBin === slot.bin_path ? _('Switching...') : _('Use This Version')));
 			}
 
 			var ghBtnLabel = !slot.exists
@@ -651,15 +697,7 @@ return view.extend({
 				}
 			}, ghBtnLabel));
 
-			actBtns.push(E('button', {
-				'type': 'button',
-				'class': 'btn cbi-button',
-				'disabled': busy ? 'disabled' : null,
-				'title': _('Upload a local .tar.gz archive or sing-box binary into this slot'),
-				'click': function(ev) { handleUploadCore(channelKey, ev.currentTarget); }
-			}, _('Upload')));
-
-			if (!isActive && slot.exists) {
+			if (!isActive && slot.exists && slot.deletable !== false) {
 				actBtns.push(E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-negative',
@@ -669,9 +707,9 @@ return view.extend({
 			}
 
 			return E('tr', { 'class': 'tr cbi-section-table-row' }, [
-				E('td', { 'class': 'td', 'data-title': _('Channel') }, channelCell),
-				E('td', { 'class': 'td', 'data-title': _('Installed Version') }, verCell),
-				E('td', { 'class': 'td', 'data-title': _('File Status') }, fileCell),
+				E('td', { 'class': 'td', 'data-title': _('Core') }, coreCell),
+				E('td', { 'class': 'td', 'data-title': _('Installed Version') }, renderVersionCell(slot)),
+				E('td', { 'class': 'td', 'data-title': _('File Status') }, renderFileCell(slot)),
 				E('td', { 'class': 'td', 'data-title': _('Latest Release') }, remoteCell),
 				E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, actBtns))
 			]);
@@ -681,6 +719,7 @@ return view.extend({
 			var arch = info.arch || {};
 			var disk = info.disk || {};
 			var busy = isAnyBusy();
+			var sysCores = Array.isArray(info.system_cores) ? info.system_cores : [];
 
 			var archSummary = E('p', {}, [
 				E('span', {}, _('Arch:')),
@@ -695,42 +734,70 @@ return view.extend({
 				))
 			]);
 
+			var statusAlert = null;
+			if (!info.active_bin) {
+				statusAlert = E('div', { 'class': 'alert-message warning' },
+					_('No active sing-box core is configured. Select an installed core or install a managed binary below before starting the service.'));
+			} else if (info.active_missing) {
+				statusAlert = E('div', { 'class': 'alert-message error' }, [
+					E('span', {}, _('The configured active core binary is missing or not executable:')),
+					' ',
+					E('code', { 'style': 'word-break:break-all;' }, info.active_bin)
+				]);
+			}
+
 			var createBtns = [
 				E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-action',
 					'disabled': busy ? 'disabled' : null,
 					'click': handleCheckUpdates
-				}, checkingUpdate ? _('Checking...') : _('Check for Updates'))
+				}, checkingUpdate ? _('Checking...') : _('Check for Updates')),
+				' ',
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button',
+					'disabled': busy ? 'disabled' : null,
+					'title': _('Upload a local .tar.gz archive or sing-box binary; its version is automatically detected and placed into the Stable or Prerelease slot.'),
+					'click': function(ev) { handleUploadCore(ev.currentTarget); }
+				}, _('Upload Core'))
 			];
-			if (checkingUpdate || switchingChannel || savingSettings || removingChannel)
-				createBtns.push(E('span', { 'class': 'spinning' }, _('Processing...')));
+			if (checkingUpdate || switchingBin || savingSettings || removingChannel)
+				createBtns.push(' ', E('span', { 'class': 'spinning' }, _('Processing...')));
 			var createBar = E('div', { 'class': 'cbi-section-create' }, createBtns);
 
 			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
-				E('th', { 'class': 'th' }, _('Channel')),
+				E('th', { 'class': 'th' }, _('Core')),
 				E('th', { 'class': 'th' }, _('Installed Version')),
 				E('th', { 'class': 'th' }, _('File Status')),
 				E('th', { 'class': 'th' }, _('Latest Release')),
 				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
 			]);
-			var bodyRows = [
-				buildChannelRow('stable'),
-				buildChannelRow('prerelease')
-			];
+			var bodyRows = [];
+			sysCores.forEach(function(sc) {
+				bodyRows.push(buildSystemRow(sc));
+			});
+			bodyRows.push(buildManagedRow('stable'));
+			bodyRows.push(buildManagedRow('prerelease'));
 
-			dom.content(channelsSection, [
-				E('h3', {}, _('Core Channels')),
+			var sectionChildren = [
+				E('h3', {}, _('Available Cores')),
 				E('div', { 'class': 'cbi-section-descr' },
-					_('Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service.')),
-				archSummary,
+					_('Switch between detected system sing-box binaries and Nimbus-managed Stable or Prerelease slots. System binaries are read-only and never modified or deleted by Nimbus.')),
+				archSummary
+			];
+			if (statusAlert)
+				sectionChildren.push(statusAlert);
+			sectionChildren.push(
 				progressBox,
 				E('table', { 'class': 'table cbi-section-table' }, [
 					E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
 					E('tbody', { 'class': 'tbody cbi-section-tbody' }, bodyRows)
 				]),
 				createBar
-			]);
+			);
+
+			dom.content(channelsSection, sectionChildren);
 		}
 
 		function renderSettingsSection() {
@@ -741,7 +808,7 @@ return view.extend({
 					cbiRow(
 						_('Core Directory'),
 						dirInput,
-						_('Directory storing sing-box-stable and sing-box-prerelease (may point to external storage or /tmp).')
+						_('Directory storing Nimbus-managed sing-box-stable and sing-box-prerelease binaries (may point to external storage or /tmp).')
 					),
 					cbiRow(
 						_('GitHub Repository'),
@@ -777,7 +844,7 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Nimbus Core')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('Maintain Stable and Prerelease sing-box cores side-by-side, switch the active version safely, or install via GitHub and local .tar.gz / binary uploads.')),
+				_('Use a pre-installed system sing-box binary or maintain Nimbus-managed Stable and Prerelease cores side-by-side via GitHub downloads and local uploads.')),
 			channelsSection,
 			settingsSection
 		]);

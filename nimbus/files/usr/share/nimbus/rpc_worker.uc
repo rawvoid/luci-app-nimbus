@@ -61,6 +61,7 @@ try {
 			ok: true,
 			counters: cnt,
 			core_version: (ver && ver.ok) ? ver.version : null,
+			core_release_type: (ver && ver.ok) ? (ver.release_type || 'unknown') : null,
 			dnsmasq_nftset: nftset,
 			access_summary: acc_m ? acc_m.summary : null,
 			composer_summary: comp_sum
@@ -298,7 +299,7 @@ try {
 	} else if (op == 'core_install') {
 		res = cm.install_core(a.opts);
 	} else if (op == 'core_switch_precheck') {
-		res = cm.precheck_switch_core(a.channel, a.opts);
+		res = cm.precheck_switch_core(a.bin_path, a.opts);
 	} else {
 		res = { ok: false, code: common.ERR_INTERNAL, error: 'unknown worker op' };
 	}

@@ -519,4 +519,69 @@ check(common.has_kernel_ipv6({ kernel_ipv6: true }) === true &&
 	common.has_kernel_ipv6({ kernel_ipv6: null }) === common.has_kernel_ipv6(),
 	'has_kernel_ipv6 honors explicit boolean overrides and ignores null passthrough');
 
+// 18. Active core resolution (strict fail-fast) and system sing-box auto-discovery
+check(common.normalize_abs_file('/usr/bin/sing-box') == '/usr/bin/sing-box' &&
+	common.normalize_abs_file('/usr/bin//sing-box') == '/usr/bin/sing-box' &&
+	common.normalize_abs_file('relative/sing-box') == null &&
+	common.normalize_abs_file('/usr/bin/../sbin/sing-box') == null &&
+	common.normalize_abs_file('') == null,
+	'normalize_abs_file validates and normalizes absolute file paths');
+
+check(common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }) == null &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin' } }) == null &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/usr/bin/sing-box' } }) == '/usr/bin/sing-box' &&
+	common.resolve_active_core_bin({ core: { active_bin: '' } }, { bin_path: '/tmp/custom-sb' }) == '/tmp/custom-sb',
+	'resolve_active_core_bin fails fast (returns null) when core.active_bin is empty and honors explicit overrides');
+
+let disc_root = work_dir + '/core_disc';
+let disc_managed = disc_root + '/managed_bin';
+let disc_sys1 = disc_root + '/sys1';
+let disc_sys2 = disc_root + '/sys2';
+let disc_sys3 = disc_root + '/sys3';
+let disc_real = disc_root + '/real_store';
+check(common.ensure_dir(disc_managed, 0755) &&
+	common.ensure_dir(disc_sys1, 0755) &&
+	common.ensure_dir(disc_sys2, 0755) &&
+	common.ensure_dir(disc_sys3, 0755) &&
+	common.ensure_dir(disc_real, 0755),
+	'create core discovery test directories');
+
+check(common.atomic_write(disc_managed + '/sing-box-stable', '#!/bin/sh\nexit 0\n', 0755) &&
+	common.atomic_write(disc_real + '/sb-a', '#!/bin/sh\nexit 0\n', 0755) &&
+	common.atomic_write(disc_sys2 + '/sing-box', '#!/bin/sh\nexit 0\n', 0755) &&
+	common.atomic_write(disc_sys3 + '/sing-box', '#!/bin/sh\nexit 0\n', 0644),
+	'seed managed, system, and non-executable sing-box files');
+
+// Symlink in sys1 -> real_store/sb-a, duplicate symlink in sys1_dup -> real_store/sb-a,
+// symlink in sys_managed_link -> managed_bin/sing-box-stable (must be excluded!),
+// broken symlink in sys_broken -> /nonexistent/sing-box (must be excluded!)
+let disc_sys1_dup = disc_root + '/sys1_dup';
+let disc_sys_mlink = disc_root + '/sys_mlink';
+let disc_sys_broken = disc_root + '/sys_broken';
+check(common.ensure_dir(disc_sys1_dup, 0755) &&
+	common.ensure_dir(disc_sys_mlink, 0755) &&
+	common.ensure_dir(disc_sys_broken, 0755),
+	'create symlink discovery test directories');
+check(fs.symlink(disc_real + '/sb-a', disc_sys1 + '/sing-box') === true &&
+	fs.symlink(disc_real + '/sb-a', disc_sys1_dup + '/sing-box') === true &&
+	fs.symlink(disc_managed + '/sing-box-stable', disc_sys_mlink + '/sing-box') === true &&
+	fs.symlink('/nonexistent/sing-box-broken', disc_sys_broken + '/sing-box') === true,
+	'create test symlinks for discover_system_cores');
+
+let disc_uci = { core: { bin_dir: disc_managed, active_bin: disc_managed + '/sing-box-stable' } };
+check(common.resolve_managed_slot_channel(disc_managed + '/sing-box-stable', disc_uci) == 'stable' &&
+	common.resolve_managed_slot_channel(disc_managed + '/sing-box-prerelease', disc_uci) == 'prerelease' &&
+	common.resolve_managed_slot_channel(disc_sys2 + '/sing-box', disc_uci) == null,
+	'resolve_managed_slot_channel distinguishes managed slots from system paths');
+
+let discovered = common.discover_system_cores(disc_uci, {
+	system_core_dirs: [ disc_sys1, disc_sys1_dup, disc_sys2, disc_sys3, disc_sys_mlink, disc_sys_broken, disc_managed ]
+});
+let canon_a = fs.realpath(disc_real + '/sb-a');
+let canon_b = fs.realpath(disc_sys2 + '/sing-box');
+check(length(discovered) == 2 &&
+	discovered[0] == canon_a &&
+	discovered[1] == canon_b,
+	'discover_system_cores canonicalizes symlinks, deduplicates targets, excludes managed bin_dir, and filters broken/non-exec entries');
+
 printf('test_common.uc: %d assertions passed\n', passed);

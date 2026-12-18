@@ -70,8 +70,8 @@ let uci_seed =
 	"\toption singbox_dns_port '5353'\n\n" +
 	"config core 'core'\n" +
 	"\toption bin_dir '/etc/nimbus/bin'\n" +
-	"\toption repo 'SagerNet/sing-box'\n" +
-	"\toption channel 'stable'\n\n" +
+	"\toption active_bin ''\n" +
+	"\toption repo 'SagerNet/sing-box'\n\n" +
 	"config access 'access'\n" +
 	"\toption enabled '1'\n" +
 	"\toption default_policy 'proxy'\n" +
@@ -332,7 +332,7 @@ let locked_calls = [
 	[ 'list_delete', { section_id: 'x' } ],
 	[ 'list_update', {} ],
 	[ 'core_install', { source: 'upload' } ],
-	[ 'core_switch', { channel: 'prerelease' } ],
+	[ 'core_switch', { bin_path: '/etc/nimbus/bin/sing-box-prerelease' } ],
 	[ 'core_remove', { channel: 'prerelease' } ],
 	[ 'core_settings_save', { bin_dir: '/etc/nimbus/bin', repo: 'SagerNet/sing-box', mirror_prefix: '', download_via_proxy: false } ],
 	[ 'composer_create', { name: 'X', init_mode: 'blank' } ],
@@ -793,12 +793,15 @@ check(common.atomic_write(pkg_dir + '/sing-box', '#!/bin/sh\necho "sing-box vers
 check(system([ '/bin/tar', '-czf', upload_bin_path, '-C', work_dir + '/core_pkg', 'sing-box-1.14.4-linux-arm64-musl' ]) == 0,
 	'build uploadable sing-box tar.gz');
 
-let installed_target = work_dir + '/bin_installed/sing-box';
-rpc_cfg.bin_path = installed_target;
+let installed_dir = work_dir + '/bin_installed';
+let installed_target = installed_dir + '/sing-box-stable';
+rpc_cfg.bin_dir = installed_dir;
+rpc_cfg.bin_path = null;
 
 let cinfo = call_rpc('core_info', {});
-check(cinfo.ok === true && cinfo.arch.target == 'arm64' && cinfo.slots?.stable?.exists === false,
-	'core_info runs asynchronously via worker and reports arch + slot state');
+check(cinfo.ok === true && cinfo.arch.target == 'arm64' && cinfo.slots?.stable?.exists === false &&
+	type(cinfo.system_cores) == 'array',
+	'core_info runs asynchronously via worker and reports arch, system_cores, and slot state');
 
 rpc_cfg.release_json = fs.readfile(repo_root + '/tests/fixtures/github_release.json');
 let cchk = call_rpc('core_check_update', { channel: 'stable' });
@@ -809,10 +812,10 @@ check(cchk.ok === true && cchk.latest_version == '1.14.4' && cchk.update_availab
 let cinst_bad = call_rpc('core_install', { source: 'custom_url' });
 check(cinst_bad.ok === false && cinst_bad.code == common.ERR_INVALID_ARG, 'core_install rejects unsupported source');
 
-let cinst = call_rpc('core_install', { channel: 'stable', source: 'upload' });
-check(cinst.ok === true && cinst.started === true, 'core_install returns { ok: true, started: true } immediately');
+let cinst = call_rpc('core_install', { source: 'upload' });
+check(cinst.ok === true && cinst.started === true, 'core_install(source=upload) returns { ok: true, started: true } immediately');
 
-let cinst_dup = call_rpc('core_install', { channel: 'stable', source: 'upload' });
+let cinst_dup = call_rpc('core_install', { source: 'upload' });
 check(cinst_dup.ok === false && cinst_dup.code == common.ERR_LOCKED,
 	'concurrent core_install immediately returns E_LOCKED while background task is active');
 
@@ -833,13 +836,16 @@ uloop.timer(50, poll_core_task);
 uloop.run();
 
 check(final_task != null && final_task.state == 'done' && final_task.progress == 100 &&
+	final_task.channel == 'stable' &&
 	final_task.installed_version == '1.14.4' && fs.stat(installed_target) != null &&
 	fs.stat(upload_bin_path) == null,
-	'detached core_install completes, updates core_task.json to done (100%), installs binary, and cleans upload file');
+	'detached core_install auto-routes uploaded stable binary to sing-box-stable and cleans upload file');
 
 let cinfo2 = call_rpc('core_info', {});
 check(cinfo2.ok === true && cinfo2.slots?.stable?.exists === true && cinfo2.slots?.stable?.version == '1.14.4',
 	'core_info reflects newly installed sing-box binary');
+
+rpc_cfg.bin_path = installed_target;
 
 // 11. Test valid from_upload on profile_save & list_save, stale PID, and async status_probe
 check(common.atomic_write(upload_profile_path, modern_raw, 0600), 'stage valid upload profile');
@@ -906,6 +912,7 @@ check(st_err.ok === true && st_err.state == 'stopped' && st_err.last_error == 'c
 	'status normalizes state="error" to "stopped" while preserving last_error');
 
 // 12. Test Multi-Instance Composer RPCs, profile_preview, as_config=false sources, and reference protection
+rpc_cfg.bin_dir = null;
 rpc_cfg.bin_path = singbox_bin;
 
 // 12.1 composer_list initially empty & composer_get returns E_NOT_FOUND for unknown section
@@ -1837,7 +1844,7 @@ let write_after_crash = call_rpc('log_clear', {});
 check(write_after_crash.ok === true,
 	'write RPCs are immediately unlocked after core_install worker crash without 120s lockout');
 
-// 16. Dual-slot RPC contract: core_settings_save, core_switch pre-flight check, and core_remove
+// 16. Core RPC contract: core_settings_save, core_switch({ bin_path }) pre-flight check, and core_remove
 rpc_cfg.bin_path = null;
 let rpc_dual_dir = work_dir + '/rpc_dual_bin';
 
@@ -1859,7 +1866,7 @@ let ok_dir_save = call_rpc('core_settings_save', {
 check(ok_dir_save.ok === true && fs.stat(rpc_dual_dir)?.type == 'directory',
 	'core_settings_save creates bin_dir and commits settings');
 
-let sw_missing = call_rpc('core_switch', { channel: 'prerelease' });
+let sw_missing = call_rpc('core_switch', { bin_path: rpc_dual_dir + '/sing-box-prerelease' });
 check(sw_missing.ok === false && sw_missing.code == common.ERR_NOT_FOUND,
 	'core_switch rejects switching to an uninstalled slot');
 
@@ -1870,15 +1877,21 @@ check(common.atomic_write(rpc_dual_dir + '/sing-box-prerelease',
 	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version 1.15.0-alpha.12\\n"\n\texit 0\nfi\nif [ "$1" = "check" ]; then\n\tprintf "FATAL: unsupported field in 1.15\\n" >&2\n\texit 1\nfi\nexit 0\n',
 	0755), 'write mock prerelease slot binary that fails check');
 
+// Select stable slot first while stopped so core.active_bin points to sing-box-stable
+let sw_init_st = call_rpc('core_switch', { bin_path: rpc_dual_dir + '/sing-box-stable' });
+check(sw_init_st.ok === true && sw_init_st.managed === true && sw_init_st.channel == 'stable' &&
+	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.active_bin == (rpc_dual_dir + '/sing-box-stable'),
+	'core_switch commits core.active_bin when switching to stable slot');
+
 // When service is running, core_switch precheck catches check failure without switching UCI or triggering lockdown
 check(common.write_state({
 	state: 'running',
-	core: { channel: 'stable', bin_path: rpc_dual_dir + '/sing-box-stable', version: '1.14.4' }
+	core: { managed: true, channel: 'stable', bin_path: rpc_dual_dir + '/sing-box-stable', version: '1.14.4' }
 }, state_file), 'seed running state for core_switch precheck test');
 
-let sw_incompat = call_rpc('core_switch', { channel: 'prerelease' });
+let sw_incompat = call_rpc('core_switch', { bin_path: rpc_dual_dir + '/sing-box-prerelease' });
 check(sw_incompat.ok === false && sw_incompat.code == common.ERR_VALIDATE_FAILED &&
-	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.channel == 'stable',
+	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.active_bin == (rpc_dual_dir + '/sing-box-stable'),
 	'core_switch aborts with E_VALIDATE_FAILED when active config fails target sing-box check');
 
 // Fix prerelease binary to pass check, then switch succeeds via real init reload
@@ -1887,11 +1900,12 @@ check(common.atomic_write(rpc_dual_dir + '/sing-box-prerelease',
 	0755), 'write mock compatible prerelease slot binary');
 rpc_cfg.skip_reload = false;
 fs.unlink(lock_probe_flag);
-let sw_ok = call_rpc('core_switch', { channel: 'prerelease' });
-check(sw_ok.ok === true && sw_ok.channel == 'prerelease' && sw_ok.version == '1.15.0-alpha.12' &&
+let sw_ok = call_rpc('core_switch', { bin_path: rpc_dual_dir + '/sing-box-prerelease' });
+check(sw_ok.ok === true && sw_ok.managed === true && sw_ok.channel == 'prerelease' &&
+	sw_ok.release_type == 'prerelease' && sw_ok.version == '1.15.0-alpha.12' &&
 	sw_ok.reloaded === true && trim(fs.readfile(lock_probe_flag) || '') == '0' &&
-	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.channel == 'prerelease',
-	'core_switch switches active channel to prerelease, releases nimbus.lock, and reloads active service');
+	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.active_bin == (rpc_dual_dir + '/sing-box-prerelease'),
+	'core_switch switches core.active_bin to prerelease, releases nimbus.lock, and reloads active service');
 
 let rm_active = call_rpc('core_remove', { channel: 'prerelease' });
 check(rm_active.ok === false && rm_active.code == common.ERR_CONFLICT,
@@ -1900,6 +1914,33 @@ check(rm_active.ok === false && rm_active.code == common.ERR_CONFLICT,
 let rm_inactive = call_rpc('core_remove', { channel: 'stable' });
 check(rm_inactive.ok === true && fs.stat(rpc_dual_dir + '/sing-box-stable') == null,
 	'core_remove deletes inactive slot binary');
+
+// core_settings_save remaps managed active_bin when bin_dir changes, but leaves system active_bin untouched
+let rpc_dual_dir2 = work_dir + '/rpc_dual_bin_2';
+let remap_save = call_rpc('core_settings_save', {
+	bin_dir: rpc_dual_dir2,
+	repo: 'SagerNet/sing-box',
+	mirror_prefix: '',
+	download_via_proxy: false
+});
+check(remap_save.ok === true &&
+	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.active_bin == (rpc_dual_dir2 + '/sing-box-prerelease'),
+	'core_settings_save remaps managed active_bin into new bin_dir');
+
+let cur_sys = uci.cursor(conf_dir, save_dir);
+cur_sys.set('nimbus', 'core', 'active_bin', '/usr/bin/sing-box');
+cur_sys.commit('nimbus');
+cur_sys.unload('nimbus');
+let sys_keep_save = call_rpc('core_settings_save', {
+	bin_dir: rpc_dual_dir,
+	repo: 'SagerNet/sing-box',
+	mirror_prefix: '',
+	download_via_proxy: false
+});
+check(sys_keep_save.ok === true &&
+	sys_keep_save.core_missing === false &&
+	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.active_bin == '/usr/bin/sing-box',
+	'core_settings_save preserves external/system active_bin untouched when bin_dir changes');
 
 // 15. Verify composer_get upstream_dns summary and waiting state status/service_action contract
 rpc_cfg.wan_dns_servers = [ '202.96.128.86' ];

@@ -76,15 +76,15 @@
 
 ---
 
-### 2.4 `config core 'core'`（命名单例：`sing-box` 双槽位内核管理）
+### 2.4 `config core 'core'`（命名单例：`sing-box` 内核管理）
 
-在 `bin_dir` 目录下独立维护正式版（`<bin_dir>/sing-box-stable`）与预发布版（`<bin_dir>/sing-box-prerelease`）两套二进制文件，通过 `channel` 指定当前生效槽位。
+在 `bin_dir` 目录下独立维护托管正式版（`<bin_dir>/sing-box-stable`）与托管预发布版（`<bin_dir>/sing-box-prerelease`）两套二进制文件，并自动探测系统预装或独立安装的 `sing-box` 二进制（只读，绝不更新或删除）；通过单一 `active_bin` 字段指定当前激活的内核绝对路径。
 
 | Option | 类型 | 默认值 | 合法值 / 校验规则 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `bin_dir` | `string` | `'/etc/nimbus/bin'` | 合法绝对目录路径（不可为 `/` 或包含 `..`，可指向外挂盘或 `/tmp/nimbus/bin`） | `sing-box` 双槽位二进制存放目录 |
+| `bin_dir` | `string` | `'/etc/nimbus/bin'` | 合法绝对目录路径（不可为 `/` 或包含 `..`，可指向外挂盘或 `/tmp/nimbus/bin`） | 托管 `sing-box` 双槽位二进制存放目录 |
+| `active_bin` | `string` | `''` | 空或合法绝对文件路径（不可为 `/` 或包含 `..`） | 当前启用的 `sing-box` 二进制绝对路径（可指向托管槽位或系统预装路径；首次安装 `uci-defaults` 若未安装托管内核且探测到系统内核则自动写入；运行期严格 Fail-Fast，不做隐式回退） |
 | `repo` | `string` | `'SagerNet/sing-box'` | `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` | GitHub Releases 仓库 |
-| `channel` | `enum` | `'stable'` | `'stable'`, `'prerelease'` | 当前启用的内核版本槽位（`'stable'`=正式版 `sing-box-stable`，`'prerelease'`=预发布版 `sing-box-prerelease`） |
 | `mirror_prefix` | `string` | `''` | 空或 `http(s)://` 前缀 | GitHub 下载加速镜像前缀 |
 | `download_via_proxy` | `bool` | `'0'` | `'0'`, `'1'` | 代理运行中检查/下载内核更新时经当前代理拉取 |
 
@@ -206,8 +206,8 @@ config dns 'dns'
 
 config core 'core'
 	option bin_dir '/etc/nimbus/bin'
+	option active_bin ''
 	option repo 'SagerNet/sing-box'
-	option channel 'stable'
 	option mirror_prefix ''
 	option download_via_proxy '0'
 
@@ -280,5 +280,5 @@ config access_rule 'rule_cn_ipv6'
 5. **流量规则完整性**：`access_rule` 按 `match_type` 强制校验必填字段（`ip` 需 `ips`，`port` 需 `ports`，`ip_port` 需 `ips` + `ports`，`domain` 需 `domains` 且 `proto='all'`，`list` 需已存在的 `list_id` 且当目标为 `domain` 源时 `proto='all'`）。
 6. **设备条目完整**：`lan_device` 必须至少填写合法 `mac` 或 `ip` 之一。
 7. **配置与订阅完整性**：`profile.type='subscription'` 时 `url` 必填；各 `profile.filename` 不可重复；各 `composer.filename` 不可重复；正在被设为 `global.active_profile` 的 `profile` 不可关闭 `as_config`。
-8. **启动前置校验**：`global.enabled='1'` 时，`core.bin_dir` 下对应当前激活槽位 `core.channel` 的 `sing-box-<channel>` 二进制必须有效可执行，且 `global.active_profile` 必须指向有效的 `config composer` 或已启用 `as_config='1'` 的 `config profile`，其合成结果必须通过 `sing-box check`；不满足则按 `fail_open` 策略处理并写入错误原因至 `/var/run/nimbus/state.json`。
+8. **启动前置校验**：`global.enabled='1'` 时，`core.active_bin` 必须非空且指向有效可执行的 `sing-box` 二进制（运行期严格遵循 Fail-Fast，不做隐式回退，未配置或缺失时明确报错并引导用户前往 Core 页面选择或安装），且 `global.active_profile` 必须指向有效的 `config composer` 或已启用 `as_config='1'` 的 `config profile`，其合成结果必须通过 `sing-box check`；不满足则按 `fail_open` 策略处理并写入错误原因至 `/var/run/nimbus/state.json`。
 9. **运行期合成碰撞校验**：`config_builder.uc` 合成配置时校验 `effective_outbound_mark != proxy.proxy_mark`，并检测自动注入入站端口与用户配置中已有入站监听端口之间不存在碰撞冲突。

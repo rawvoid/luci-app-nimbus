@@ -196,7 +196,6 @@ function default_access_summary(uci_cfg, prev_access) {
 function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, last_error, acc_summary, old_state, paths) {
 	let g = uci_cfg?.global || {};
 	let d = uci_cfg?.dns || {};
-	let c = uci_cfg?.core || {};
 	let bctx = ctx || {};
 	let prev = (type(old_state) == 'object') ? old_state : {};
 
@@ -208,6 +207,10 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 		profiles_dir: paths?.profiles_dir
 	});
 	let active_kind = active_target.ok ? active_target.kind : (bctx.active_kind ?? null);
+	let cbin = exists(bctx, 'core_bin')
+		? bctx.core_bin
+		: common.resolve_active_core_bin(uci_cfg, { bin_path: paths?.bin_path, bin_dir: paths?.bin_dir });
+	let slot_ch = cbin ? common.resolve_managed_slot_channel(cbin, uci_cfg, { bin_dir: paths?.bin_dir }) : null;
 
 	let payload = {
 		state: state_name,
@@ -222,8 +225,10 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 		composer: (active_kind == 'composer') ? (bctx.composer ?? prev?.composer ?? null) : null,
 		config_hash: config_hash || null,
 		core: {
-			channel: common.normalize_core_channel(c.channel),
-			bin_path: bctx.core_bin || common.resolve_active_core_bin(uci_cfg),
+			bin_path: cbin,
+			managed: (slot_ch != null),
+			channel: slot_ch,
+			release_type: bctx.core_release_type ?? null,
 			version: bctx.core_version || null,
 			bin_sha256: bctx.bin_sha256 ?? null,
 			bin_size: bctx.bin_size ?? null,
@@ -329,10 +334,15 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			: old_state?.effective);
 	let next_apis = (is_waiting && type(bctx?.apis) == 'object') ? bctx.apis : old_state?.apis;
 	let st_core_bin = (is_waiting && extra.core_bin) ? fs.stat(extra.core_bin) : null;
+	let wait_slot_ch = (is_waiting && extra.core_bin)
+		? common.resolve_managed_slot_channel(extra.core_bin, uci_cfg, { bin_dir: paths?.bin_dir })
+		: null;
 	let next_core = (is_waiting && extra.core_bin)
 		? {
-			channel: common.normalize_core_channel(uci_cfg?.core?.channel),
 			bin_path: extra.core_bin,
+			managed: (wait_slot_ch != null),
+			channel: wait_slot_ch,
+			release_type: bctx?.core_release_type ?? old_state?.core?.release_type ?? null,
 			version: bctx?.core_version || old_state?.core?.version || null,
 			bin_sha256: null,
 			bin_size: st_core_bin?.size ?? null,
@@ -621,6 +631,11 @@ function cmd_prepare_start(paths, mode) {
 	}
 	let old_hash = old_state.config_hash || common.sha256_file(paths.config_file);
 	let core_bin = resolve_core_bin(paths, uci_cfg);
+	if (!core_bin) {
+		execute_fail_handler('No active sing-box core configured; please select or install one in Core Management', paths, lock_fh, { preserve_live_pid: is_live_transition });
+		common.release_lock(lock_fh);
+		return 1;
+	}
 
 	if (!is_live_transition) {
 		common.write_state(build_state_payload('preparing', uci_cfg, {
@@ -675,10 +690,15 @@ function cmd_prepare_start(paths, mode) {
 	}
 
 	let ver_str = bres.context?.core_version || null;
-	if (!ver_str) {
+	let ver_rel_type = bres.context?.core_release_type || null;
+	if (!ver_str || !ver_rel_type) {
 		let pver = cb.probe_core_version(core_bin);
-		if (pver.ok)
-			ver_str = pver.version;
+		if (pver.ok) {
+			if (!ver_str)
+				ver_str = pver.version;
+			if (!ver_rel_type)
+				ver_rel_type = pver.release_type || 'unknown';
+		}
 	}
 	let new_bin_sha = common.sha256_file(core_bin);
 	let core_stamp = compute_core_stamp(core_bin, ver_str, new_bin_sha);
@@ -815,6 +835,7 @@ function cmd_prepare_start(paths, mode) {
 		dom_rule_sigs: dns_res?.dom_rule_sigs || {},
 		core_bin: core_bin,
 		core_version: ver_str,
+		core_release_type: ver_rel_type,
 		bin_sha256: new_bin_sha,
 		bin_size: st_core_bin?.size ?? null,
 		bin_mtime: st_core_bin?.mtime ?? null
@@ -1134,6 +1155,10 @@ function cmd_hotplug(paths, hotplug_action) {
 function run_supervisor_daemon(paths) {
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
 	let bin_path = resolve_core_bin(paths, uci_cfg);
+	if (!bin_path) {
+		execute_fail_handler('No active sing-box core configured; please select or install one in Core Management', paths, null);
+		return 1;
+	}
 	let gomemlimit = getenv('GOMEMLIMIT') || compute_gomemlimit(uci_cfg?.global?.gomemlimit);
 	let gogc = getenv('GOGC') || '50';
 

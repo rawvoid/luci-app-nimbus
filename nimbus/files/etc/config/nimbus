@@ -25,8 +25,8 @@ config dns 'dns'
 
 config core 'core'
 	option bin_dir '/etc/nimbus/bin'
+	option active_bin ''
 	option repo 'SagerNet/sing-box'
-	option channel 'stable'
 	option mirror_prefix ''
 	option download_via_proxy '0'
 

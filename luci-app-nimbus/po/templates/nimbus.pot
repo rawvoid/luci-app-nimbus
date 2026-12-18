@@ -1724,7 +1724,10 @@ msgstr ""
 msgid "Go to Settings"
 msgstr ""
 
-msgid "sing-box core binary is not installed yet."
+msgid "No active sing-box core is configured yet."
+msgstr ""
+
+msgid "Configured sing-box core binary (%s) is missing or not executable."
 msgstr ""
 
 msgid "Go to Core Management"
@@ -1769,7 +1772,7 @@ msgstr ""
 msgid "Applying action..."
 msgstr ""
 
-msgid "Not installed"
+msgid "Not configured"
 msgstr ""
 
 msgid "Running (PID %d)"
@@ -2240,7 +2243,7 @@ msgstr ""
 msgid "Check failed"
 msgstr ""
 
-msgid "Install this channel first before switching."
+msgid "Install this slot first before switching."
 msgstr ""
 
 msgid "Switching..."
@@ -2258,13 +2261,25 @@ msgstr ""
 msgid "Update from GitHub"
 msgstr ""
 
-msgid "Upload a local .tar.gz archive or sing-box binary into this slot"
+msgid "Upload a local .tar.gz archive or sing-box binary; its version is automatically detected and placed into the Stable or Prerelease slot."
 msgstr ""
 
-msgid "Upload"
+msgid "Upload Core"
 msgstr ""
 
-msgid "Channel"
+msgid "System"
+msgstr ""
+
+msgid "Managed"
+msgstr ""
+
+msgid "System managed"
+msgstr ""
+
+msgid "No active sing-box core is configured. Select an installed core or install a managed binary below before starting the service."
+msgstr ""
+
+msgid "The configured active core binary is missing or not executable:"
 msgstr ""
 
 msgid "Installed Version"
@@ -2276,19 +2291,19 @@ msgstr ""
 msgid "Free Space: %s (/tmp: %s)"
 msgstr ""
 
-msgid "Core Channels"
+msgid "Available Cores"
 msgstr ""
 
-msgid "Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service."
+msgid "Switch between detected system sing-box binaries and Nimbus-managed Stable or Prerelease slots. System binaries are read-only and never modified or deleted by Nimbus."
 msgstr ""
 
 msgid "Core Directory"
 msgstr ""
 
-msgid "Directory storing sing-box-stable and sing-box-prerelease (may point to external storage or /tmp)."
+msgid "Directory storing Nimbus-managed sing-box-stable and sing-box-prerelease binaries (may point to external storage or /tmp)."
 msgstr ""
 
-msgid "Maintain Stable and Prerelease sing-box cores side-by-side, switch the active version safely, or install via GitHub and local .tar.gz / binary uploads."
+msgid "Use a pre-installed system sing-box binary or maintain Nimbus-managed Stable and Prerelease cores side-by-side via GitHub downloads and local uploads."
 msgstr ""
 
 msgid "Composer \"%s\" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available."

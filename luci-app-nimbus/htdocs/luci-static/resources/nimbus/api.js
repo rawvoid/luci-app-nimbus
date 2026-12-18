@@ -218,7 +218,7 @@ var callCoreTaskStatus = rpc.declare({
 var callCoreSwitch = rpc.declare({
 	object: 'luci.nimbus',
 	method: 'core_switch',
-	params: [ 'channel' ]
+	params: [ 'bin_path' ]
 });
 
 var callCoreRemove = rpc.declare({
@@ -494,9 +494,11 @@ return baseclass.extend({
 
 	coreInstall: function(opts) {
 		var o = opts || {};
+		var src = o.source || 'github';
+		var ch = o.channel ? String(o.channel) : (src === 'upload' ? '' : 'stable');
 		return callCoreInstall(
-			o.channel ? String(o.channel) : 'stable',
-			o.source || 'github',
+			ch,
+			src,
 			o.download_url || '',
 			o.digest || ''
 		);
@@ -506,8 +508,8 @@ return baseclass.extend({
 		return callCoreTaskStatus();
 	},
 
-	coreSwitch: function(channel) {
-		return callCoreSwitch(channel || 'stable');
+	coreSwitch: function(binPath) {
+		return callCoreSwitch(binPath ? String(binPath) : '');
 	},
 
 	coreRemove: function(channel) {

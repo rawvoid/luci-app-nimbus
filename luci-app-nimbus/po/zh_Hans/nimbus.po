@@ -1729,8 +1729,11 @@ msgstr "Nimbus 服务当前在设置中处于禁用状态。"
 msgid "Go to Settings"
 msgstr "前往设置"
 
-msgid "sing-box core binary is not installed yet."
-msgstr "尚未安装 sing-box 内核二进制文件。"
+msgid "No active sing-box core is configured yet."
+msgstr "尚未配置活动 sing-box 内核。"
+
+msgid "Configured sing-box core binary (%s) is missing or not executable."
+msgstr "已配置的 sing-box 内核文件（%s）缺失或不可执行。"
 
 msgid "Go to Core Management"
 msgstr "前往内核管理"
@@ -1774,8 +1777,8 @@ msgstr "服务状态"
 msgid "Applying action..."
 msgstr "正在执行操作..."
 
-msgid "Not installed"
-msgstr "未安装"
+msgid "Not configured"
+msgstr "未配置"
 
 msgid "Running (PID %d)"
 msgstr "运行中 (PID %d)"
@@ -2245,8 +2248,8 @@ msgstr "暂无匹配发行包"
 msgid "Check failed"
 msgstr "检查失败"
 
-msgid "Install this channel first before switching."
-msgstr "请先安装该版本后再切换启用。"
+msgid "Install this slot first before switching."
+msgstr "请先安装该槽位内核后再切换启用。"
 
 msgid "Switching..."
 msgstr "切换中..."
@@ -2263,14 +2266,26 @@ msgstr "更新至 %s"
 msgid "Update from GitHub"
 msgstr "从 GitHub 更新"
 
-msgid "Upload a local .tar.gz archive or sing-box binary into this slot"
-msgstr "上传本地 .tar.gz 压缩包或 sing-box 二进制文件到此槽位"
+msgid "Upload a local .tar.gz archive or sing-box binary; its version is automatically detected and placed into the Stable or Prerelease slot."
+msgstr "上传本地 .tar.gz 压缩包或 sing-box 二进制文件，系统将自动识别版本并放入正式版或预发布版槽位。"
 
-msgid "Upload"
-msgstr "本地上传"
+msgid "Upload Core"
+msgstr "本地上传内核"
 
-msgid "Channel"
-msgstr "版本通道"
+msgid "System"
+msgstr "系统"
+
+msgid "Managed"
+msgstr "托管"
+
+msgid "System managed"
+msgstr "系统维护"
+
+msgid "No active sing-box core is configured. Select an installed core or install a managed binary below before starting the service."
+msgstr "尚未配置活动 sing-box 内核。启动服务前，请在下方选择已安装的内核或安装托管二进制文件。"
+
+msgid "The configured active core binary is missing or not executable:"
+msgstr "已配置的活动内核文件缺失或不可执行："
 
 msgid "Installed Version"
 msgstr "已安装版本"
@@ -2281,20 +2296,20 @@ msgstr "架构:"
 msgid "Free Space: %s (/tmp: %s)"
 msgstr "可用空间: %s（/tmp: %s）"
 
-msgid "Core Channels"
-msgstr "内核版本管理"
+msgid "Available Cores"
+msgstr "可用内核"
 
-msgid "Manage Stable and Prerelease sing-box binaries independently. Updating an inactive channel does not interrupt the running service."
-msgstr "独立管理正式版与预发布版 sing-box 内核。更新非当前使用的版本不会中断正在运行的服务。"
+msgid "Switch between detected system sing-box binaries and Nimbus-managed Stable or Prerelease slots. System binaries are read-only and never modified or deleted by Nimbus."
+msgstr "在已检测到的系统预装 sing-box 与 Nimbus 托管的正式版/预发布版槽位间安全切换。系统二进制仅只读使用，Nimbus 不会对其进行修改或删除。"
 
 msgid "Core Directory"
 msgstr "内核存储目录"
 
-msgid "Directory storing sing-box-stable and sing-box-prerelease (may point to external storage or /tmp)."
-msgstr "同时存放 sing-box-stable 与 sing-box-prerelease 的绝对目录（可指向外挂盘或 /tmp）。"
+msgid "Directory storing Nimbus-managed sing-box-stable and sing-box-prerelease binaries (may point to external storage or /tmp)."
+msgstr "存放 Nimbus 托管的 sing-box-stable 与 sing-box-prerelease 的绝对目录（可指向外挂盘或 /tmp）。"
 
-msgid "Maintain Stable and Prerelease sing-box cores side-by-side, switch the active version safely, or install via GitHub and local .tar.gz / binary uploads."
-msgstr "同时管理正式版与预发布版 sing-box 内核，支持一键安全切换、GitHub 分开更新及本地 .tar.gz / 二进制上传。"
+msgid "Use a pre-installed system sing-box binary or maintain Nimbus-managed Stable and Prerelease cores side-by-side via GitHub downloads and local uploads."
+msgstr "可使用系统预装的 sing-box 内核，或通过 GitHub 下载与本地上传并行维护 Nimbus 托管的正式版与预发布版内核。"
 
 msgid "Composer \"%s\" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available."
 msgstr "编排配置“%s”已保存并通过校验。正在等待 OpenWrt 获取上游 DNS，就绪后服务将自动启动。"

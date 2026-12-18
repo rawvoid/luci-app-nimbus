@@ -72,9 +72,11 @@
     "rss_kb": 42180
   },
   "core": {
-    "channel": "stable",
-    "installed": true,
     "bin_path": "/etc/nimbus/bin/sing-box-stable",
+    "managed": true,
+    "channel": "stable",
+    "release_type": "stable",
+    "installed": true,
     "version": "1.14.4"
   },
   "effective": {
@@ -827,19 +829,20 @@
 
 ---
 
-## 5. `sing-box` 双槽位内核管理接口（纯 RPC 驱动，无 `form.Map` 脏状态）
+## 5. `sing-box` 内核管理接口（纯 RPC 驱动，无 `form.Map` 脏状态）
 
-在 `core.bin_dir` 下独立维护 `stable`（`sing-box-stable`）与 `prerelease`（`sing-box-prerelease`）双版本槽位。因跨网络下载大体积二进制可能超过 `uhttpd`/`ubus` 单次请求超时，`core_install` 采用**后台异步任务 + 轮询状态文件（`/var/run/nimbus/core_task.json`）**模式。
+在 `core.bin_dir` 下独立维护托管 `stable`（`sing-box-stable`）与 `prerelease`（`sing-box-prerelease`）双版本槽位，同时自动发现系统预装或独立安装的 `sing-box` 二进制（只读展示，绝不更新或删除）；通过 `core.active_bin` 指定当前生效内核绝对路径。因跨网络下载大体积二进制可能超过 `uhttpd`/`ubus` 单次请求超时，`core_install` 采用**后台异步任务 + 轮询状态文件（`/var/run/nimbus/core_task.json`）**模式。
 
 ### 5.1 `core_info`（只读，异步非阻塞派发）
-通过 `uloop.process` 派发 `rpc_worker.uc` 异步探测本机架构映射、下载与存储设置、正式版与预发布版双槽位状态（调用 `<bin> version` 精确解析完整版本号与构建环境）与关键挂载点可用空间。
+通过 `uloop.process` 派发 `rpc_worker.uc` 异步探测本机架构映射、下载与存储设置、系统预装 `sing-box` 列表（经 `realpath` + `(dev, ino)` 去重且排除 `core.bin_dir` 内文件）、托管双槽位状态（调用 `<bin> version` 精确解析完整版本号、发布类型 `release_type` 与构建环境）与关键挂载点可用空间。
 
 - **请求**：`{}`
 - **响应**：
 ```json
 {
   "ok": true,
-  "active_channel": "stable",
+  "active_bin": "/etc/nimbus/bin/sing-box-stable",
+  "active_missing": false,
   "settings": {
     "bin_dir": "/etc/nimbus/bin",
     "repo": "SagerNet/sing-box",
@@ -853,14 +856,33 @@
     "abi": "musl",
     "preferred_suffix": "linux-arm64-musl.tar.gz"
   },
+  "system_cores": [
+    {
+      "managed": false,
+      "deletable": false,
+      "active": false,
+      "exists": true,
+      "executable": true,
+      "bin_path": "/usr/bin/sing-box",
+      "version": "1.12.0",
+      "release_type": "stable",
+      "environment": "go1.23.4 linux/arm64",
+      "revision": "a1b2c3d4",
+      "size_bytes": 24100000,
+      "mtime": 1795000000
+    }
+  ],
   "slots": {
     "stable": {
       "channel": "stable",
+      "managed": true,
+      "deletable": false,
       "active": true,
       "exists": true,
       "executable": true,
       "bin_path": "/etc/nimbus/bin/sing-box-stable",
       "version": "1.14.4",
+      "release_type": "stable",
       "environment": "go1.23.4 linux/arm64",
       "revision": "0a1b2c3d",
       "size_bytes": 24812032,
@@ -868,11 +890,14 @@
     },
     "prerelease": {
       "channel": "prerelease",
+      "managed": true,
+      "deletable": true,
       "active": false,
       "exists": true,
       "executable": true,
       "bin_path": "/etc/nimbus/bin/sing-box-prerelease",
       "version": "1.15.0-alpha.12",
+      "release_type": "prerelease",
       "environment": "go1.24.0 linux/arm64",
       "revision": "8f3a1c2e",
       "size_bytes": 25690112,
@@ -885,9 +910,10 @@
   }
 }
 ```
+> `active_missing`：当 `active_bin` 非空但其指向的二进制不存在或不可执行时为 `true`；`release_type` 枚举值：`"stable"` | `"prerelease"` | `"unknown"` | `null`（未安装或探测失败时为 `null`）。
 
 ### 5.2 `core_check_update`（只读，异步非阻塞派发）
-通过 `uloop.process` 异步按 UCI `core.repo`、`core.mirror_prefix`、`core.download_via_proxy` 查询 GitHub Release 并匹配本机架构资产：
+通过 `uloop.process` 异步按 UCI `core.repo`、`core.mirror_prefix`、`core.download_via_proxy` 查询 GitHub Release 并匹配本机架构资产（仅针对托管 `stable` / `prerelease` 槽位，不检查也不更新系统内核）：
 - `channel` 省略或传 `"all"` 时同时查询双槽位并返回 `channels.stable` 与 `channels.prerelease`；
 - `channel` 传 `"stable"` 或 `"prerelease"` 时查询单槽位；其中 `"prerelease"` 严格筛选 `draft == false && prerelease == true` 的最新预发布版本。
 
@@ -914,7 +940,7 @@
 - **双槽位（`channel: "all"`）响应**：`{ "ok": true, "channels": { "stable": { ... }, "prerelease": { ... } } }`（单侧无匹配或查询失败时对应子对象携带 `ok: false, code, error`；双侧均因网络失败时顶层返回 `ok: false`）。
 
 ### 5.3 `core_install`（写，异步触发）
-向指定版本槽位（`channel`: `"stable"` | `"prerelease"`，省略时默认当前激活槽位）触发后台内核安装/升级任务（脱离主请求不残留僵尸进程），立即返回，进度由 `core_task_status` 轮询。仅当目标槽位为当前激活槽位且更新前服务处于 `running` 态时自动重载服务；更新非激活槽位不触发重载。
+向托管槽位触发后台内核安装/升级任务（脱离主请求不残留僵尸进程，仅写入 `core.bin_dir/sing-box-{stable,prerelease}`，绝不修改系统内核），立即返回，进度由 `core_task_status` 轮询。仅当最终写入的托管槽位路径正是当前 `core.active_bin` 且更新前服务处于 `running` 态时自动重载服务；更新非激活槽位不触发重载。
 
 - **请求**：
 ```json
@@ -926,9 +952,9 @@
 }
 ```
 > `source` 枚举值（v1.0）：
-> - `"github"`：自动按目标 `channel` 的 `core_check_update` 规则拉取最新匹配资产（若显式传入 `download_url` 与可选 `digest` 则直接下载该资产）
-> - `"upload"`：将已通过 LuCI 上传至 `/tmp/nimbus-upload.bin` 的 `.tar.gz` 压缩包或裸二进制（校验为普通文件、非符号链接，并通过 `<bin> version` 可执行校验）安装至目标 `channel` 槽位
-- **响应**：`{ "ok": true, "started": true, "channel": "prerelease" }`（若已有任务在执行返回 `E_LOCKED`）。
+> - `"github"`：必须指定 `channel`（`"stable"` | `"prerelease"`），按对应通道的 `core_check_update` 规则拉取最新匹配资产（若显式传入 `download_url` 与可选 `digest` 则直接下载该资产）
+> - `"upload"`：将已通过 LuCI 上传至 `/tmp/nimbus-upload.bin` 的 `.tar.gz` 压缩包或裸二进制（校验为普通文件、非符号链接，并通过 `<bin> version` 可执行校验）自动识别版本类型并落盘：`channel` 可省略（默认自动识别，`prerelease` 落入 `sing-box-prerelease`，`stable` 或 `unknown` 落入 `sing-box-stable`）
+- **响应**：`{ "ok": true, "started": true, "channel": "prerelease" }`（`upload` 自动分槽时返回 `"channel": "auto"`；若已有任务在执行返回 `E_LOCKED`）。
 
 ### 5.4 `core_task_status`（只读）
 轮询后台内核安装任务状态。
@@ -950,31 +976,36 @@
 > `state` 枚举值：`"idle"` | `"checking_space"` | `"downloading"` | `"verifying"` | `"installing"` | `"reloading"` | `"done"` | `"failed"`。
 
 ### 5.5 `core_switch`（写，异步预检与平滑切换）
-切换当前启用的内核版本槽位（`"stable"` | `"prerelease"`）：
-1. 校验目标槽位二进制存在且可执行（未安装返回 `E_NOT_FOUND`）；
-2. 若服务处于 `running`、`lockdown` 或 `waiting` 态且已配置活动配置，先通过 `uloop.process` 以目标槽位二进制在隔离目录执行完整配置合成与 `sing-box check` 预校验——不兼容时直接拒绝并返回 `E_VALIDATE_FAILED` 及详细报错，保持原内核继续运行；
-3. 预检通过后提交 UCI `core.channel` 并在服务活动时平滑重载生效（触发重载时响应附带重载后的 `state`）。
+切换当前启用的内核绝对路径（`core.active_bin`）：
+1. 校验 `bin_path` 为合法绝对路径，且必须属于托管双槽位路径（`<bin_dir>/sing-box-stable` / `<bin_dir>/sing-box-prerelease`）或自动发现的系统内核规范路径（任意其他路径返回 `E_INVALID_ARG`）；
+2. 校验目标二进制存在且可执行（未安装返回 `E_NOT_FOUND`）；
+3. 若服务处于 `running`、`lockdown` 或 `waiting` 态且已配置活动配置，先通过 `uloop.process` 以目标二进制在隔离目录执行完整配置合成与 `sing-box check` 预校验——不兼容时直接拒绝并返回 `E_VALIDATE_FAILED` 及详细报错，保持原内核继续运行；
+4. 预检通过后提交 UCI `core.active_bin` 并在服务活动时平滑重载生效（触发重载时响应附带重载后的 `state`）。
 
-- **请求**：`{ "channel": "prerelease" }`
+- **请求**：`{ "bin_path": "/usr/bin/sing-box" }`
 - **响应**：
 ```json
 {
   "ok": true,
-  "channel": "prerelease",
-  "bin_path": "/etc/nimbus/bin/sing-box-prerelease",
-  "version": "1.15.0-alpha.12",
+  "bin_path": "/usr/bin/sing-box",
+  "managed": false,
+  "channel": null,
+  "release_type": "stable",
+  "version": "1.12.0",
   "reloaded": true
 }
 ```
 
 ### 5.6 `core_remove`（写）
-删除非激活槽位的已安装内核二进制以释放存储空间（若目标 `channel` 正是当前 `core.channel` 激活槽位，返回 `E_CONFLICT` 拒绝删除）。
+仅允许删除托管目录 `core.bin_dir` 下的非激活槽位二进制（`"stable"` | `"prerelease"`）以释放存储空间（若目标槽位路径正是当前 `core.active_bin`，返回 `E_CONFLICT` 拒绝删除；严禁删除任何系统内核）。
 
 - **请求**：`{ "channel": "prerelease" }`
 - **响应**：`{ "ok": true, "channel": "prerelease" }`
 
 ### 5.7 `core_settings_save`（写）
-校验并保存内核下载与存储配置（`bin_dir`、`repo`、`mirror_prefix`、`download_via_proxy`）。若修改了 `bin_dir` 且服务处于 `running`、`lockdown` 或 `waiting` 态：当新目录下已存在对应激活槽位可执行内核时自动重载服务（并附带重载后的 `state`）；若新目录尚无对应内核，返回 `core_missing: true` 提示先安装内核，不中断当前内存运行中的进程。
+校验并保存内核下载与存储配置（`bin_dir`、`repo`、`mirror_prefix`、`download_via_proxy`）。若修改了 `bin_dir`：
+- 当原 `core.active_bin` 指向旧托管目录下的 `sing-box-stable` 或 `sing-box-prerelease` 时，同步将 `core.active_bin` 映射至新 `bin_dir` 下对应槽位路径；若服务处于 `running`、`lockdown` 或 `waiting` 态，新路径存在可执行内核时自动重载服务（并附带重载后的 `state`），否则返回 `core_missing: true` 提示先安装内核（不中断当前内存运行中的进程）；
+- 当原 `core.active_bin` 指向系统预装内核时，保持 `core.active_bin` 不变且无需重载服务。
 
 - **请求**：
 ```json

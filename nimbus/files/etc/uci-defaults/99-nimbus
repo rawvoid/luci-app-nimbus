@@ -17,4 +17,45 @@ if [ -r /lib/functions.sh ]; then
 	group_exists nimbus || group_add_next nimbus >/dev/null 2>&1 || true
 fi
 
+if command -v uci >/dev/null 2>&1 && uci -q get nimbus.core >/dev/null 2>&1; then
+	active_bin=$(uci -q get nimbus.core.active_bin 2>/dev/null || true)
+	bin_dir=$(uci -q get nimbus.core.bin_dir 2>/dev/null || true)
+	[ -n "$bin_dir" ] || bin_dir='/etc/nimbus/bin'
+
+	if [ -z "$active_bin" ] && [ ! -e "${bin_dir%/}/sing-box-stable" ] && [ ! -e "${bin_dir%/}/sing-box-prerelease" ]; then
+		if command -v readlink >/dev/null 2>&1; then
+			bin_dir_real=$(readlink -f "$bin_dir" 2>/dev/null || printf '%s' "$bin_dir")
+		else
+			bin_dir_real="$bin_dir"
+		fi
+		bin_dir_real="${bin_dir_real%/}"
+
+		search_dirs="/usr/bin:/usr/sbin:/usr/local/bin:/bin"
+		if [ -n "${PATH:-}" ]; then
+			search_dirs="${search_dirs}:${PATH}"
+		fi
+
+		old_ifs=$IFS
+		IFS=:
+		for d in $search_dirs; do
+			[ -n "$d" ] || continue
+			cand="${d%/}/sing-box"
+			[ -f "$cand" ] && [ -x "$cand" ] || continue
+			if command -v readlink >/dev/null 2>&1; then
+				real_cand=$(readlink -f "$cand" 2>/dev/null || printf '%s' "$cand")
+			else
+				real_cand="$cand"
+			fi
+			[ -f "$real_cand" ] && [ -x "$real_cand" ] || continue
+			case "$real_cand" in
+				"${bin_dir_real}"/*) continue ;;
+			esac
+			uci -q set "nimbus.core.active_bin=${real_cand}"
+			uci -q commit nimbus
+			break
+		done
+		IFS=$old_ifs
+	fi
+fi
+
 exit 0

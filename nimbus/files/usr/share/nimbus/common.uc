@@ -26,6 +26,7 @@ const CACHE_LISTS_DIR = '/etc/nimbus/lists/cache';
 const BIN_DIR = '/etc/nimbus/bin';
 const CORE_STABLE_NAME = 'sing-box-stable';
 const CORE_PRERELEASE_NAME = 'sing-box-prerelease';
+const SYSTEM_CORE_DIRS = [ '/usr/bin', '/usr/sbin', '/usr/local/bin', '/bin' ];
 const DNS_BACKUP_FILE = '/etc/nimbus/dns_backup.json';
 const DNSMASQ_ACL_FILENAME = '99-nimbus-acl.conf';
 const CRONTABS_ROOT = '/etc/crontabs/root';
@@ -1185,6 +1186,17 @@ function normalize_abs_dir(raw_path) {
 	return s;
 }
 
+function normalize_abs_file(raw_path) {
+	return normalize_abs_dir(raw_path);
+}
+
+function is_path_in_dir(file_path, dir_path) {
+	if (type(file_path) != 'string' || type(dir_path) != 'string' || length(dir_path) == 0)
+		return false;
+	let prefix = (substr(dir_path, -1) == '/') ? dir_path : (dir_path + '/');
+	return (file_path == dir_path || substr(file_path, 0, length(prefix)) == prefix);
+}
+
 function resolve_core_dir(uci_cfg, opts) {
 	let options = opts || {};
 	let cand = options.bin_dir || uci_cfg?.core?.bin_dir || null;
@@ -1203,11 +1215,89 @@ function resolve_slot_bin_path(channel, uci_cfg, opts) {
 	return dir + '/' + fname;
 }
 
+function resolve_managed_slot_channel(bin_path, uci_cfg, opts) {
+	let norm = normalize_abs_file(bin_path);
+	if (!norm)
+		return null;
+	let real = fs.realpath(norm);
+	for (let ch in [ 'stable', 'prerelease' ]) {
+		let sp = resolve_slot_bin_path(ch, uci_cfg, opts);
+		if (norm == sp)
+			return ch;
+		if (real) {
+			let sr = fs.realpath(sp);
+			if (sr && real == sr)
+				return ch;
+		}
+	}
+	return null;
+}
+
+function discover_system_cores(uci_cfg, opts) {
+	let options = opts || {};
+	let dirs = [];
+	let seen_dirs = {};
+
+	function add_dir(raw_d) {
+		let nd = normalize_abs_dir(raw_d);
+		if (!nd || exists(seen_dirs, nd))
+			return;
+		seen_dirs[nd] = true;
+		push(dirs, nd);
+	}
+
+	if (type(options.system_core_dirs) == 'array') {
+		for (let d in options.system_core_dirs)
+			add_dir(d);
+	} else {
+		for (let d in SYSTEM_CORE_DIRS)
+			add_dir(d);
+		let env_path = options.env_path ?? getenv('PATH') ?? '';
+		if (type(env_path) == 'string' && length(env_path) > 0) {
+			for (let d in split(env_path, ':'))
+				add_dir(d);
+		}
+	}
+
+	let managed_dir = resolve_core_dir(uci_cfg, options);
+	let managed_dir_real = fs.realpath(managed_dir) || managed_dir;
+	let out = [];
+	let seen_paths = {};
+	let seen_inodes = {};
+
+	for (let d in dirs) {
+		let cand = d + '/sing-box';
+		let st = fs.stat(cand);
+		if (!st || st.type != 'file' || !fs.access(cand, 'x'))
+			continue;
+		let canon = fs.realpath(cand) || cand;
+		let norm_canon = normalize_abs_file(canon) || canon;
+		if (is_path_in_dir(norm_canon, managed_dir) || is_path_in_dir(norm_canon, managed_dir_real))
+			continue;
+		if (exists(seen_paths, norm_canon))
+			continue;
+		let dev_key = (st.dev != null && st.ino != null) ? sprintf('%d:%d', st.dev, st.ino) : null;
+		if (dev_key && exists(seen_inodes, dev_key))
+			continue;
+		seen_paths[norm_canon] = true;
+		if (dev_key)
+			seen_inodes[dev_key] = true;
+		push(out, norm_canon);
+	}
+
+	return out;
+}
+
 function resolve_active_core_bin(uci_cfg, opts) {
 	let options = opts || {};
 	if (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
-		return trim(options.bin_path);
-	return resolve_slot_bin_path(options.channel ?? uci_cfg?.core?.channel, uci_cfg, options);
+		return normalize_abs_file(options.bin_path) || trim(options.bin_path);
+	if (type(options.channel) == 'string' && length(trim(options.channel)) > 0)
+		return resolve_slot_bin_path(options.channel, uci_cfg, options);
+	let active = uci_cfg?.core?.active_bin;
+	if (type(active) != 'string' || length(trim(active)) == 0)
+		return null;
+	return normalize_abs_file(active);
 }
 
 function has_kernel_ipv6(opts) {
@@ -1271,6 +1361,7 @@ export {
 	BIN_DIR,
 	CORE_STABLE_NAME,
 	CORE_PRERELEASE_NAME,
+	SYSTEM_CORE_DIRS,
 	DNS_BACKUP_FILE,
 	DNSMASQ_ACL_FILENAME,
 	CRONTABS_ROOT,
@@ -1363,8 +1454,11 @@ export {
 	read_pid_gid,
 	normalize_core_channel,
 	normalize_abs_dir,
+	normalize_abs_file,
 	resolve_core_dir,
 	resolve_slot_bin_path,
+	resolve_managed_slot_channel,
+	discover_system_cores,
 	resolve_active_core_bin,
 	has_kernel_ipv6,
 	log_msg

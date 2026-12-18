@@ -96,6 +96,16 @@ function has_explicit_bin_override(opts) {
 	return (type(opts?.bin_path) == 'string' && length(trim(opts.bin_path)) > 0);
 }
 
+function same_bin_path(a, b) {
+	if (type(a) != 'string' || type(b) != 'string' || length(a) == 0 || length(b) == 0)
+		return false;
+	if (a == b)
+		return true;
+	let ra = fs.realpath(a);
+	let rb = fs.realpath(b);
+	return (ra != null && rb != null && ra == rb);
+}
+
 function resolve_channel_bin_path(channel, uci_cfg, opts) {
 	if (has_explicit_bin_override(opts))
 		return trim(opts.bin_path);
@@ -559,12 +569,37 @@ function probe_slot_info(slot_channel, bin_path, is_active) {
 	let ver_res = is_exec ? cb.probe_core_version(bin_path) : { ok: false };
 
 	return {
+		managed: true,
 		channel: slot_channel,
 		active: (is_active === true),
+		deletable: (exists_bin && is_active !== true),
 		exists: exists_bin,
 		executable: is_exec,
 		bin_path: bin_path,
 		version: ver_res.ok ? ver_res.version : null,
+		release_type: ver_res.ok ? (ver_res.release_type || 'unknown') : null,
+		environment: ver_res.ok ? (ver_res.environment || null) : null,
+		revision: ver_res.ok ? (ver_res.revision || null) : null,
+		size_bytes: exists_bin ? st.size : 0,
+		mtime: exists_bin ? st.mtime : null
+	};
+}
+
+function probe_system_core_info(bin_path, active_bin) {
+	let st = fs.stat(bin_path);
+	let exists_bin = (st != null && st.type == 'file');
+	let is_exec = (exists_bin && fs.access(bin_path, 'x'));
+	let ver_res = is_exec ? cb.probe_core_version(bin_path) : { ok: false };
+
+	return {
+		managed: false,
+		deletable: false,
+		active: same_bin_path(bin_path, active_bin),
+		exists: exists_bin,
+		executable: is_exec,
+		bin_path: bin_path,
+		version: ver_res.ok ? ver_res.version : null,
+		release_type: ver_res.ok ? (ver_res.release_type || 'unknown') : null,
 		environment: ver_res.ok ? (ver_res.environment || null) : null,
 		revision: ver_res.ok ? (ver_res.revision || null) : null,
 		size_bytes: exists_bin ? st.size : 0,
@@ -582,29 +617,33 @@ function get_core_info(uci_cfg, opts) {
 
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let c = uci_data?.core || {};
-	let active_channel = common.normalize_core_channel(options.channel ?? c.channel);
+	let active_bin = common.resolve_active_core_bin(uci_data, options);
+	let active_st = active_bin ? fs.stat(active_bin) : null;
+	let active_missing = (active_bin != null && !(active_st != null && active_st.type == 'file' && fs.access(active_bin, 'x')));
 	let bin_dir = common.resolve_core_dir(uci_data, options);
 	let arch = detect_arch(options);
 	let has_override = has_explicit_bin_override(options);
 
-	let stable_path = (has_override && active_channel == 'stable')
-		? trim(options.bin_path)
-		: common.resolve_slot_bin_path('stable', uci_data, options);
-	let prerelease_path = (has_override && active_channel == 'prerelease')
-		? trim(options.bin_path)
-		: common.resolve_slot_bin_path('prerelease', uci_data, options);
+	let stable_path = common.resolve_slot_bin_path('stable', uci_data, options);
+	let prerelease_path = common.resolve_slot_bin_path('prerelease', uci_data, options);
 
-	let stable_slot = probe_slot_info('stable', stable_path, active_channel == 'stable');
-	let prerelease_slot = probe_slot_info('prerelease', prerelease_path, active_channel == 'prerelease');
-	let active_slot = (active_channel == 'prerelease') ? prerelease_slot : stable_slot;
+	let stable_slot = probe_slot_info('stable', stable_path, same_bin_path(stable_path, active_bin));
+	let prerelease_slot = probe_slot_info('prerelease', prerelease_path, same_bin_path(prerelease_path, active_bin));
+
+	let sys_paths = common.discover_system_cores(uci_data, options);
+	let system_cores = [];
+	for (let sp in sys_paths)
+		push(system_cores, probe_system_core_info(sp, active_bin));
+
 	let disk = get_disk_info(
-		active_slot.bin_path,
+		has_override ? trim(options.bin_path) : bin_dir,
 		has_override ? options : { ...options, target_dir: bin_dir }
 	);
 
 	return {
 		ok: true,
-		active_channel: active_channel,
+		active_bin: active_bin,
+		active_missing: active_missing,
 		settings: {
 			bin_dir: bin_dir,
 			repo: trim('' + (c.repo || DEFAULT_REPO)),
@@ -618,6 +657,7 @@ function get_core_info(uci_cfg, opts) {
 			abi: arch.abi || 'musl',
 			preferred_suffix: arch.preferred_suffix
 		},
+		system_cores: system_cores,
 		slots: {
 			stable: stable_slot,
 			prerelease: prerelease_slot
@@ -1122,17 +1162,6 @@ function install_core(opts) {
 	let options = opts || {};
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let source = trim('' + (options.source || 'github'));
-	let active_channel = common.normalize_core_channel(uci_data?.core?.channel);
-	let target_channel = common.normalize_core_channel(options.channel ?? active_channel);
-	let has_override = has_explicit_bin_override(options);
-	let bin_path = resolve_channel_bin_path(target_channel, uci_data, options);
-	let is_active_target = has_override || (target_channel == active_channel);
-	let work_dir = options.work_dir || DEFAULT_WORK_DIR;
-	let task_opts = {
-		...options,
-		task_channel: target_channel
-	};
-
 	if (source != 'github' && source != 'upload') {
 		return {
 			ok: false,
@@ -1140,6 +1169,34 @@ function install_core(opts) {
 			error: sprintf('unsupported core installation source "%s" in v1.0', source)
 		};
 	}
+
+	let raw_ch = (type(options.channel) == 'string') ? lc(trim(options.channel)) : '';
+	if (source == 'github') {
+		if (raw_ch != 'stable' && raw_ch != 'prerelease') {
+			return {
+				ok: false,
+				code: common.ERR_INVALID_ARG,
+				error: 'channel must be "stable" or "prerelease" for GitHub installation'
+			};
+		}
+	} else if (length(raw_ch) > 0 && raw_ch != 'auto' && raw_ch != 'stable' && raw_ch != 'prerelease') {
+		return {
+			ok: false,
+			code: common.ERR_INVALID_ARG,
+			error: 'channel must be empty, "auto", "stable", or "prerelease"'
+		};
+	}
+
+	let target_channel = (raw_ch == 'stable' || raw_ch == 'prerelease') ? raw_ch : null;
+	let has_override = has_explicit_bin_override(options);
+	let bin_path = target_channel
+		? resolve_channel_bin_path(target_channel, uci_data, options)
+		: (has_override ? trim(options.bin_path) : null);
+	let work_dir = options.work_dir || DEFAULT_WORK_DIR;
+	let task_opts = {
+		...options,
+		task_channel: target_channel
+	};
 
 	remove_tree(work_dir);
 	if (!common.ensure_dir(work_dir, 0700)) {
@@ -1292,16 +1349,29 @@ function install_core(opts) {
 	if (!bin_st || bin_st.size <= 0)
 		return fail_install(common.ERR_VALIDATE_FAILED, 'extracted sing-box binary is empty');
 
-	let sp2 = check_post_extract_space(bin_st.size, bin_path, options);
-	if (!sp2.ok)
-		return fail_install(sp2.code, sp2.error);
-
 	if (!fs.chmod(tmp_bin, 0755))
 		return fail_install(common.ERR_INTERNAL, 'failed to chmod 0755 extracted sing-box binary');
 
 	let ver = cb.probe_core_version(tmp_bin);
 	if (!ver.ok)
 		return fail_install(common.ERR_VALIDATE_FAILED, ver.error || 'extracted sing-box binary failed version check');
+
+	let rel_type = ver.release_type || 'unknown';
+	if (!target_channel) {
+		target_channel = (rel_type == 'prerelease') ? 'prerelease' : 'stable';
+		task_opts = {
+			...options,
+			task_channel: target_channel
+		};
+	}
+	if (!bin_path)
+		bin_path = resolve_channel_bin_path(target_channel, uci_data, options);
+
+	let sp2 = check_post_extract_space(bin_st.size, bin_path, options);
+	if (!sp2.ok)
+		return fail_install(sp2.code, sp2.error);
+
+	let is_active_target = has_override || same_bin_path(bin_path, common.resolve_active_core_bin(uci_data, options));
 
 	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, task_opts);
 	let install_lock = null;
@@ -1347,7 +1417,9 @@ function install_core(opts) {
 				let prev_core = (type(latest_st.core) == 'object') ? latest_st.core : {};
 				latest_st.core = {
 					...prev_core,
+					managed: true,
 					channel: target_channel,
+					release_type: rel_type,
 					bin_path: bin_path,
 					version: ver.version,
 					bin_sha256: reload_attempted ? (prev_core.bin_sha256 ?? null) : null,
@@ -1366,6 +1438,7 @@ function install_core(opts) {
 	return {
 		ok: true,
 		channel: target_channel,
+		release_type: rel_type,
 		source: source,
 		bin_path: bin_path,
 		installed_version: ver.version,
@@ -1373,25 +1446,48 @@ function install_core(opts) {
 	};
 }
 
-function precheck_switch_core(channel, opts) {
+function precheck_switch_core(bin_path, opts) {
 	let options = opts || {};
-	let raw_ch = lc(trim('' + (channel || '')));
-	if (raw_ch != 'stable' && raw_ch != 'prerelease') {
+	let norm = common.normalize_abs_file(bin_path);
+	if (!norm) {
 		return {
 			ok: false,
 			code: common.ERR_INVALID_ARG,
-			error: 'channel must be "stable" or "prerelease"'
+			error: 'bin_path must be a valid absolute file path'
 		};
 	}
 
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let target_bin = resolve_channel_bin_path(raw_ch, uci_data, options);
+	let slot_ch = common.resolve_managed_slot_channel(norm, uci_data, options);
+	let target_bin = null;
+	if (slot_ch) {
+		target_bin = norm;
+	} else if (has_explicit_bin_override(options) && same_bin_path(norm, trim(options.bin_path))) {
+		target_bin = norm;
+	} else {
+		let sys_paths = common.discover_system_cores(uci_data, options);
+		for (let sp in sys_paths) {
+			if (same_bin_path(norm, sp)) {
+				target_bin = sp;
+				break;
+			}
+		}
+	}
+
+	if (!target_bin) {
+		return {
+			ok: false,
+			code: common.ERR_INVALID_ARG,
+			error: sprintf('bin_path "%s" is neither a managed core slot nor a discovered system sing-box binary', norm)
+		};
+	}
+
 	let st = fs.stat(target_bin);
 	if (!st || st.type != 'file' || !fs.access(target_bin, 'x')) {
 		return {
 			ok: false,
 			code: common.ERR_NOT_FOUND,
-			error: sprintf('sing-box %s binary is not installed (%s)', raw_ch, target_bin)
+			error: sprintf('sing-box binary is not installed or not executable (%s)', target_bin)
 		};
 	}
 
@@ -1426,8 +1522,10 @@ function precheck_switch_core(channel, opts) {
 
 	return {
 		ok: true,
-		channel: raw_ch,
 		bin_path: target_bin,
+		managed: (slot_ch != null),
+		channel: slot_ch,
+		release_type: ver.release_type || 'unknown',
 		version: ver.version,
 		bin_size: st.size,
 		bin_mtime: st.mtime,

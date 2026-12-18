@@ -481,9 +481,22 @@ function run_cmd_capture(argv, timeout_ms) {
 	return { rc: rc, output: trim(output) };
 }
 
+function classify_core_release_type(version) {
+	if (type(version) != 'string' || length(trim(version)) == 0)
+		return 'unknown';
+	let v = trim(version);
+	if ((substr(v, 0, 1) == 'v' || substr(v, 0, 1) == 'V') && match(substr(v, 1), /^[0-9]/))
+		v = substr(v, 1);
+	if (match(v, /^[0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?$/))
+		return 'stable';
+	if (match(v, /^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+(\+[0-9A-Za-z.-]+)?$/))
+		return 'prerelease';
+	return 'unknown';
+}
+
 function probe_core_version(bin_path) {
 	if (type(bin_path) != 'string' || length(bin_path) == 0)
-		return fail(common.ERR_INVALID_ARG, 'sing-box bin_path is empty');
+		return fail(common.ERR_NOT_FOUND, 'No active sing-box core configured; please select or install one in Core Management');
 
 	let st = fs.stat(bin_path);
 	if (!st || st.type != 'file' || !fs.access(bin_path, 'x'))
@@ -507,6 +520,7 @@ function probe_core_version(bin_path) {
 	return {
 		ok: true,
 		version: ver,
+		release_type: classify_core_release_type(ver),
 		environment: m_env ? trim(m_env[1]) : null,
 		revision: m_rev ? trim(m_rev[1]) : null
 	};
@@ -1291,6 +1305,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		config: cfg,
 		context: {
 			core_version: options.core_version || null,
+			core_release_type: options.core_release_type || null,
 			proxy_local: proxy_local,
 			effective_outbound_mark: effective_outbound_mark,
 			effective_redirect_port: effective_redirect_port,
@@ -1313,7 +1328,9 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 }
 
 function run_singbox_check(bin_path, config_path, check_dir) {
-	if (type(bin_path) != 'string' || length(bin_path) == 0 || !fs.access(bin_path, 'x'))
+	if (type(bin_path) != 'string' || length(bin_path) == 0)
+		return fail(common.ERR_NOT_FOUND, 'No active sing-box core configured; please select or install one in Core Management');
+	if (!fs.access(bin_path, 'x'))
 		return fail(common.ERR_NOT_FOUND, sprintf('sing-box binary not found or not executable: %s', '' + bin_path));
 
 	let cdir = check_dir || common.CHECK_DIR;
@@ -1340,6 +1357,7 @@ function build_config(opts) {
 	let skip_check = (options.skip_check === true);
 
 	let core_version = options.core_version || null;
+	let core_release_type = options.core_release_type || null;
 	if (!skip_check || !core_version) {
 		let ver = probe_core_version(bin_path);
 		if (!ver.ok) {
@@ -1347,6 +1365,7 @@ function build_config(opts) {
 				return ver;
 		} else {
 			core_version = ver.version;
+			core_release_type = ver.release_type;
 		}
 	}
 
@@ -1414,6 +1433,7 @@ function build_config(opts) {
 
 	let tr = transform_config(raw_cfg, uci_cfg, {
 		core_version: core_version,
+		core_release_type: core_release_type,
 		uci_confdir: options.uci_confdir,
 		uci_savedir: options.uci_savedir,
 		wan_dns_servers: options.wan_dns_servers,
@@ -1508,6 +1528,7 @@ function build_config(opts) {
 }
 
 export {
+	classify_core_release_type,
 	probe_core_version,
 	resolve_wan_upstream_dns,
 	extract_fakeip,

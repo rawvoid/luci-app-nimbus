@@ -166,9 +166,15 @@ return view.extend({
 					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'settings') }, _('Go to Settings'))
 				]));
 			}
-			if (!core.installed) {
+			if (!core.bin_path) {
 				missing.push(E('li', {}, [
-					E('span', {}, _('sing-box core binary is not installed yet.')),
+					E('span', {}, _('No active sing-box core is configured yet.')),
+					' ',
+					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'core') }, _('Go to Core Management'))
+				]));
+			} else if (!core.installed) {
+				missing.push(E('li', {}, [
+					E('span', {}, _('Configured sing-box core binary (%s) is missing or not executable.').format(core.bin_path)),
 					' ',
 					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'core') }, _('Go to Core Management'))
 				]));
@@ -411,18 +417,40 @@ return view.extend({
 				];
 			}
 
-			var coreChannelLabel = (core.channel === 'prerelease') ? _('Prerelease') : _('Stable');
-			var coreContent = core.installed
-				? [
-					E('a', { 'href': coreUrl }, '%s [%s]'.format(core.version || _('unknown'), coreChannelLabel)),
+			var coreOriginLabel = core.managed ? _('Managed') : _('System');
+			var coreReleaseLabel;
+			if (core.managed) {
+				coreReleaseLabel = (core.channel === 'prerelease') ? _('Prerelease') : _('Stable');
+			} else if (core.release_type === 'prerelease') {
+				coreReleaseLabel = _('Prerelease');
+			} else if (core.release_type === 'stable') {
+				coreReleaseLabel = _('Stable');
+			} else {
+				coreReleaseLabel = _('Unknown');
+			}
+			var coreTagLabel = '%s · %s'.format(coreOriginLabel, coreReleaseLabel);
+			var coreContent;
+			if (core.installed) {
+				coreContent = [
+					E('a', { 'href': coreUrl }, '%s [%s]'.format(core.version || _('unknown'), coreTagLabel)),
 					' ',
 					E('code', { 'style': 'word-break:break-all;' }, core.bin_path || '-')
-				]
-				: [
-					E('em', {}, _('Not installed')),
+				];
+			} else if (core.bin_path) {
+				coreContent = [
+					E('span', { 'class': 'label warning' }, _('Missing')),
+					' ',
+					E('code', { 'style': 'word-break:break-all;' }, core.bin_path),
 					' — ',
 					E('a', { 'href': coreUrl }, _('Go to Core Management'))
 				];
+			} else {
+				coreContent = [
+					E('em', {}, _('Not configured')),
+					' — ',
+					E('a', { 'href': coreUrl }, _('Go to Core Management'))
+				];
+			}
 
 			var accessContent;
 			if (acc.enabled === false) {

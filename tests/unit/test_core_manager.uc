@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as cb from 'config_builder';
 import * as cm from 'core_manager';
 
 let passed = 0;
@@ -145,6 +146,7 @@ check(common.write_state({ state: 'running', warnings: [], last_error: null }, s
 // 4a. Test SHA256 mismatch aborts installation without creating target_bin
 let bad_sha_res = cm.install_core({
 	source: 'github',
+	channel: 'stable',
 	bin_path: target_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
@@ -170,6 +172,7 @@ check(cm.get_task_status({ task_file: task_file }).state == 'failed',
 let reloaded = false;
 let gh_ok_res = cm.install_core({
 	source: 'github',
+	channel: 'stable',
 	bin_path: target_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
@@ -241,19 +244,32 @@ check(bad_src.ok === false && bad_src.code == common.ERR_INVALID_ARG,
 	'v1.0 install_core only accepts "github" and "upload" sources');
 
 // 7. Verify get_core_info
-let info = cm.get_core_info(null, {
+let info_bin_dir = work_dir + '/info_bin_dir';
+check(common.ensure_dir(info_bin_dir, 0755) &&
+	system([ '/bin/cp', '-f', target_bin, info_bin_dir + '/sing-box-stable' ]) == 0,
+	'seed info_bin_dir/sing-box-stable');
+let info_uci = {
+	core: {
+		bin_dir: info_bin_dir,
+		active_bin: info_bin_dir + '/sing-box-stable'
+	}
+};
+let info = cm.get_core_info(info_uci, {
 	openwrt_arch: 'x86_64',
-	bin_path: target_bin,
+	system_core_dirs: [],
 	tmp_free_kb: 120000,
 	target_free_kb: 80000
 });
 check(info.ok === true &&
+	info.active_bin == info_bin_dir + '/sing-box-stable' &&
+	info.active_missing === false &&
 	info.arch.target == 'amd64' &&
 	info.slots?.stable?.exists === true &&
 	info.slots?.stable?.executable === true &&
 	info.slots?.stable?.version == '1.14.4' &&
+	info.slots?.stable?.active === true &&
 	info.disk.tmp_free_kb == 120000,
-	'get_core_info returns architecture, slot binary version, and disk free space');
+	'get_core_info returns architecture, active_bin, slot binary version, and disk free space');
 
 // 8. Regression test: post-reload state.json preservation (no stale clobber & no lock held across reload)
 let lock_file = work_dir + '/nimbus.lock';
@@ -272,6 +288,7 @@ check(common.write_state({
 let lock_free_during_reload_fail = false;
 let reg_fail_reload = cm.install_core({
 	source: 'github',
+	channel: 'stable',
 	bin_path: reg_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
@@ -332,6 +349,7 @@ check(common.write_state({
 
 let reg_ok_reload = cm.install_core({
 	source: 'github',
+	channel: 'stable',
 	bin_path: reg_bin,
 	work_dir: dl_work_dir,
 	task_file: task_file,
@@ -418,7 +436,7 @@ let dual_uci = {
 		'.type': 'core',
 		'.name': 'core',
 		bin_dir: dual_dir,
-		channel: 'stable',
+		active_bin: dual_dir + '/sing-box-stable',
 		repo: 'SagerNet/sing-box'
 	}
 };
@@ -498,16 +516,18 @@ check(inst_stable_active.ok === true && inst_stable_active.reloaded === true &&
 
 let dual_info = cm.get_core_info(dual_uci, {
 	openwrt_arch: 'aarch64_cortex-a53',
+	system_core_dirs: [],
 	tmp_free_kb: 100000,
 	target_free_kb: 90000
 });
 check(dual_info.ok === true &&
-	dual_info.active_channel == 'stable' &&
+	dual_info.active_bin == dual_dir + '/sing-box-stable' &&
+	dual_info.active_missing === false &&
 	dual_info.slots?.stable?.version == '1.14.4' &&
 	dual_info.slots?.stable?.active === true &&
 	dual_info.slots?.prerelease?.version == '1.15.0-alpha.14' &&
 	dual_info.slots?.prerelease?.active === false,
-	'get_core_info reports both stable and prerelease slots with exact versions');
+	'get_core_info reports both stable and prerelease slots with exact versions and active_bin');
 
 let chk_all = cm.check_update(dual_uci, {
 	channel: 'all',
@@ -623,5 +643,149 @@ check(chk_to.ok === false &&
 	chk_to.code == common.ERR_NETWORK &&
 	index(chk_to.error, 'timed out') >= 0,
 	'check_update(channel="all") fails fast with E_NETWORK on curl timeout without issuing a second request');
+
+// 11. System core auto-discovery, release_type classification, upload auto-routing, and precheck_switch_core
+check(cb.classify_core_release_type('1.14.4') == 'stable' &&
+	cb.classify_core_release_type('1.14.4+build.1') == 'stable' &&
+	cb.classify_core_release_type('1.15.0-alpha.14') == 'prerelease' &&
+	cb.classify_core_release_type('1.15.0-beta.2+git123') == 'prerelease' &&
+	cb.classify_core_release_type('custom-dev') == 'unknown' &&
+	cb.classify_core_release_type(null) == 'unknown',
+	'classify_core_release_type classifies stable, prerelease, and unknown version strings');
+
+let sys_dir = work_dir + '/sys_core_dir';
+check(common.ensure_dir(sys_dir, 0755), 'create sys_core_dir');
+let sys_bin = sys_dir + '/sing-box';
+check(common.atomic_write(sys_bin,
+	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version 1.14.2\\n"\n\texit 0\nfi\nexit 0\n',
+	0755), 'create mock system sing-box');
+let sys_canon = fs.realpath(sys_bin);
+
+let empty_active_uci = {
+	core: {
+		bin_dir: dual_dir,
+		active_bin: ''
+	}
+};
+let info_empty_active = cm.get_core_info(empty_active_uci, {
+	openwrt_arch: 'aarch64_cortex-a53',
+	system_core_dirs: [ sys_dir ],
+	tmp_free_kb: 100000,
+	target_free_kb: 90000
+});
+check(info_empty_active.ok === true &&
+	info_empty_active.active_bin == '' &&
+	info_empty_active.active_missing === true &&
+	length(info_empty_active.system_cores) == 1 &&
+	info_empty_active.system_cores[0].bin_path == sys_canon &&
+	info_empty_active.system_cores[0].version == '1.14.2' &&
+	info_empty_active.system_cores[0].release_type == 'stable' &&
+	info_empty_active.system_cores[0].active === false,
+	'get_core_info discovers system cores and flags active_missing=true when active_bin is empty');
+
+let sys_active_uci = {
+	core: {
+		bin_dir: dual_dir,
+		active_bin: sys_canon
+	}
+};
+let info_sys_active = cm.get_core_info(sys_active_uci, {
+	openwrt_arch: 'aarch64_cortex-a53',
+	system_core_dirs: [ sys_dir ],
+	tmp_free_kb: 100000,
+	target_free_kb: 90000
+});
+check(info_sys_active.ok === true &&
+	info_sys_active.active_bin == sys_canon &&
+	info_sys_active.active_missing === false &&
+	info_sys_active.system_cores[0].active === true &&
+	info_sys_active.slots?.stable?.active === false &&
+	info_sys_active.slots?.prerelease?.active === false,
+	'get_core_info marks matching system core active and managed slots inactive');
+
+// Auto-routed upload (no channel passed): prerelease -> sing-box-prerelease, stable/unknown -> sing-box-stable
+let auto_dir = work_dir + '/auto_upload_bin';
+let auto_uci = {
+	core: {
+		bin_dir: auto_dir,
+		active_bin: auto_dir + '/sing-box-stable'
+	}
+};
+let auto_reload_count = 0;
+check(system([ '/bin/cp', '-f', pre_tgz, common.UPLOAD_BIN_PATH ]) == 0, 'stage prerelease upload');
+let auto_up_pre = cm.install_core({
+	uci: auto_uci,
+	source: 'upload',
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	on_reload: () => { auto_reload_count++; return true; }
+});
+check(auto_up_pre.ok === true &&
+	auto_up_pre.channel == 'prerelease' &&
+	auto_up_pre.release_type == 'prerelease' &&
+	auto_up_pre.bin_path == auto_dir + '/sing-box-prerelease' &&
+	auto_up_pre.reloaded === false &&
+	auto_reload_count == 0 &&
+	fs.stat(auto_dir + '/sing-box-prerelease') != null,
+	'upload without channel auto-routes prerelease binary to sing-box-prerelease without reloading inactive slot');
+
+check(common.atomic_write(common.UPLOAD_BIN_PATH,
+	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version custom-dev\\n"\n\texit 0\nfi\nexit 0\n',
+	0755), 'stage unknown-version upload');
+let auto_up_unk = cm.install_core({
+	uci: auto_uci,
+	source: 'upload',
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	on_reload: () => { auto_reload_count++; return true; }
+});
+check(auto_up_unk.ok === true &&
+	auto_up_unk.channel == 'stable' &&
+	auto_up_unk.release_type == 'unknown' &&
+	auto_up_unk.bin_path == auto_dir + '/sing-box-stable' &&
+	auto_up_unk.reloaded === true &&
+	auto_reload_count == 1,
+	'upload without channel routes unknown version string to sing-box-stable and reloads active slot');
+
+// precheck_switch_core accepts managed slot and discovered system core, rejects arbitrary unmanaged paths
+let sw_sys = cm.precheck_switch_core(sys_canon, {
+	uci: dual_uci,
+	system_core_dirs: [ sys_dir ],
+	state_file: dual_state
+});
+check(sw_sys.ok === true &&
+	sw_sys.bin_path == sys_canon &&
+	sw_sys.managed === false &&
+	sw_sys.channel == null &&
+	sw_sys.release_type == 'stable' &&
+	sw_sys.version == '1.14.2',
+	'precheck_switch_core accepts discovered system sing-box binary');
+
+let sw_managed = cm.precheck_switch_core(dual_dir + '/sing-box-prerelease', {
+	uci: dual_uci,
+	system_core_dirs: [ sys_dir ],
+	state_file: dual_state
+});
+check(sw_managed.ok === true &&
+	sw_managed.managed === true &&
+	sw_managed.channel == 'prerelease' &&
+	sw_managed.release_type == 'prerelease',
+	'precheck_switch_core accepts managed slot path');
+
+let sw_arbitrary = cm.precheck_switch_core(work_dir + '/etc_nimbus_bin/sing-box', {
+	uci: dual_uci,
+	system_core_dirs: [ sys_dir ],
+	state_file: dual_state
+});
+check(sw_arbitrary.ok === false && sw_arbitrary.code == common.ERR_INVALID_ARG,
+	'precheck_switch_core rejects arbitrary unmanaged binary path outside system_cores and managed slots');
 
 printf('test_core_manager.uc: %d assertions passed\n', passed);

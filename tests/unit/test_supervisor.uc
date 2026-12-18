@@ -670,7 +670,7 @@ let uci_sb_dom =
 	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
 	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
 	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\toption singbox_dns_port '5353'\n\n" +
-	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption active_bin '/etc/nimbus/bin/sing-box-stable'\n\n" +
 	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 	"config access_rule 'r_ad'\n\toption name 'Ads'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";
@@ -720,7 +720,7 @@ function write_dom_flush_uci(r_keep_dom, r_mut_doms, dns_mode_val) {
 		"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
 		"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
 		"config dns 'dns'\n\toption mode '" + dns_mode_val + "'\n\toption singbox_dns_port '5353'\n\n" +
-		"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
+		"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption active_bin '/etc/nimbus/bin/sing-box-stable'\n\n" +
 		"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
 		"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 		"config access_rule 'r_keep'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains '" + r_keep_dom + "'\n\toption policy 'bypass'\n\n" +
@@ -801,7 +801,7 @@ let wait_uci_fc =
 	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_loc'\n\n" +
 	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
 	"config dns 'dns'\n\toption mode 'none'\n\toption singbox_dns_port '5353'\n\n" +
-	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption active_bin '/etc/nimbus/bin/sing-box-stable'\n\n" +
 	"config profile 'p_loc'\n\toption name 'LocalDNS'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'local_dns_profile.json'\n";
 check(common.atomic_write(conf_dir + '/nimbus', wait_uci_fc, 0644), 'write waiting test UCI (fail_open=0)');
 common.atomic_write(wait_resolv, '# empty\n', 0644);
@@ -961,7 +961,7 @@ let no_byp_uci =
 	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption proxy_local '1'\n\toption active_profile 'p_mod'\n\n" +
 	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
 	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\toption singbox_dns_port '5353'\n\n" +
-	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption channel 'stable'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption active_bin '/etc/nimbus/bin/sing-box-stable'\n\n" +
 	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\n" +
 	"config access_rule 'r_ad'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";
@@ -1298,5 +1298,39 @@ uloop.run();
 check(backoff_signaled === true && backoff_exit_code == 0 &&
 	trim(fs.readfile(backoff_pid_file) || '') == self_pid,
 	'SIGTERM during retry backoff (child_pid == null) exits cleanly and preserves newer instance sing-box.pid');
+
+// 18. Strict fail-fast when core.active_bin is empty (no implicit fallback to system or managed binaries)
+let empty_core_dir = work_dir + '/empty_active_bin';
+check(common.ensure_dir(empty_core_dir, 0755), 'create empty_core_dir');
+let uci_empty_active =
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_mod'\n\n" +
+	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\toption singbox_dns_port '5353'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption active_bin ''\n\n" +
+	"config profile 'p_mod'\n\toption name 'Modern'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'v114_modern.json'\n";
+check(common.atomic_write(conf_dir + '/nimbus', uci_empty_active, 0644), 'write uci with empty core.active_bin');
+let empty_core_env = {
+	...wait_env,
+	NIMBUS_BIN_PATH: '',
+	NIMBUS_WORK_DIR: empty_core_dir,
+	NIMBUS_RUNTIME_DIR: empty_core_dir,
+	NIMBUS_STATE_FILE: empty_core_dir + '/state.json',
+	NIMBUS_PID_FILE: empty_core_dir + '/sing-box.pid',
+	NIMBUS_LOCK_FILE: empty_core_dir + '/nimbus.lock',
+	NIMBUS_CONFIG_FILE: empty_core_dir + '/config.json',
+	NIMBUS_RULES_FILE: empty_core_dir + '/rules.nft',
+	NIMBUS_LIST_SETS_FILE: empty_core_dir + '/list_sets.nft',
+	NIMBUS_WAN_SETS_FILE: empty_core_dir + '/wan_sets.nft',
+	NIMBUS_LOG_FILE: empty_core_dir + '/nimbus.log',
+	NIMBUS_CHECK_DIR: empty_core_dir + '/check',
+	NIMBUS_DNS_BACKUP_FILE: empty_core_dir + '/dns_backup.json',
+	NIMBUS_PROFILE_PATH: fixture_profile
+};
+check(run_sup_cmd('--prepare-start', empty_core_env) == 1,
+	'--prepare-start fails fast (exit 1) when core.active_bin is empty');
+let st_empty_core = common.read_state(empty_core_env.NIMBUS_STATE_FILE);
+check(st_empty_core?.state == 'lockdown' &&
+	index(st_empty_core?.last_error || '', 'Core Management') >= 0,
+	'--prepare-start with empty core.active_bin records Core Management guidance error without fallback');
 
 printf('test_supervisor.uc: %d assertions passed\n', passed);

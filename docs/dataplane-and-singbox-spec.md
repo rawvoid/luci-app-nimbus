@@ -643,27 +643,37 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 | `riscv64_*` | `riscv64` |
 | `loongarch64*` | `loong64` |
 
-### 7.2 双槽位存储、GitHub Release 查询与安全切换流水线
+### 7.2 托管双槽位、系统内核自动发现与安全切换流水线
 
-1. **双槽位二进制管理**：
-   - 统一以 `core.bin_dir`（默认 `/etc/nimbus/bin`）为存储目录，独立维护 `<bin_dir>/sing-box-stable`（正式版）与 `<bin_dir>/sing-box-prerelease`（预发布版），由 `core.channel`（`'stable'` | `'prerelease'`）指定当前激活槽位。
-2. **版本查询**：
+1. **统一单字段激活模型（`core.active_bin`）与严格 Fail-Fast**：
+   - 托管目录 `core.bin_dir`（默认 `/etc/nimbus/bin`）下独立维护 `<bin_dir>/sing-box-stable`（托管正式版）与 `<bin_dir>/sing-box-prerelease`（托管预发布版）两个槽位；当前生效二进制由唯一 UCI 字段 `core.active_bin` 指定。
+   - **首次安装初始化（`uci-defaults/99-nimbus`）**：仅在包初始化阶段，若 `core.active_bin` 为空且 `<bin_dir>/sing-box-stable` 与 `<bin_dir>/sing-box-prerelease` 均不存在，扫描标准系统目录并自动将首个有效的规范路径（`realpath`）写入 `core.active_bin`。
+   - **运行期严格 Fail-Fast**：`resolve_active_core_bin()` 仅信任 `core.active_bin`，**严禁隐式回退**到系统内核或其他槽位；当 `active_bin` 为空或指向不存在/不可执行文件时直接报错并引导用户前往 Core 页面选择或安装内核。
+2. **系统预装 `sing-box` 自动发现与只读保护**：
+   - 自动扫描标准目录（`/usr/bin`、`/usr/sbin`、`/usr/local/bin`、`/bin`）及环境变量 `$PATH` 中的目录查找 `sing-box`（不做全盘递归扫描）；
+   - 跟随符号链接做 `stat` 校验（须为存在的普通文件且具备可执行权限，自动过滤断链）；经 `realpath` 规范化后，排除所有位于 `realpath(core.bin_dir)` 内部的文件（含指向托管目录的符号链接）；
+   - 按 `realpath` 与 `(dev, ino)` 双维度去重，以规范化绝对路径展示所有不同的系统 `sing-box` 实例；
+   - **严格只读边界**：`core_install`、`core_remove` 与 `core_check_update` 仅作用于 `core.bin_dir/sing-box-{stable,prerelease}`，严禁修改、覆盖或删除任何系统预装或外部路径的二进制文件。
+3. **版本发布类型分类（`release_type`）**：
+   - `probe_core_version()` 解析 `<bin> version` 首行完整版本串后统一分类：纯 SemVer `^[0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?$` 归类为 `'stable'`；带预发布后缀 `^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+(\+[0-9A-Za-z.-]+)?$` 归类为 `'prerelease'`；无法识别的自定义版本串归类为 `'unknown'`。
+4. **版本查询**：
    - API 请求统一携带 `Accept: application/vnd.github+json`，并在本机存在 `gzip` 时携带 `Accept-Encoding: gzip` 后按魔数（`0x1f 0x8b`）自动通过 `gzip -dc` 解压（不依赖 `libcurl` 的 `zlib` 编译选项），大幅缩减 `sing-box` 多资产 Release JSON 的传输体积与解析开销；版本查询使用有界超时（单次 `--connect-timeout 6 --max-time 12`，`core_check_update` 总预算 `15s`），确保始终在 LuCI 默认 `20s` `rpctimeout` 内返回明确 `E_NETWORK` 错误而不触发浏览器 `XHR request timed out`（后台 `core_install` 下载大体积二进制仍保持 `15s`/`180s` 超时）。
    - `channel == 'all'`：单次请求 `GET https://api.github.com/repos/<repo>/releases?per_page=6` 并一次性解析提取最新 `stable`（`draft == false && prerelease == false`）与最新 `prerelease`（`draft == false && prerelease == true`）；仅当首页 6 条中缺失某一通道且剩余时间预算充裕时，分别按需回退请求 `releases/latest` 或 `releases?per_page=6&page=2`。
    - `channel == 'stable'`：`GET https://api.github.com/repos/<repo>/releases/latest`（且要求 `draft == false && prerelease == false`）。
    - `channel == 'prerelease'`：`GET https://api.github.com/repos/<repo>/releases?per_page=6`（首页无预发布条目且预算充裕时回退 `page=2`），严格选取首条 `draft == false && prerelease == true` 的预发布版本（专职追踪 `alpha`/`beta`/`rc`，不被旧分支正式版补丁覆盖）。
    - 若 `core.download_via_proxy == '1'` 且本地代理入站可用，版本查询与资产下载均附加 `--proxy`；若配置了 `core.mirror_prefix`，对资产下载 URL 拼接镜像前缀。API 失败时直接返回明确 `E_NETWORK` 错误。
-3. **两阶段空间检查**：
+5. **两阶段空间检查**：
    - **下载前预检**：检查 `/tmp` 可用空间 `>= max(asset_size * 3.5, 55MB)`，且 `core.bin_dir` 可用空间 `>= max(asset_size * 3.0, 40MB)`（若 `/tmp` 与目标目录位于同一文件系统，则合并按总量校验；不足则中止下载并报 `E_DISK_SPACE`）。
    - **解压后复检**：解压出 `sing-box` 裸二进制后，获取实际解压体积 `bin_size`，再次校验 `core.bin_dir` 可用空间 `>= bin_size * 1.2`（避免 `.tar.gz` 高压缩比导致误判 `ENOSPC`）。
-4. **下载、校验与可执行验证**：
-   - 下载至独立临时目录 `/tmp/nimbus-core-dl/`（本地上传同样支持 `.tar.gz` 压缩包或裸二进制，不限制上传包本身是否带预发布后缀）。
+6. **下载、本地上传自动分槽与可执行验证**：
+   - 下载至独立临时目录 `/tmp/nimbus-core-dl/`（本地上传同样支持 `.tar.gz` 压缩包或裸二进制）。
    - 若 Release 资产包含校验文件（如 `SHA256SUMS` / `checksums.txt` / `.sha256`）或 GitHub API 资产对象提供 `digest`（`sha256:...`），强制校验压缩包 `SHA256`，不匹配立即中止。
    - 解压提取 `sing-box` 可执行文件，赋予 `0755` 权限，执行 `<tmp_bin> version` 验证退出码为 `0` 且输出首行包含 `sing-box version <version>`。
-5. **原子替换、按需重载与安全切换**：
+   - **本地上传自动识别槽位**：`source == 'upload'` 时无需指定 `channel`（省略时由后端基于 `<tmp_bin> version` 探测出的 `release_type` 自动路由：`'prerelease'` 落入 `<bin_dir>/sing-box-prerelease`，`'stable'` 或 `'unknown'` 落入 `<bin_dir>/sing-box-stable`）。
+7. **原子替换、按需重载与安全切换**：
    - 确保 `core.bin_dir` 存在；将新二进制写入同目录临时文件 `<slot_bin>.new` 并 `rename()` 原子替换 `<slot_bin>`，清理 `/tmp/nimbus-core-dl/`。
-   - **分开更新互不干扰**：仅当被更新/安装的槽位正是当前激活槽位（`channel == core.channel`）且服务处于 `running` 态时，自动触发服务平滑重载；更新非激活槽位时不触发服务重载、不断流。
-   - **防断网切换预检（`core_switch`）**：切换激活槽位时，若服务处于 `running` 或 `lockdown` 态且已配置活动 Profile/Composer，先使用目标槽位二进制在隔离目录 `/tmp/nimbus-check-dir` 执行完整合成与 `sing-box check` 预校验；校验不通过立即返回 `E_VALIDATE_FAILED` 并保持原槽位继续在线运行，防止不兼容配置触发 Lockdown。
+   - **分开更新互不干扰**：仅当被更新/安装的托管槽位路径正是当前 `core.active_bin` 且服务处于 `running` 态时，自动触发服务平滑重载；更新非激活槽位（或当前激活的是系统内核时安装/更新托管槽位）不触发服务重载、不断流。
+   - **防断网切换预检（`core_switch`）**：按目标 `bin_path` 切换 `core.active_bin`（仅允许受管槽位路径或已发现的系统内核规范路径）。若服务处于 `running`、`lockdown` 或 `waiting` 态且已配置活动 Profile/Composer，先使用目标二进制在隔离目录 `/tmp/nimbus-check-dir` 执行完整合成与 `sing-box check` 预校验；校验不通过立即返回 `E_VALIDATE_FAILED` 并保持原内核继续在线运行，防止不兼容配置触发 Lockdown。
 
 ---
 

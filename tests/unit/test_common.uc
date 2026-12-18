@@ -529,9 +529,11 @@ check(common.normalize_abs_file('/usr/bin/sing-box') == '/usr/bin/sing-box' &&
 
 check(common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }) == null &&
 	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin' } }) == null &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }, { channel: 'prerelease' }) == null &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/etc/nimbus/bin/sing-box-stable' } }, { channel: 'prerelease' }) == '/etc/nimbus/bin/sing-box-stable' &&
 	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/usr/bin/sing-box' } }) == '/usr/bin/sing-box' &&
 	common.resolve_active_core_bin({ core: { active_bin: '' } }, { bin_path: '/tmp/custom-sb' }) == '/tmp/custom-sb',
-	'resolve_active_core_bin fails fast (returns null) when core.active_bin is empty and honors explicit overrides');
+	'resolve_active_core_bin fails fast (returns null) when core.active_bin is empty, ignores options.channel, and honors explicit bin_path overrides');
 
 let disc_root = work_dir + '/core_disc';
 let disc_managed = disc_root + '/managed_bin';

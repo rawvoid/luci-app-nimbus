@@ -1531,7 +1531,7 @@ function precheck_switch_core(bin_path, opts) {
 	let cur_state = common.read_state(state_path) || {};
 	let svc_active = (cur_state.state == 'running' || cur_state.state == 'lockdown' || cur_state.state == 'waiting');
 
-	if (svc_active) {
+	if (svc_active && length(trim('' + (uci_data?.global?.active_profile || ''))) > 0) {
 		let bres = cb.build_config({
 			uci: uci_data,
 			uci_confdir: options.uci_confdir,

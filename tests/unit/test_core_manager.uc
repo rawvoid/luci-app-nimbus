@@ -858,14 +858,30 @@ let info_empty_active = cm.get_core_info(empty_active_uci, {
 	target_free_kb: 90000
 });
 check(info_empty_active.ok === true &&
-	info_empty_active.active_bin == '' &&
-	info_empty_active.active_missing === true &&
+	info_empty_active.active_bin == null &&
+	info_empty_active.active_missing === false &&
 	length(info_empty_active.system_cores) == 1 &&
 	info_empty_active.system_cores[0].bin_path == sys_canon &&
 	info_empty_active.system_cores[0].version == '1.14.2' &&
 	info_empty_active.system_cores[0].release_type == 'stable' &&
 	info_empty_active.system_cores[0].active === false,
-	'get_core_info discovers system cores and flags active_missing=true when active_bin is empty');
+	'get_core_info discovers system cores and returns active_bin=null, active_missing=false when active_bin is empty');
+
+let info_missing_active = cm.get_core_info({
+	core: {
+		bin_dir: dual_dir,
+		active_bin: work_dir + '/missing/sing-box'
+	}
+}, {
+	openwrt_arch: 'aarch64_cortex-a53',
+	system_core_dirs: [ sys_dir ],
+	tmp_free_kb: 100000,
+	target_free_kb: 90000
+});
+check(info_missing_active.ok === true &&
+	info_missing_active.active_bin == work_dir + '/missing/sing-box' &&
+	info_missing_active.active_missing === true,
+	'get_core_info flags active_missing=true when configured active_bin does not exist');
 
 let sys_active_uci = {
 	core: {

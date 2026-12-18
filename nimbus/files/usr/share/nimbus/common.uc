@@ -1401,8 +1401,6 @@ function resolve_active_core_bin(uci_cfg, opts) {
 	let options = opts || {};
 	if (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
 		return normalize_abs_file(options.bin_path) || trim(options.bin_path);
-	if (type(options.channel) == 'string' && length(trim(options.channel)) > 0)
-		return resolve_slot_bin_path(options.channel, uci_cfg, options);
 	let active = uci_cfg?.core?.active_bin;
 	if (type(active) != 'string' || length(trim(active)) == 0)
 		return null;

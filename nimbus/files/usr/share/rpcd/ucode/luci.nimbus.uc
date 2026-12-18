@@ -120,16 +120,6 @@ function is_valid_section_id(id) {
 	return (type(id) == 'string' && match(id, /^[A-Za-z0-9_]+$/) != null);
 }
 
-function same_bin_path(a, b) {
-	if (type(a) != 'string' || type(b) != 'string' || length(a) == 0 || length(b) == 0)
-		return false;
-	if (a == b)
-		return true;
-	let ra = fs.realpath(a);
-	let rb = fs.realpath(b);
-	return (ra != null && rb != null && ra == rb);
-}
-
 function is_http_url(url) {
 	return (type(url) == 'string' && match(trim(url), /^https?:\/\/[^ \t\r\n]+$/) != null);
 }
@@ -1103,7 +1093,7 @@ const methods = {
 			let core_installed = (bin_path != null && st_bin != null && st_bin.type == 'file' && fs.access(bin_path, 'x'));
 			let slot_ch = bin_path ? common.resolve_managed_slot_channel(bin_path, uci_cfg, { bin_dir: cfg.bin_dir }) : null;
 			let core_cache_valid = core_installed &&
-				(st?.core?.bin_path == null || same_bin_path(st.core.bin_path, bin_path)) &&
+				(st?.core?.bin_path == null || common.same_bin_path(st.core.bin_path, bin_path)) &&
 				(st?.core?.bin_mtime == null || st.core.bin_mtime == st_bin?.mtime) &&
 				(st?.core?.bin_size == null || st.core.bin_size == st_bin?.size);
 			let core_ver = (core_installed && core_cache_valid) ? (st?.core?.version ?? null) : null;
@@ -2737,7 +2727,6 @@ const methods = {
 					if (!cur_uci?.core?.bin_dir)
 						cur.set('nimbus', 'core', 'bin_dir', common.resolve_core_dir(cur_uci, { bin_dir: cfg.bin_dir }));
 					cur.set('nimbus', 'core', 'active_bin', res.bin_path);
-					cur.delete('nimbus', 'core', 'channel');
 					let committed = cur.commit('nimbus');
 					cur.unload('nimbus');
 					if (!committed) {
@@ -2816,7 +2805,7 @@ const methods = {
 				let uci_cfg = read_uci(cfg);
 				let target_bin = common.resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: cfg.bin_dir });
 				let active_bin = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
-				let is_active = same_bin_path(target_bin, active_bin);
+				let is_active = common.same_bin_path(target_bin, active_bin);
 				if (is_active && cm.is_service_active({ state_file: cfg.state_file, pid_file: cfg.pid_file }))
 					return fail(common.ERR_CONFLICT, 'cannot remove the active core binary while service is running; stop the service or switch to another core first');
 
@@ -2835,7 +2824,6 @@ const methods = {
 					if (!uci_cfg?.core)
 						cur.set('nimbus', 'core', 'core');
 					cur.set('nimbus', 'core', 'active_bin', '');
-					cur.delete('nimbus', 'core', 'channel');
 					let committed = cur.commit('nimbus');
 					cur.unload('nimbus');
 					if (!committed)

@@ -558,17 +558,26 @@ check(common.atomic_write(disc_managed + '/sing-box-stable', '#!/bin/sh\nexit 0\
 // symlink in sys_managed_link -> managed_bin/sing-box-stable (must be excluded!),
 // broken symlink in sys_broken -> /nonexistent/sing-box (must be excluded!)
 let disc_sys1_dup = disc_root + '/sys1_dup';
+let disc_sys2_hlink = disc_root + '/sys2_hlink';
 let disc_sys_mlink = disc_root + '/sys_mlink';
 let disc_sys_broken = disc_root + '/sys_broken';
 check(common.ensure_dir(disc_sys1_dup, 0755) &&
+	common.ensure_dir(disc_sys2_hlink, 0755) &&
 	common.ensure_dir(disc_sys_mlink, 0755) &&
 	common.ensure_dir(disc_sys_broken, 0755),
-	'create symlink discovery test directories');
+	'create symlink and hardlink discovery test directories');
 check(fs.symlink(disc_real + '/sb-a', disc_sys1 + '/sing-box') === true &&
 	fs.symlink(disc_real + '/sb-a', disc_sys1_dup + '/sing-box') === true &&
+	system([ '/bin/ln', disc_sys2 + '/sing-box', disc_sys2_hlink + '/sing-box' ]) == 0 &&
 	fs.symlink(disc_managed + '/sing-box-stable', disc_sys_mlink + '/sing-box') === true &&
 	fs.symlink('/nonexistent/sing-box-broken', disc_sys_broken + '/sing-box') === true,
-	'create test symlinks for discover_system_cores');
+	'create test symlinks and hardlink for discover_system_cores');
+
+check(common.same_bin_path(disc_sys1 + '/sing-box', disc_real + '/sb-a') === true &&
+	common.same_bin_path(disc_sys2 + '/sing-box', disc_sys2 + '/sing-box') === true &&
+	common.same_bin_path(disc_real + '/sb-a', disc_sys2 + '/sing-box') === false &&
+	common.same_bin_path('', disc_sys2 + '/sing-box') === false,
+	'same_bin_path matches identical paths and symlinks to the same binary');
 
 let disc_uci = { core: { bin_dir: disc_managed, active_bin: disc_managed + '/sing-box-stable' } };
 check(common.resolve_managed_slot_channel(disc_managed + '/sing-box-stable', disc_uci) == 'stable' &&
@@ -577,13 +586,13 @@ check(common.resolve_managed_slot_channel(disc_managed + '/sing-box-stable', dis
 	'resolve_managed_slot_channel distinguishes managed slots from system paths');
 
 let discovered = common.discover_system_cores(disc_uci, {
-	system_core_dirs: [ disc_sys1, disc_sys1_dup, disc_sys2, disc_sys3, disc_sys_mlink, disc_sys_broken, disc_managed ]
+	system_core_dirs: [ disc_sys1, disc_sys1_dup, disc_sys2, disc_sys2_hlink, disc_sys3, disc_sys_mlink, disc_sys_broken, disc_managed ]
 });
 let canon_a = fs.realpath(disc_real + '/sb-a');
 let canon_b = fs.realpath(disc_sys2 + '/sing-box');
 check(length(discovered) == 2 &&
 	discovered[0] == canon_a &&
 	discovered[1] == canon_b,
-	'discover_system_cores canonicalizes symlinks, deduplicates targets, excludes managed bin_dir, and filters broken/non-exec entries');
+	'discover_system_cores canonicalizes symlinks, deduplicates symlink and (dev, inode) hardlink targets, excludes managed bin_dir, and filters broken/non-exec entries');
 
 printf('test_common.uc: %d assertions passed\n', passed);

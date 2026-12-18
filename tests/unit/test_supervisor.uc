@@ -1467,7 +1467,8 @@ check(fs.readfile(persist_cache) == 'RUNTIME_UPDATED_V2' &&
 check(run_sup_cmd('--persist-cache', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0,
 	'--persist-cache succeeds on unchanged content');
 let st_persist_same = fs.lstat(persist_cache);
-check(st_persist_same != null && st_persist_same.ino == st_persist.ino,
+check(st_persist != null && st_persist.inode != null &&
+	st_persist_same != null && st_persist_same.inode == st_persist.inode,
 	'--persist-cache skips flash write when SHA256 matches existing persisted snapshot');
 
 // 19e. --fail-handler and lockdown --stop do NOT write back dirty cache.db; running --stop writes back & unlinks tmpfs copy

@@ -800,12 +800,15 @@ function find_existing_dir(path) {
 	return '/';
 }
 
+function format_stat_dev(st) {
+	if (type(st?.dev) == 'object')
+		return sprintf('%d:%d', st.dev.major, st.dev.minor);
+	return (st?.dev != null) ? ('' + st.dev) : null;
+}
+
 function get_fs_free(dir_path) {
 	let target = find_existing_dir(dir_path);
-	let st = fs.stat(target);
-	let dev = (type(st?.dev) == 'object')
-		? sprintf('%d:%d', st.dev.major, st.dev.minor)
-		: (st?.dev ?? null);
+	let dev = format_stat_dev(fs.stat(target));
 	let res = run_cmd_capture([ '/bin/df', '-P', '-k', target ], 5000, null);
 	if (res.rc != 0 || type(res.output) != 'string')
 		return null;
@@ -1324,20 +1327,23 @@ function resolve_slot_bin_path(channel, uci_cfg, opts) {
 	return dir + '/' + fname;
 }
 
+function same_bin_path(a, b) {
+	if (type(a) != 'string' || type(b) != 'string' || length(a) == 0 || length(b) == 0)
+		return false;
+	if (a == b)
+		return true;
+	let ra = fs.realpath(a);
+	let rb = fs.realpath(b);
+	return (ra != null && rb != null && ra == rb);
+}
+
 function resolve_managed_slot_channel(bin_path, uci_cfg, opts) {
 	let norm = normalize_abs_file(bin_path);
 	if (!norm)
 		return null;
-	let real = fs.realpath(norm);
 	for (let ch in [ 'stable', 'prerelease' ]) {
-		let sp = resolve_slot_bin_path(ch, uci_cfg, opts);
-		if (norm == sp)
+		if (same_bin_path(norm, resolve_slot_bin_path(ch, uci_cfg, opts)))
 			return ch;
-		if (real) {
-			let sr = fs.realpath(sp);
-			if (sr && real == sr)
-				return ch;
-		}
 	}
 	return null;
 }
@@ -1385,7 +1391,8 @@ function discover_system_cores(uci_cfg, opts) {
 			continue;
 		if (exists(seen_paths, norm_canon))
 			continue;
-		let dev_key = (st.dev != null && st.ino != null) ? sprintf('%d:%d', st.dev, st.ino) : null;
+		let dev_id = format_stat_dev(st);
+		let dev_key = (dev_id != null && st.inode != null) ? sprintf('%s:%d', dev_id, st.inode) : null;
 		if (dev_key && exists(seen_inodes, dev_key))
 			continue;
 		seen_paths[norm_canon] = true;
@@ -1569,6 +1576,7 @@ export {
 	normalize_abs_file,
 	resolve_core_dir,
 	resolve_slot_bin_path,
+	same_bin_path,
 	resolve_managed_slot_channel,
 	discover_system_cores,
 	resolve_active_core_bin,

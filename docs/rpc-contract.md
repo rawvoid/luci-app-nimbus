@@ -975,7 +975,7 @@
 > `source` 枚举值（v1.0）：
 > - `"github"`：必须指定 `channel`（`"stable"` | `"prerelease"`），按对应通道的 `core_check_update` 规则拉取最新匹配资产（若显式传入 `download_url`、可选 `digest` 与可选正整数 `asset_size` 则直接按真实包体大小做下载前空间预检并下载该资产；`asset_size` 非法时返回 `E_INVALID_ARG`）
 > - `"upload"`：将已通过 LuCI 上传至 `/tmp/nimbus-upload.bin` 的 `.tar.gz` 压缩包或裸二进制（校验为普通文件、非符号链接，并通过 `<bin> version` 可执行校验）自动识别版本类型并落盘：`channel` 可省略（默认自动识别，`prerelease` 落入 `sing-box-prerelease`，`stable` 或 `unknown` 落入 `sing-box-stable`）
-- **响应**：`{ "ok": true, "started": true, "channel": "prerelease" }`（`upload` 自动分槽时返回 `"channel": "auto"`；若已有任务在执行返回 `E_LOCKED`）。
+- **响应**：`{ "ok": true, "started": true, "channel": "prerelease" }`（`upload` 自动分槽时初始返回 `"channel": null`，待后台探测出版本类型后在 `core_task_status` 中写入具体槽位名；若已有任务在执行返回 `E_LOCKED`）。
 
 ### 5.4 `core_task_status`（只读）
 轮询后台内核安装任务状态。

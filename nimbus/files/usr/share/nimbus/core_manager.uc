@@ -114,16 +114,6 @@ function has_explicit_bin_override(opts) {
 	return (type(opts?.bin_path) == 'string' && length(trim(opts.bin_path)) > 0);
 }
 
-function same_bin_path(a, b) {
-	if (type(a) != 'string' || type(b) != 'string' || length(a) == 0 || length(b) == 0)
-		return false;
-	if (a == b)
-		return true;
-	let ra = fs.realpath(a);
-	let rb = fs.realpath(b);
-	return (ra != null && rb != null && ra == rb);
-}
-
 function resolve_channel_bin_path(channel, uci_cfg, opts) {
 	if (has_explicit_bin_override(opts))
 		return trim(opts.bin_path);
@@ -565,17 +555,18 @@ function check_post_extract_space(bin_size, bin_path, opts) {
 	return { ok: true, disk: disk };
 }
 
-function probe_slot_info(slot_channel, bin_path, is_active, service_active) {
+function probe_core_entry(bin_path, is_active, extra) {
 	let st = fs.stat(bin_path);
 	let exists_bin = (st != null && st.type == 'file');
 	let is_exec = (exists_bin && fs.access(bin_path, 'x'));
 	let ver_res = is_exec ? cb.probe_core_version(bin_path) : { ok: false };
+	let managed = (extra?.managed === true);
+	let deletable = (managed && exists_bin && (is_active !== true || extra?.service_active !== true));
 
-	return {
-		managed: true,
-		channel: slot_channel,
+	let entry = {
+		managed: managed,
 		active: (is_active === true),
-		deletable: (exists_bin && (is_active !== true || service_active !== true)),
+		deletable: deletable,
 		exists: exists_bin,
 		executable: is_exec,
 		bin_path: bin_path,
@@ -586,28 +577,9 @@ function probe_slot_info(slot_channel, bin_path, is_active, service_active) {
 		size_bytes: exists_bin ? st.size : 0,
 		mtime: exists_bin ? st.mtime : null
 	};
-}
-
-function probe_system_core_info(bin_path, active_bin) {
-	let st = fs.stat(bin_path);
-	let exists_bin = (st != null && st.type == 'file');
-	let is_exec = (exists_bin && fs.access(bin_path, 'x'));
-	let ver_res = is_exec ? cb.probe_core_version(bin_path) : { ok: false };
-
-	return {
-		managed: false,
-		deletable: false,
-		active: same_bin_path(bin_path, active_bin),
-		exists: exists_bin,
-		executable: is_exec,
-		bin_path: bin_path,
-		version: ver_res.ok ? ver_res.version : null,
-		release_type: ver_res.ok ? (ver_res.release_type || 'unknown') : null,
-		environment: ver_res.ok ? (ver_res.environment || null) : null,
-		revision: ver_res.ok ? (ver_res.revision || null) : null,
-		size_bytes: exists_bin ? st.size : 0,
-		mtime: exists_bin ? st.mtime : null
-	};
+	if (managed)
+		entry.channel = extra.channel;
+	return entry;
 }
 
 function get_core_info(uci_cfg, opts) {
@@ -631,13 +603,21 @@ function get_core_info(uci_cfg, opts) {
 	let stable_path = common.resolve_slot_bin_path('stable', uci_data, options);
 	let prerelease_path = common.resolve_slot_bin_path('prerelease', uci_data, options);
 
-	let stable_slot = probe_slot_info('stable', stable_path, same_bin_path(stable_path, active_bin), svc_active);
-	let prerelease_slot = probe_slot_info('prerelease', prerelease_path, same_bin_path(prerelease_path, active_bin), svc_active);
+	let stable_slot = probe_core_entry(stable_path, common.same_bin_path(stable_path, active_bin), {
+		managed: true,
+		channel: 'stable',
+		service_active: svc_active
+	});
+	let prerelease_slot = probe_core_entry(prerelease_path, common.same_bin_path(prerelease_path, active_bin), {
+		managed: true,
+		channel: 'prerelease',
+		service_active: svc_active
+	});
 
 	let sys_paths = common.discover_system_cores(uci_data, options);
 	let system_cores = [];
 	for (let sp in sys_paths)
-		push(system_cores, probe_system_core_info(sp, active_bin));
+		push(system_cores, probe_core_entry(sp, common.same_bin_path(sp, active_bin), { managed: false }));
 
 	let disk = get_disk_info(
 		has_override ? trim(options.bin_path) : bin_dir,
@@ -1139,12 +1119,8 @@ function atomic_replace_binary(src_bin, target_bin) {
 		};
 	}
 
-	let src_st = fs.stat(src_bin);
-	let dst_dir_st = fs.stat(target_dir);
-	if (src_st && dst_dir_st && src_st.dev != null && src_st.dev == dst_dir_st.dev) {
-		if (fs.chmod(src_bin, 0755) && fs.rename(src_bin, target_bin))
-			return { ok: true };
-	}
+	if (fs.chmod(src_bin, 0755) && fs.rename(src_bin, target_bin))
+		return { ok: true };
 
 	_cm_seq++;
 	let pid = fs.readlink('/proc/self') || '0';
@@ -1403,7 +1379,7 @@ function install_core(opts) {
 	if (!sp2.ok)
 		return fail_install(sp2.code, sp2.error);
 
-	let is_active_target = has_override || same_bin_path(bin_path, common.resolve_active_core_bin(uci_data, options));
+	let is_active_target = has_override || common.same_bin_path(bin_path, common.resolve_active_core_bin(uci_data, options));
 
 	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, task_opts);
 	let install_lock = null;
@@ -1493,13 +1469,13 @@ function precheck_switch_core(bin_path, opts) {
 	let slot_ch = common.resolve_managed_slot_channel(norm, uci_data, options);
 	let target_bin = null;
 	if (slot_ch) {
-		target_bin = norm;
-	} else if (has_explicit_bin_override(options) && same_bin_path(norm, trim(options.bin_path))) {
+		target_bin = common.resolve_slot_bin_path(slot_ch, uci_data, options);
+	} else if (has_explicit_bin_override(options) && common.same_bin_path(norm, trim(options.bin_path))) {
 		target_bin = norm;
 	} else {
 		let sys_paths = common.discover_system_cores(uci_data, options);
 		for (let sp in sys_paths) {
-			if (same_bin_path(norm, sp)) {
+			if (common.same_bin_path(norm, sp)) {
 				target_bin = sp;
 				break;
 			}

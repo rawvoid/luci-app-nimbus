@@ -936,6 +936,7 @@ check(auto_up_pre.ok === true &&
 check(common.atomic_write(common.UPLOAD_BIN_PATH,
 	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version custom-dev\\n"\n\texit 0\nfi\nexit 0\n',
 	0755), 'stage unknown-version upload');
+let upload_raw_inode = fs.stat(common.UPLOAD_BIN_PATH)?.inode;
 let auto_up_unk = cm.install_core({
 	uci: auto_uci,
 	source: 'upload',
@@ -952,8 +953,10 @@ check(auto_up_unk.ok === true &&
 	auto_up_unk.release_type == 'unknown' &&
 	auto_up_unk.bin_path == auto_dir + '/sing-box-stable' &&
 	auto_up_unk.reloaded === true &&
-	auto_reload_count == 1,
-	'upload without channel routes unknown version string to sing-box-stable and reloads active slot');
+	auto_reload_count == 1 &&
+	upload_raw_inode != null &&
+	fs.stat(auto_dir + '/sing-box-stable')?.inode == upload_raw_inode,
+	'upload without channel routes unknown version string to sing-box-stable via zero-copy same-fs rename and reloads active slot');
 
 // precheck_switch_core accepts managed slot and discovered system core, rejects arbitrary unmanaged paths
 let sw_sys = cm.precheck_switch_core(sys_canon, {
@@ -979,6 +982,20 @@ check(sw_managed.ok === true &&
 	sw_managed.channel == 'prerelease' &&
 	sw_managed.release_type == 'prerelease',
 	'precheck_switch_core accepts managed slot path');
+
+let slot_symlink = work_dir + '/external-link-to-prerelease';
+check(fs.symlink(dual_dir + '/sing-box-prerelease', slot_symlink) === true,
+	'create external symlink pointing to managed prerelease slot');
+let sw_managed_link = cm.precheck_switch_core(slot_symlink, {
+	uci: dual_uci,
+	system_core_dirs: [ sys_dir ],
+	state_file: dual_state
+});
+check(sw_managed_link.ok === true &&
+	sw_managed_link.managed === true &&
+	sw_managed_link.channel == 'prerelease' &&
+	sw_managed_link.bin_path == dual_dir + '/sing-box-prerelease',
+	'precheck_switch_core canonicalizes external symlink targeting managed slot to slot bin_path');
 
 let sw_arbitrary = cm.precheck_switch_core(work_dir + '/etc_nimbus_bin/sing-box', {
 	uci: dual_uci,

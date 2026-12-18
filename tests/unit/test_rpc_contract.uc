@@ -814,7 +814,8 @@ let cinst_bad = call_rpc('core_install', { source: 'custom_url' });
 check(cinst_bad.ok === false && cinst_bad.code == common.ERR_INVALID_ARG, 'core_install rejects unsupported source');
 
 let cinst = call_rpc('core_install', { source: 'upload' });
-check(cinst.ok === true && cinst.started === true, 'core_install(source=upload) returns { ok: true, started: true } immediately');
+check(cinst.ok === true && cinst.started === true && cinst.channel == null,
+	'core_install(source=upload) returns { ok: true, started: true, channel: null } immediately');
 
 let cinst_dup = call_rpc('core_install', { source: 'upload' });
 check(cinst_dup.ok === false && cinst_dup.code == common.ERR_LOCKED,

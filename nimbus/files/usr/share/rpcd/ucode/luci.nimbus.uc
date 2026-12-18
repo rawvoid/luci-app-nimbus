@@ -184,6 +184,7 @@ function read_uci(cfg) {
 function build_worker_opts(cfg) {
 	let opts = {
 		state_file: cfg.state_file,
+		pid_file: cfg.pid_file,
 		lock_file: cfg.lock_file,
 		config_file: cfg.config_file,
 		rules_file: cfg.rules_file,
@@ -2506,7 +2507,7 @@ const methods = {
 	},
 
 	core_install: {
-		args: { channel: '', source: '', download_url: '', digest: '' },
+		args: { channel: '', source: '', download_url: '', digest: '', asset_size: 0 },
 		call: function(req) {
 			let cfg = get_cfg();
 			let a = req.args || {};
@@ -2529,6 +2530,13 @@ const methods = {
 			let digest = trim('' + (a.digest || ''));
 			if (length(digest) > 0 && !match(digest, /^(sha256:)?[0-9a-fA-F]{64}$/i))
 				return fail(common.ERR_INVALID_ARG, 'invalid sha256 digest format');
+
+			let asset_size = 0;
+			if (a.asset_size != null && a.asset_size !== '' && a.asset_size !== 0 && a.asset_size !== '0') {
+				asset_size = parse_int_range(a.asset_size, 1, 2147483647);
+				if (asset_size == null)
+					return fail(common.ERR_INVALID_ARG, 'asset_size must be a positive integer');
+			}
 
 			if (source == 'upload') {
 				let lst = fs.lstat(cfg.upload_bin_path);
@@ -2554,6 +2562,8 @@ const methods = {
 					opts.download_url = dl_url;
 				if (length(digest) > 0)
 					opts.digest = digest;
+				if (asset_size > 0)
+					opts.asset_size = asset_size;
 
 				let args_path = create_tmp_json_path('nimbus-core-args');
 				if (!common.write_json_atomic(args_path, { opts: opts }, 0600)) {
@@ -2748,8 +2758,9 @@ const methods = {
 				let uci_cfg = read_uci(cfg);
 				let target_bin = common.resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: cfg.bin_dir });
 				let active_bin = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
-				if (same_bin_path(target_bin, active_bin))
-					return fail(common.ERR_CONFLICT, 'cannot remove the currently active core binary; switch to another core first');
+				let is_active = same_bin_path(target_bin, active_bin);
+				if (is_active && cm.is_service_active({ state_file: cfg.state_file, pid_file: cfg.pid_file }))
+					return fail(common.ERR_CONFLICT, 'cannot remove the active core binary while service is running; stop the service or switch to another core first');
 
 				let lst = fs.lstat(target_bin);
 				if (lst) {
@@ -2759,9 +2770,40 @@ const methods = {
 						return fail(common.ERR_INTERNAL, sprintf('failed to remove %s', target_bin));
 				}
 
+				if (is_active) {
+					let cur = open_uci(cfg);
+					if (!cur)
+						return fail(common.ERR_INTERNAL, 'failed to initialize UCI cursor');
+					if (!uci_cfg?.core)
+						cur.set('nimbus', 'core', 'core');
+					cur.set('nimbus', 'core', 'active_bin', '');
+					cur.delete('nimbus', 'core', 'channel');
+					let committed = cur.commit('nimbus');
+					cur.unload('nimbus');
+					if (!committed)
+						return fail(common.ERR_INTERNAL, 'failed to clear active_bin in UCI');
+
+					let st = common.read_state(cfg.state_file);
+					if (type(st) == 'object' && type(st.core) == 'object') {
+						st.core = {
+							...st.core,
+							managed: false,
+							channel: null,
+							release_type: null,
+							bin_path: null,
+							version: null,
+							bin_sha256: null,
+							bin_size: null,
+							bin_mtime: null
+						};
+						common.write_state(st, cfg.state_file);
+					}
+				}
+
 				return {
 					ok: true,
-					channel: raw_ch
+					channel: raw_ch,
+					cleared_active: is_active
 				};
 			});
 		}

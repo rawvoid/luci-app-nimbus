@@ -173,7 +173,7 @@
 | `/etc/nimbus/profiles/` | Flash | 远程订阅与本地只读 JSON 文件（任意条目均可被编排提取节点；启用 `as_config='1'` 者可直接作为 `active_profile` 独立运行） | 订阅更新在 `/tmp` 按 `as_config` 及当前生效配置引用情况预校验通过且 `SHA256` 变化时原子替换 |
 | `/etc/nimbus/lists/local/` | Flash | 多个独立本地列表源 `.txt` 文件（支持 IP/CIDR 或域名格式） | 用户保存并通过格式校验且内容变化后原子写入 |
 | `/etc/nimbus/lists/cache/` | Flash | 远程列表源离线缓存 `<section_id>.txt` | `curl -z` 增量拉取，校验通过且 `SHA256` 变化时原子替换；上次更新时间直接读 `mtime` |
-| `/etc/nimbus/bin/` | Flash（可自定义外挂盘或 `/tmp`） | `sing-box` 二进制文件 | 仅在用户安装/升级内核时写入；操作前执行两阶段空间检查 |
+| `/etc/nimbus/bin/` | Flash（可自定义外挂盘或 `/tmp`） | `sing-box` 二进制文件 | 仅在用户安装/升级内核时写入；操作前执行三阶段真实体积空间检查 |
 | `/etc/nimbus/dns_backup.json` | Flash | `dnsmasq` 接管前原始 UCI 快照 | 首次接管写入，还原后删除 |
 | `/var/run/nimbus/` | **RAM (`tmpfs`)** | `sing-box -D /var/run/nimbus` 工作目录（承接相对路径 `cache.db` 与 `dashboard/`）、`config.json`（`0600`）、`state.json`（`0600`，不含明文密钥）、`access_cache.json`（`0600`，访问控制统计与列表源缓存摘要）、`sing-box.pid`、`*.nft`、`core_task.json`、`nimbus.lock` | 全部驻留内存；用户 JSON 中显式绝对路径原样保留 |
 | `/var/log/nimbus.log` | **RAM (`tmpfs`)** | 独立运行日志（默认级别 `warn`） | `sing-box` 原生 `O_APPEND` 写入；`supervisor.uc` 定时器实施滞回截断（超过 512KB 时就地截断保留尾部 256KB） |

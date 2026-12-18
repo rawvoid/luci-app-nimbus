@@ -8,8 +8,7 @@ const DEFAULT_BIN_DIR = common.BIN_DIR;
 const DEFAULT_REPO = 'SagerNet/sing-box';
 const DEFAULT_WORK_DIR = '/tmp/nimbus-core-dl';
 
-const MIN_TMP_SPACE_BYTES = 55 * 1024 * 1024;
-const MIN_TARGET_SPACE_BYTES = 40 * 1024 * 1024;
+const SPACE_RESERVE_BYTES = 3 * 1024 * 1024;
 
 const API_CONNECT_TIMEOUT = 6;
 const API_MAX_TIME = 12;
@@ -45,6 +44,25 @@ function is_gzip_file(path) {
 	fh.close();
 	return (type(head) == 'string' && length(head) == 2 &&
 		ord(head, 0) == 0x1f && ord(head, 1) == 0x8b);
+}
+
+function read_gzip_isize(path) {
+	let st = fs.stat(path);
+	if (!st || st.size < 18)
+		return null;
+	let fh = fs.open(path, 'r');
+	if (!fh)
+		return null;
+	let head = fh.read(2);
+	let tail = (type(head) == 'string' && length(head) == 2 &&
+		ord(head, 0) == 0x1f && ord(head, 1) == 0x8b && fh.seek(-4, 2))
+		? fh.read(4)
+		: null;
+	fh.close();
+	if (type(tail) != 'string' || length(tail) != 4)
+		return null;
+	let isize = ord(tail, 0) + (ord(tail, 1) * 256) + (ord(tail, 2) * 65536) + (ord(tail, 3) * 16777216);
+	return (isize > 0) ? isize : null;
 }
 
 function remove_tree(path) {
@@ -483,9 +501,14 @@ function get_disk_info(bin_path, opts) {
 
 	let tmp_bytes = options.tmp_free_bytes ?? (tmp_df.free_kb * 1024);
 	let target_bytes = options.target_free_bytes ?? (target_df.free_kb * 1024);
-	let same_fs = (options.same_fs != null)
-		? (options.same_fs === true)
-		: (tmp_df.dev != null && tmp_df.dev == target_df.dev);
+	let same_fs = false;
+	if (options.same_fs != null) {
+		same_fs = (options.same_fs === true);
+	} else if (tmp_df.mount != null && tmp_df.mount == target_df.mount) {
+		let tmp_st = fs.stat(find_existing_dir(tmp_dir));
+		let target_st = fs.stat(find_existing_dir(target_dir));
+		same_fs = (tmp_st?.dev != null && tmp_st.dev == target_st?.dev);
+	}
 
 	return {
 		tmp_free_kb: int(tmp_bytes / 1024),
@@ -496,51 +519,68 @@ function get_disk_info(bin_path, opts) {
 	};
 }
 
-function check_pre_download_space(asset_size, bin_path, opts) {
+function format_mib(bytes) {
+	return sprintf('%.1f MiB', (bytes || 0) / 1048576.0);
+}
+
+function is_service_active(opts) {
+	let options = opts || {};
+	let st = common.read_state(options.state_file || common.STATE_FILE);
+	if (type(st) == 'object' &&
+		(st.state == 'preparing' || st.state == 'waiting' || st.state == 'running' || st.state == 'lockdown'))
+		return true;
+	return common.is_pid_alive(options.pid_file || common.PID_FILE);
+}
+
+function check_space_requirement(size_bytes, bin_path, label, opts) {
 	let options = opts || {};
 	if (options.skip_space_check === true)
 		return { ok: true };
 
 	let disk = get_disk_info(bin_path, options);
-	let size = (type(asset_size) == 'int' && asset_size > 0) ? asset_size : (12 * 1024 * 1024);
-	let min_tmp = options.min_tmp_bytes ?? MIN_TMP_SPACE_BYTES;
-	let min_target = options.min_target_bytes ?? MIN_TARGET_SPACE_BYTES;
-
-	let tmp_req = max(int(size * 3.5), min_tmp);
-	let target_req = max(int(size * 3.0), min_target);
+	let size = (type(size_bytes) == 'int' && size_bytes > 0) ? size_bytes : 0;
+	let reserve = options.space_reserve_bytes ?? SPACE_RESERVE_BYTES;
+	let req = size + reserve;
 
 	if (disk.same_fs) {
-		let combined_req = tmp_req + target_req;
-		if (disk.tmp_free_bytes < combined_req) {
+		if (disk.tmp_free_bytes < req) {
 			return {
 				ok: false,
 				code: common.ERR_DISK_SPACE,
-				error: sprintf('insufficient shared disk space: need %d KB, available %d KB',
-					int(combined_req / 1024), disk.tmp_free_kb)
+				error: sprintf('insufficient shared disk space%s: need %s, available %s',
+					label, format_mib(req), format_mib(disk.tmp_free_bytes))
 			};
 		}
 		return { ok: true, disk: disk };
 	}
 
-	if (disk.tmp_free_bytes < tmp_req) {
+	if (disk.tmp_free_bytes < req) {
 		return {
 			ok: false,
 			code: common.ERR_DISK_SPACE,
-			error: sprintf('insufficient /tmp disk space: need %d KB, available %d KB',
-				int(tmp_req / 1024), disk.tmp_free_kb)
+			error: sprintf('insufficient /tmp disk space%s: need %s, available %s',
+				label, format_mib(req), format_mib(disk.tmp_free_bytes))
 		};
 	}
 
-	if (disk.target_free_bytes < target_req) {
+	if (disk.target_free_bytes < req) {
 		return {
 			ok: false,
 			code: common.ERR_DISK_SPACE,
-			error: sprintf('insufficient target directory disk space: need %d KB, available %d KB',
-				int(target_req / 1024), disk.target_free_kb)
+			error: sprintf('insufficient target directory disk space: need %s, available %s',
+				format_mib(req), format_mib(disk.target_free_bytes))
 		};
 	}
 
 	return { ok: true, disk: disk };
+}
+
+function check_pre_download_space(asset_size, bin_path, opts) {
+	return check_space_requirement(asset_size, bin_path, '', opts);
+}
+
+function check_pre_extract_space(uncompressed_size, bin_path, opts) {
+	return check_space_requirement(uncompressed_size, bin_path, ' to extract archive', opts);
 }
 
 function check_post_extract_space(bin_size, bin_path, opts) {
@@ -549,20 +589,22 @@ function check_post_extract_space(bin_size, bin_path, opts) {
 		return { ok: true };
 
 	let disk = get_disk_info(bin_path, options);
-	let needed = int((bin_size > 0 ? bin_size : 1) * 1.2);
+	let size = (type(bin_size) == 'int' && bin_size > 0) ? bin_size : 0;
+	let reserve = options.space_reserve_bytes ?? SPACE_RESERVE_BYTES;
+	let needed = disk.same_fs ? reserve : (size + reserve);
 	if (disk.target_free_bytes < needed) {
 		return {
 			ok: false,
 			code: common.ERR_DISK_SPACE,
-			error: sprintf('insufficient target space after extraction: need %d KB, available %d KB',
-				int(needed / 1024), disk.target_free_kb)
+			error: sprintf('insufficient target space after extraction: need %s, available %s',
+				format_mib(needed), format_mib(disk.target_free_bytes))
 		};
 	}
 
 	return { ok: true, disk: disk };
 }
 
-function probe_slot_info(slot_channel, bin_path, is_active) {
+function probe_slot_info(slot_channel, bin_path, is_active, service_active) {
 	let st = fs.stat(bin_path);
 	let exists_bin = (st != null && st.type == 'file');
 	let is_exec = (exists_bin && fs.access(bin_path, 'x'));
@@ -572,7 +614,7 @@ function probe_slot_info(slot_channel, bin_path, is_active) {
 		managed: true,
 		channel: slot_channel,
 		active: (is_active === true),
-		deletable: (exists_bin && is_active !== true),
+		deletable: (exists_bin && (is_active !== true || service_active !== true)),
 		exists: exists_bin,
 		executable: is_exec,
 		bin_path: bin_path,
@@ -620,6 +662,7 @@ function get_core_info(uci_cfg, opts) {
 	let active_bin = common.resolve_active_core_bin(uci_data, options);
 	let active_st = active_bin ? fs.stat(active_bin) : null;
 	let active_missing = (active_bin != null && !(active_st != null && active_st.type == 'file' && fs.access(active_bin, 'x')));
+	let svc_active = is_service_active(options);
 	let bin_dir = common.resolve_core_dir(uci_data, options);
 	let arch = detect_arch(options);
 	let has_override = has_explicit_bin_override(options);
@@ -627,8 +670,8 @@ function get_core_info(uci_cfg, opts) {
 	let stable_path = common.resolve_slot_bin_path('stable', uci_data, options);
 	let prerelease_path = common.resolve_slot_bin_path('prerelease', uci_data, options);
 
-	let stable_slot = probe_slot_info('stable', stable_path, same_bin_path(stable_path, active_bin));
-	let prerelease_slot = probe_slot_info('prerelease', prerelease_path, same_bin_path(prerelease_path, active_bin));
+	let stable_slot = probe_slot_info('stable', stable_path, same_bin_path(stable_path, active_bin), svc_active);
+	let prerelease_slot = probe_slot_info('prerelease', prerelease_path, same_bin_path(prerelease_path, active_bin), svc_active);
 
 	let sys_paths = common.discover_system_cores(uci_data, options);
 	let system_cores = [];
@@ -644,6 +687,7 @@ function get_core_info(uci_cfg, opts) {
 		ok: true,
 		active_bin: active_bin,
 		active_missing: active_missing,
+		service_active: svc_active,
 		settings: {
 			bin_dir: bin_dir,
 			repo: trim('' + (c.repo || DEFAULT_REPO)),
@@ -1110,6 +1154,9 @@ function extract_or_stage_binary(src_path, extract_dir) {
 	}
 
 	let staged = extract_dir + '/sing-box';
+	if (fs.rename(src_path, staged))
+		return { ok: true, bin_path: staged };
+
 	let rc = system([ '/bin/cp', '-f', src_path, staged ], 15000);
 	if (rc != 0 || !fs.stat(staged)) {
 		return {
@@ -1129,6 +1176,13 @@ function atomic_replace_binary(src_bin, target_bin) {
 			code: common.ERR_INTERNAL,
 			error: sprintf('failed to create target directory: %s', target_dir)
 		};
+	}
+
+	let src_st = fs.stat(src_bin);
+	let dst_dir_st = fs.stat(target_dir);
+	if (src_st && dst_dir_st && src_st.dev != null && src_st.dev == dst_dir_st.dev) {
+		if (fs.chmod(src_bin, 0755) && fs.rename(src_bin, target_bin))
+			return { ok: true };
 	}
 
 	_cm_seq++;
@@ -1193,6 +1247,10 @@ function install_core(opts) {
 		? resolve_channel_bin_path(target_channel, uci_data, options)
 		: (has_override ? trim(options.bin_path) : null);
 	let work_dir = options.work_dir || DEFAULT_WORK_DIR;
+	let space_opts = {
+		...options,
+		tmp_dir: options.tmp_dir || work_dir
+	};
 	let task_opts = {
 		...options,
 		task_channel: target_channel
@@ -1271,7 +1329,7 @@ function install_core(opts) {
 		if (!match(dl_url, /^https?:\/\/.+/))
 			return fail_install(common.ERR_INVALID_ARG, 'invalid asset download_url');
 
-		let sp1 = check_pre_download_space(asset_size, bin_path, options);
+		let sp1 = check_pre_download_space(asset_size, bin_path, space_opts);
 		if (!sp1.ok)
 			return fail_install(sp1.code, sp1.error);
 
@@ -1338,6 +1396,16 @@ function install_core(opts) {
 		candidate_archive_or_bin = found_upload;
 	}
 
+	if (is_gzip_file(candidate_archive_or_bin)) {
+		let isize = read_gzip_isize(candidate_archive_or_bin);
+		if (isize == null)
+			return fail_install(common.ERR_VALIDATE_FAILED, 'invalid gzip archive (missing or zero ISIZE)');
+		let arc_size = fs.stat(candidate_archive_or_bin)?.size ?? 0;
+		let sp_ext = check_pre_extract_space(max(isize, arc_size), bin_path || common.resolve_core_dir(uci_data, options), space_opts);
+		if (!sp_ext.ok)
+			return fail_install(sp_ext.code, sp_ext.error);
+	}
+
 	write_task_state('verifying', 75, 'Extracting and verifying sing-box binary', null, null, task_opts);
 	let extract_dir = work_dir + '/extract';
 	let ext = extract_or_stage_binary(candidate_archive_or_bin, extract_dir);
@@ -1356,6 +1424,9 @@ function install_core(opts) {
 	if (!ver.ok)
 		return fail_install(common.ERR_VALIDATE_FAILED, ver.error || 'extracted sing-box binary failed version check');
 
+	if (candidate_archive_or_bin && candidate_archive_or_bin != tmp_bin)
+		fs.unlink(candidate_archive_or_bin);
+
 	let rel_type = ver.release_type || 'unknown';
 	if (!target_channel) {
 		target_channel = (rel_type == 'prerelease') ? 'prerelease' : 'stable';
@@ -1367,7 +1438,7 @@ function install_core(opts) {
 	if (!bin_path)
 		bin_path = resolve_channel_bin_path(target_channel, uci_data, options);
 
-	let sp2 = check_post_extract_space(bin_st.size, bin_path, options);
+	let sp2 = check_post_extract_space(bin_st.size, bin_path, space_opts);
 	if (!sp2.ok)
 		return fail_install(sp2.code, sp2.error);
 
@@ -1536,12 +1607,16 @@ function precheck_switch_core(bin_path, opts) {
 export {
 	DEFAULT_BIN_DIR,
 	DEFAULT_REPO,
+	SPACE_RESERVE_BYTES,
 	detect_arch,
 	map_arch_to_target,
 	parse_sha256sums,
 	parse_release_info,
+	read_gzip_isize,
 	get_disk_info,
+	is_service_active,
 	check_pre_download_space,
+	check_pre_extract_space,
 	check_post_extract_space,
 	get_core_info,
 	check_update,

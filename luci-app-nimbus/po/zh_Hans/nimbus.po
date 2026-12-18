@@ -2242,6 +2242,12 @@ msgstr "删除内核文件"
 msgid "Delete %s core binary (%s) to free disk space?"
 msgstr "确认删除%s内核文件（%s）以释放存储空间吗？"
 
+msgid "Delete active %s core binary (%s) to free disk space? Active core will be cleared; click \"Use This Version\" on an installed core to activate it again."
+msgstr "确认删除当前激活的%s内核文件（%s）以释放存储空间吗？删除后将清空当前活动内核；请在已安装内核上点击“切换使用”重新启用。"
+
+msgid "Stop the service or switch to another core before deleting."
+msgstr "请先停止服务或切换到其他内核后再删除。"
+
 msgid "No matching release"
 msgstr "暂无匹配发行包"
 

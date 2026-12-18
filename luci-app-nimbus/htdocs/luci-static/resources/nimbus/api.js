@@ -207,7 +207,7 @@ var callCoreCheckUpdate = rpc.declare({
 var callCoreInstall = rpc.declare({
 	object: 'luci.nimbus',
 	method: 'core_install',
-	params: [ 'channel', 'source', 'download_url', 'digest' ]
+	params: [ 'channel', 'source', 'download_url', 'digest', 'asset_size' ]
 });
 
 var callCoreTaskStatus = rpc.declare({
@@ -500,7 +500,8 @@ return baseclass.extend({
 			ch,
 			src,
 			o.download_url || '',
-			o.digest || ''
+			o.digest || '',
+			o.asset_size || 0
 		);
 	},
 

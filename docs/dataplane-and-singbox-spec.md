@@ -662,16 +662,19 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - `channel == 'stable'`：`GET https://api.github.com/repos/<repo>/releases/latest`（且要求 `draft == false && prerelease == false`）。
    - `channel == 'prerelease'`：`GET https://api.github.com/repos/<repo>/releases?per_page=6`（首页无预发布条目且预算充裕时回退 `page=2`），严格选取首条 `draft == false && prerelease == true` 的预发布版本（专职追踪 `alpha`/`beta`/`rc`，不被旧分支正式版补丁覆盖）。
    - 若 `core.download_via_proxy == '1'` 且本地代理入站可用，版本查询与资产下载均附加 `--proxy`；若配置了 `core.mirror_prefix`，对资产下载 URL 拼接镜像前缀。API 失败时直接返回明确 `E_NETWORK` 错误。
-5. **两阶段空间检查**：
-   - **下载前预检**：检查 `/tmp` 可用空间 `>= max(asset_size * 3.5, 55MB)`，且 `core.bin_dir` 可用空间 `>= max(asset_size * 3.0, 40MB)`（若 `/tmp` 与目标目录位于同一文件系统，则合并按总量校验；不足则中止下载并报 `E_DISK_SPACE`）。
-   - **解压后复检**：解压出 `sing-box` 裸二进制后，获取实际解压体积 `bin_size`，再次校验 `core.bin_dir` 可用空间 `>= bin_size * 1.2`（避免 `.tar.gz` 高压缩比导致误判 `ENOSPC`）。
+5. **三阶段真实体积空间检查（严格原子替换 + 3 MiB 安全余量，零估算倍率）**：
+   - 统一保留最小安全余量 `SPACE_RESERVE_BYTES = 3 MiB`，不依赖经验解压倍率。
+   - **下载前预检**：GitHub 安装按压缩包真实大小 `asset_size` 校验下界：`/tmp` 与目标目录 `core.bin_dir` 均需 `>= asset_size + 3 MiB`（`same_fs == true` 时仅校验 `asset_size + 3 MiB`，缺失 `asset_size` 时仅校验 `3 MiB` 余量）。
+   - **解压前精确预检**：GitHub 下载或本地上传得到 `.tar.gz` 后，直接读取 Gzip 末尾 4 字节（RFC 1952 `ISIZE`）获取精确解压体积（截断或 `ISIZE <= 0` 立即 `E_VALIDATE_FAILED` fail-fast），校验 `/tmp` 与目标目录均满足 `>= ISIZE + 3 MiB`（`same_fs == true` 仅校验 `ISIZE + 3 MiB`）；裸二进制上传通过同文件系统 `rename()` 零拷贝暂存。
+   - **解压后落盘复检**：解压出 `sing-box` 裸二进制并通过 `<tmp_bin> version` 校验后，立即清理原始压缩包释放 `/tmp` 空间，随后按实际二进制体积 `bin_size` 复检目标目录可用空间：`same_fs == true` 仅需 `>= 3 MiB` 余量（随后直接同文件系统零拷贝 `rename()` 原子替换），跨文件系统要求 `>= bin_size + 3 MiB`。任一阶段不足均立即中止并返回 `E_DISK_SPACE`（以 `MiB` 展示需求与可用空间）。
 6. **下载、本地上传自动分槽与可执行验证**：
    - 下载至独立临时目录 `/tmp/nimbus-core-dl/`（本地上传同样支持 `.tar.gz` 压缩包或裸二进制）。
    - 若 Release 资产包含校验文件（如 `SHA256SUMS` / `checksums.txt` / `.sha256`）或 GitHub API 资产对象提供 `digest`（`sha256:...`），强制校验压缩包 `SHA256`，不匹配立即中止。
    - 解压提取 `sing-box` 可执行文件，赋予 `0755` 权限，执行 `<tmp_bin> version` 验证退出码为 `0` 且输出首行包含 `sing-box version <version>`。
    - **本地上传自动识别槽位**：`source == 'upload'` 时无需指定 `channel`（省略时由后端基于 `<tmp_bin> version` 探测出的 `release_type` 自动路由：`'prerelease'` 落入 `<bin_dir>/sing-box-prerelease`，`'stable'` 或 `'unknown'` 落入 `<bin_dir>/sing-box-stable`）。
-7. **原子替换、按需重载与安全切换**：
-   - 确保 `core.bin_dir` 存在；将新二进制写入同目录临时文件 `<slot_bin>.new` 并 `rename()` 原子替换 `<slot_bin>`，清理 `/tmp/nimbus-core-dl/`。
+7. **严格原子替换、按需重载、停服释放空间与安全切换**：
+   - **严格原子替换**：确保 `core.bin_dir` 存在；当临时文件与 `core.bin_dir` 位于同一文件系统时直接 `chmod(0755)` 后 `rename()` 零拷贝原子替换 `<slot_bin>`；跨文件系统时先复制至同目录临时文件 `<slot_bin>.new.<pid>.<seq>` 并 `chmod(0755)`，再 `rename()` 原子替换 `<slot_bin>`，绝不先删旧文件再拷贝，完成后清理 `/tmp/nimbus-core-dl/`。
+   - **低 ROM 停服删旧释放空间**：当服务未运行（`state.json` 非 `preparing`/`waiting`/`running`/`lockdown` 且 `sing-box.pid` 无存活进程）时，允许通过 `core_remove` 删除当前激活的托管槽位二进制，并同步清空 `core.active_bin` 与 `state.json.core`，便于单槽位低 ROM 设备先停服释放空间再安装新内核；服务运行期间仍强制拒绝删除激活槽位（返回 `E_CONFLICT`）。
    - **分开更新互不干扰**：仅当被更新/安装的托管槽位路径正是当前 `core.active_bin` 且服务处于 `running` 态时，自动触发服务平滑重载；更新非激活槽位（或当前激活的是系统内核时安装/更新托管槽位）不触发服务重载、不断流。
    - **防断网切换预检（`core_switch`）**：按目标 `bin_path` 切换 `core.active_bin`（仅允许受管槽位路径或已发现的系统内核规范路径）。若服务处于 `running`、`lockdown` 或 `waiting` 态且已配置活动 Profile/Composer，先使用目标二进制在隔离目录 `/tmp/nimbus-check-dir` 执行完整合成与 `sing-box check` 预校验；校验不通过立即返回 `E_VALIDATE_FAILED` 并保持原内核继续在线运行，防止不兼容配置触发 Lockdown。
 

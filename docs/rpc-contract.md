@@ -843,6 +843,7 @@
   "ok": true,
   "active_bin": "/etc/nimbus/bin/sing-box-stable",
   "active_missing": false,
+  "service_active": true,
   "settings": {
     "bin_dir": "/etc/nimbus/bin",
     "repo": "SagerNet/sing-box",
@@ -910,7 +911,7 @@
   }
 }
 ```
-> `active_missing`：当 `active_bin` 非空但其指向的二进制不存在或不可执行时为 `true`；`release_type` 枚举值：`"stable"` | `"prerelease"` | `"unknown"` | `null`（未安装或探测失败时为 `null`）。
+> `active_missing`：当 `active_bin` 非空但其指向的二进制不存在或不可执行时为 `true`；`service_active`：当 `state.json` 为 `preparing`/`waiting`/`running`/`lockdown` 或 `sing-box.pid` 存活时为 `true`；`slots.*.deletable`：托管槽位文件存在且（非激活或 `!service_active`）时为 `true`；`release_type` 枚举值：`"stable"` | `"prerelease"` | `"unknown"` | `null`（未安装或探测失败时为 `null`）。
 
 ### 5.2 `core_check_update`（只读，异步非阻塞派发）
 通过 `uloop.process` 异步按 UCI `core.repo`、`core.mirror_prefix`、`core.download_via_proxy` 查询 GitHub Release 并匹配本机架构资产（仅针对托管 `stable` / `prerelease` 槽位，不检查也不更新系统内核）：
@@ -948,11 +949,12 @@
   "channel": "prerelease",
   "source": "github",
   "download_url": "",
-  "digest": ""
+  "digest": "",
+  "asset_size": 0
 }
 ```
 > `source` 枚举值（v1.0）：
-> - `"github"`：必须指定 `channel`（`"stable"` | `"prerelease"`），按对应通道的 `core_check_update` 规则拉取最新匹配资产（若显式传入 `download_url` 与可选 `digest` 则直接下载该资产）
+> - `"github"`：必须指定 `channel`（`"stable"` | `"prerelease"`），按对应通道的 `core_check_update` 规则拉取最新匹配资产（若显式传入 `download_url`、可选 `digest` 与可选正整数 `asset_size` 则直接按真实包体大小做下载前空间预检并下载该资产；`asset_size` 非法时返回 `E_INVALID_ARG`）
 > - `"upload"`：将已通过 LuCI 上传至 `/tmp/nimbus-upload.bin` 的 `.tar.gz` 压缩包或裸二进制（校验为普通文件、非符号链接，并通过 `<bin> version` 可执行校验）自动识别版本类型并落盘：`channel` 可省略（默认自动识别，`prerelease` 落入 `sing-box-prerelease`，`stable` 或 `unknown` 落入 `sing-box-stable`）
 - **响应**：`{ "ok": true, "started": true, "channel": "prerelease" }`（`upload` 自动分槽时返回 `"channel": "auto"`；若已有任务在执行返回 `E_LOCKED`）。
 
@@ -997,10 +999,12 @@
 ```
 
 ### 5.6 `core_remove`（写）
-仅允许删除托管目录 `core.bin_dir` 下的非激活槽位二进制（`"stable"` | `"prerelease"`）以释放存储空间（若目标槽位路径正是当前 `core.active_bin`，返回 `E_CONFLICT` 拒绝删除；严禁删除任何系统内核）。
+删除托管目录 `core.bin_dir` 下的槽位二进制（`"stable"` | `"prerelease"`）以释放存储空间（严禁删除任何系统内核）：
+- 非激活槽位可直接删除，返回 `cleared_active: false`；
+- 若目标槽位正是当前 `core.active_bin`：服务处于活动态（`state.json` 为 `preparing`/`waiting`/`running`/`lockdown` 或 `sing-box.pid` 进程存活）时返回 `E_CONFLICT` 拒绝删除；服务已停止时允许删除，同时清空 UCI `core.active_bin` 与 `state.json.core`，返回 `cleared_active: true`。
 
 - **请求**：`{ "channel": "prerelease" }`
-- **响应**：`{ "ok": true, "channel": "prerelease" }`
+- **响应**：`{ "ok": true, "channel": "prerelease", "cleared_active": false }`
 
 ### 5.7 `core_settings_save`（写）
 校验并保存内核下载与存储配置（`bin_dir`、`repo`、`mirror_prefix`、`download_via_proxy`）。若修改了 `bin_dir`：

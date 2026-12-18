@@ -88,28 +88,67 @@ let rel_armv7_sf = cm.parse_release_info(rel_fixture_raw, cm.detect_arch({ openw
 check(rel_armv7_sf.ok === true && rel_armv7_sf.asset.name == 'sing-box-1.14.4-linux-armv7.tar.gz',
 	'ARMv7 soft-float (musleabi) selects pure Go static linux-armv7.tar.gz');
 
-// 3. Two-stage disk space checks (pre-download & post-extract)
-let sp_fail_tmp = cm.check_pre_download_space(12 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
-	tmp_free_bytes: 20 * 1024 * 1024,
+// 3. Three-stage exact disk space checks (pre-download, pre-extract ISIZE, post-extract; 3 MiB reserve)
+let sp_fail_tmp = cm.check_pre_download_space(16 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
+	tmp_free_bytes: 18 * 1024 * 1024,
 	target_free_bytes: 100 * 1024 * 1024,
 	same_fs: false
 });
-check(sp_fail_tmp.ok === false && sp_fail_tmp.code == common.ERR_DISK_SPACE,
-	'pre-download space check fails with E_DISK_SPACE when /tmp has < 55MB');
+check(sp_fail_tmp.ok === false && sp_fail_tmp.code == common.ERR_DISK_SPACE && index(sp_fail_tmp.error, 'MiB') >= 0,
+	'pre-download space check fails with E_DISK_SPACE (MiB) when /tmp < size + 3 MiB');
 
-let sp_fail_target = cm.check_pre_download_space(12 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
+let sp_fail_target = cm.check_pre_download_space(16 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
 	tmp_free_bytes: 100 * 1024 * 1024,
-	target_free_bytes: 25 * 1024 * 1024,
+	target_free_bytes: 18 * 1024 * 1024,
 	same_fs: false
 });
-check(sp_fail_target.ok === false && sp_fail_target.code == common.ERR_DISK_SPACE,
-	'pre-download space check fails with E_DISK_SPACE when target dir has < 40MB');
+check(sp_fail_target.ok === false && sp_fail_target.code == common.ERR_DISK_SPACE && index(sp_fail_target.error, 'MiB') >= 0,
+	'pre-download space check fails with E_DISK_SPACE (MiB) when target dir < size + 3 MiB');
+
+let sp_same_fs_ok = cm.check_pre_download_space(16 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
+	tmp_free_bytes: 20 * 1024 * 1024,
+	target_free_bytes: 20 * 1024 * 1024,
+	same_fs: true
+});
+check(sp_same_fs_ok.ok === true,
+	'pre-download same_fs check passes when shared space >= size + 3 MiB');
+
+let sp_pre_ext_fail = cm.check_pre_extract_space(45 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
+	tmp_free_bytes: 47 * 1024 * 1024,
+	target_free_bytes: 100 * 1024 * 1024,
+	same_fs: false
+});
+check(sp_pre_ext_fail.ok === false && sp_pre_ext_fail.code == common.ERR_DISK_SPACE && index(sp_pre_ext_fail.error, 'MiB') >= 0,
+	'pre-extract space check fails with E_DISK_SPACE when /tmp < ISIZE + 3 MiB');
+
+let sp_pre_ext_target_fail = cm.check_pre_extract_space(45 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
+	tmp_free_bytes: 100 * 1024 * 1024,
+	target_free_bytes: 47 * 1024 * 1024,
+	same_fs: false
+});
+check(sp_pre_ext_target_fail.ok === false && sp_pre_ext_target_fail.code == common.ERR_DISK_SPACE,
+	'pre-extract space check fails with E_DISK_SPACE when target dir < ISIZE + 3 MiB');
 
 let sp_fail_post = cm.check_post_extract_space(25 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
-	target_free_bytes: 26 * 1024 * 1024
+	target_free_bytes: 27 * 1024 * 1024,
+	same_fs: false
 });
-check(sp_fail_post.ok === false && sp_fail_post.code == common.ERR_DISK_SPACE,
-	'post-extract space check fails with E_DISK_SPACE when target free < bin_size * 1.2');
+check(sp_fail_post.ok === false && sp_fail_post.code == common.ERR_DISK_SPACE && index(sp_fail_post.error, 'MiB') >= 0,
+	'post-extract cross-fs check fails with E_DISK_SPACE when target free < bin_size + 3 MiB');
+
+let sp_ok_post_same_fs = cm.check_post_extract_space(25 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
+	target_free_bytes: 4 * 1024 * 1024,
+	same_fs: true
+});
+check(sp_ok_post_same_fs.ok === true,
+	'post-extract same_fs check only requires 3 MiB reserve for zero-copy atomic rename');
+
+let sp_fail_post_same_fs = cm.check_post_extract_space(25 * 1024 * 1024, '/etc/nimbus/bin/sing-box', {
+	target_free_bytes: 2 * 1024 * 1024,
+	same_fs: true
+});
+check(sp_fail_post_same_fs.ok === false && sp_fail_post_same_fs.code == common.ERR_DISK_SPACE,
+	'post-extract same_fs check fails when target free < 3 MiB reserve');
 
 // 4. Package a real .tar.gz archive with an executable sing-box binary and test github + upload installations
 let pkg_build_dir = work_dir + '/pkg_build/sing-box-1.14.4-linux-arm64-musl';
@@ -126,6 +165,17 @@ check(common.atomic_write(pkg_build_dir + '/sing-box', mock_sb_script, 0755), 'c
 let built_tgz = work_dir + '/sing-box-1.14.4-linux-arm64-musl.tar.gz';
 check(system([ '/bin/tar', '-czf', built_tgz, '-C', work_dir + '/pkg_build', 'sing-box-1.14.4-linux-arm64-musl' ]) == 0,
 	'build test sing-box tar.gz archive');
+let tgz_isize = cm.read_gzip_isize(built_tgz);
+check(type(tgz_isize) == 'int' && tgz_isize > fs.stat(built_tgz).size,
+	'read_gzip_isize reads exact positive uncompressed tar size from gzip trailer');
+let bad_gz = work_dir + '/bad.tar.gz';
+fs.writefile(bad_gz, '\x1f\x8b\x08\x00');
+check(cm.read_gzip_isize(bad_gz) == null,
+	'read_gzip_isize returns null on truncated gzip archive');
+let plain_file = work_dir + '/not_gzip.bin';
+fs.writefile(plain_file, 'PLAIN_TEXT_NOT_GZIP_0123456789');
+check(cm.read_gzip_isize(plain_file) == null,
+	'read_gzip_isize rejects non-gzip file via magic header check');
 let built_sha256 = common.sha256_file(built_tgz);
 check(type(built_sha256) == 'string' && length(built_sha256) == 64, 'compute SHA256 of test tar.gz');
 
@@ -167,6 +217,101 @@ check(fs.stat(target_bin) == null && fs.stat(dl_work_dir) == null,
 	'target_bin is not written and work_dir is cleaned up on SHA256 mismatch');
 check(cm.get_task_status({ task_file: task_file }).state == 'failed',
 	'core_task.json records state=failed on SHA256 mismatch');
+
+// 4a-2. Stage-1 pre-download asset_size check fails fast with E_DISK_SPACE before invoking fetcher
+let pre_dl_fetched = false;
+let pre_dl_space_res = cm.install_core({
+	source: 'github',
+	channel: 'stable',
+	bin_path: target_bin,
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: state_file,
+	download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_name: 'sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_size: 20 * 1024 * 1024,
+	tmp_free_bytes: 21 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	same_fs: false,
+	fetcher: (url, out_path) => {
+		pre_dl_fetched = true;
+		return { ok: true, rc: 0 };
+	}
+});
+check(pre_dl_space_res.ok === false && pre_dl_space_res.code == common.ERR_DISK_SPACE && pre_dl_fetched === false,
+	'install_core fails fast with E_DISK_SPACE at stage 1 before downloading when asset_size + 3 MiB exceeds free space');
+
+// 4a-3. Stage-2 corrupt gzip and insufficient ISIZE + 3 MiB fail fast before extraction and clean up work_dir
+let bad_gz_sha = common.sha256_file(bad_gz);
+let corrupt_gz_res = cm.install_core({
+	source: 'github',
+	channel: 'stable',
+	bin_path: target_bin,
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: state_file,
+	download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_name: 'sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	digest: 'sha256:' + bad_gz_sha,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	fetcher: (url, out_path) => {
+		system([ '/bin/cp', '-f', bad_gz, out_path ]);
+		return { ok: true, rc: 0 };
+	}
+});
+check(corrupt_gz_res.ok === false && corrupt_gz_res.code == common.ERR_VALIDATE_FAILED &&
+	fs.stat(target_bin) == null && fs.stat(dl_work_dir) == null,
+	'install_core fails fast with E_VALIDATE_FAILED on corrupt gzip at stage 2 and cleans up work_dir');
+
+let isize_space_res = cm.install_core({
+	source: 'github',
+	channel: 'stable',
+	bin_path: target_bin,
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: state_file,
+	download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_name: 'sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_size: fs.stat(built_tgz).size,
+	digest: 'sha256:' + built_sha256,
+	tmp_free_bytes: 3 * 1024 * 1024 + tgz_isize - 1,
+	target_free_bytes: 200 * 1024 * 1024,
+	same_fs: false,
+	fetcher: (url, out_path) => {
+		system([ '/bin/cp', '-f', built_tgz, out_path ]);
+		return { ok: true, rc: 0 };
+	}
+});
+check(isize_space_res.ok === false && isize_space_res.code == common.ERR_DISK_SPACE &&
+	fs.stat(target_bin) == null && fs.stat(dl_work_dir) == null,
+	'install_core fails fast with E_DISK_SPACE at stage 2 when ISIZE + 3 MiB exceeds free space and cleans up work_dir');
+
+// 4a-4. same_fs=true end-to-end zero-copy atomic install succeeds with 3 MiB reserve
+let same_fs_bin = work_dir + '/etc_nimbus_bin/sing-box-samefs';
+let same_fs_res = cm.install_core({
+	source: 'github',
+	channel: 'stable',
+	bin_path: same_fs_bin,
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: state_file,
+	skip_reload: true,
+	download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_name: 'sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_size: fs.stat(built_tgz).size,
+	digest: 'sha256:' + built_sha256,
+	tmp_free_bytes: 4 * 1024 * 1024,
+	target_free_bytes: 4 * 1024 * 1024,
+	same_fs: true,
+	fetcher: (url, out_path) => {
+		system([ '/bin/cp', '-f', built_tgz, out_path ]);
+		return { ok: true, rc: 0 };
+	}
+});
+check(same_fs_res.ok === true && same_fs_res.installed_version == '1.14.4' &&
+	fs.stat(same_fs_bin) != null && fs.stat(dl_work_dir) == null,
+	'install_core completes same_fs zero-copy atomic install with 3 MiB reserve and cleans up work_dir');
 
 // 4b. Test GitHub installation verified against Sha256Sums
 let reloaded = false;
@@ -254,22 +399,61 @@ let info_uci = {
 		active_bin: info_bin_dir + '/sing-box-stable'
 	}
 };
+let info_state_file = work_dir + '/info_state.json';
+let info_pid_file = work_dir + '/info_missing.pid';
+check(common.write_state({ state: 'running' }, info_state_file), 'seed running state for get_core_info');
 let info = cm.get_core_info(info_uci, {
 	openwrt_arch: 'x86_64',
 	system_core_dirs: [],
+	state_file: info_state_file,
+	pid_file: info_pid_file,
 	tmp_free_kb: 120000,
 	target_free_kb: 80000
 });
 check(info.ok === true &&
 	info.active_bin == info_bin_dir + '/sing-box-stable' &&
 	info.active_missing === false &&
+	info.service_active === true &&
 	info.arch.target == 'amd64' &&
 	info.slots?.stable?.exists === true &&
 	info.slots?.stable?.executable === true &&
 	info.slots?.stable?.version == '1.14.4' &&
 	info.slots?.stable?.active === true &&
+	info.slots?.stable?.deletable === false &&
 	info.disk.tmp_free_kb == 120000,
-	'get_core_info returns architecture, active_bin, slot binary version, and disk free space');
+	'get_core_info returns service_active=true and deletable=false for active slot while running');
+
+check(common.write_state({ state: 'stopped' }, info_state_file), 'seed stopped state for get_core_info');
+let info_stopped = cm.get_core_info(info_uci, {
+	openwrt_arch: 'x86_64',
+	system_core_dirs: [],
+	state_file: info_state_file,
+	pid_file: info_pid_file,
+	tmp_free_kb: 120000,
+	target_free_kb: 80000
+});
+check(info_stopped.ok === true &&
+	info_stopped.service_active === false &&
+	info_stopped.slots?.stable?.active === true &&
+	info_stopped.slots?.stable?.deletable === true,
+	'get_core_info marks active managed slot deletable=true when service is stopped');
+
+let self_pid = fs.readlink('/proc/self');
+check(common.atomic_write(info_pid_file, self_pid + '\n', 0644), 'seed live pid for get_core_info pid_file fallback');
+let info_pid_alive = cm.get_core_info(info_uci, {
+	openwrt_arch: 'x86_64',
+	system_core_dirs: [],
+	state_file: info_state_file,
+	pid_file: info_pid_file,
+	tmp_free_kb: 120000,
+	target_free_kb: 80000
+});
+check(info_pid_alive.ok === true &&
+	info_pid_alive.service_active === true &&
+	info_pid_alive.slots?.stable?.active === true &&
+	info_pid_alive.slots?.stable?.deletable === false,
+	'get_core_info treats live sing-box.pid as service_active=true even when state.json is stopped');
+fs.unlink(info_pid_file);
 
 // 8. Regression test: post-reload state.json preservation (no stale clobber & no lock held across reload)
 let lock_file = work_dir + '/nimbus.lock';

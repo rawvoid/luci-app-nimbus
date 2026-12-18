@@ -1907,13 +1907,52 @@ check(sw_ok.ok === true && sw_ok.managed === true && sw_ok.channel == 'prereleas
 	common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.active_bin == (rpc_dual_dir + '/sing-box-prerelease'),
 	'core_switch switches core.active_bin to prerelease, releases nimbus.lock, and reloads active service');
 
+let cinst_bad_size = call_rpc('core_install', { channel: 'stable', source: 'github', asset_size: -5 });
+check(cinst_bad_size.ok === false && cinst_bad_size.code == common.ERR_INVALID_ARG,
+	'core_install rejects non-positive asset_size with E_INVALID_ARG');
+
 let rm_active = call_rpc('core_remove', { channel: 'prerelease' });
 check(rm_active.ok === false && rm_active.code == common.ERR_CONFLICT,
-	'core_remove refuses to delete the currently active slot');
+	'core_remove refuses to delete the currently active slot while service is running');
 
 let rm_inactive = call_rpc('core_remove', { channel: 'stable' });
-check(rm_inactive.ok === true && fs.stat(rpc_dual_dir + '/sing-box-stable') == null,
-	'core_remove deletes inactive slot binary');
+check(rm_inactive.ok === true && rm_inactive.cleared_active === false && fs.stat(rpc_dual_dir + '/sing-box-stable') == null,
+	'core_remove deletes inactive slot binary with cleared_active=false');
+
+// Stopped state.json but live sing-box.pid still blocks active core_remove with E_CONFLICT
+check(common.write_state({
+	state: 'stopped',
+	core: {
+		managed: true,
+		channel: 'prerelease',
+		release_type: 'prerelease',
+		bin_path: rpc_dual_dir + '/sing-box-prerelease',
+		version: '1.15.0-alpha.12'
+	}
+}, state_file), 'set state.json to stopped for active core_remove test');
+check(common.atomic_write(pid_file, self_pid + '\n', 0644), 'seed live pid for stopped-state core_remove guard');
+let rm_active_live_pid = call_rpc('core_remove', { channel: 'prerelease' });
+check(rm_active_live_pid.ok === false && rm_active_live_pid.code == common.ERR_CONFLICT,
+	'core_remove refuses to delete active slot when state.json is stopped but sing-box.pid is alive');
+fs.unlink(pid_file);
+
+let rm_active_stopped = call_rpc('core_remove', { channel: 'prerelease' });
+let st_after_rm = common.read_state(state_file);
+check(rm_active_stopped.ok === true &&
+	rm_active_stopped.cleared_active === true &&
+	fs.stat(rpc_dual_dir + '/sing-box-prerelease') == null &&
+	trim('' + (common.uci_get_all('nimbus', conf_dir, save_dir)?.core?.active_bin || '')) == '' &&
+	st_after_rm?.core?.bin_path == null,
+	'core_remove deletes active managed slot when service is stopped and clears active_bin and state.json.core');
+
+// Restore prerelease active_bin for subsequent bin_dir remap test
+check(common.atomic_write(rpc_dual_dir + '/sing-box-prerelease',
+	'#!/bin/sh\nif [ "$1" = "version" ]; then\n\tprintf "sing-box version 1.15.0-alpha.12\\n"\n\texit 0\nfi\nexit 0\n',
+	0755), 'restore prerelease slot binary for remap test');
+let cur_restore = uci.cursor(conf_dir, save_dir);
+cur_restore.set('nimbus', 'core', 'active_bin', rpc_dual_dir + '/sing-box-prerelease');
+cur_restore.commit('nimbus');
+cur_restore.unload('nimbus');
 
 // core_settings_save remaps managed active_bin when bin_dir changes, but leaves system active_bin untouched
 let rpc_dual_dir2 = work_dir + '/rpc_dual_bin_2';

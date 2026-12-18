@@ -2237,6 +2237,12 @@ msgstr ""
 msgid "Delete %s core binary (%s) to free disk space?"
 msgstr ""
 
+msgid "Delete active %s core binary (%s) to free disk space? Active core will be cleared; click \"Use This Version\" on an installed core to activate it again."
+msgstr ""
+
+msgid "Stop the service or switch to another core before deleting."
+msgstr ""
+
 msgid "No matching release"
 msgstr ""
 

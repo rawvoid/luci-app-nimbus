@@ -402,12 +402,14 @@ return view.extend({
 				var upd = (source === 'github' && channel) ? updatesByChannel[channel] : null;
 				var dlUrl = (upd && upd.ok && upd.asset && upd.asset.download_url) ? upd.asset.download_url : '';
 				var dg = (upd && upd.ok && upd.asset && upd.asset.digest) ? upd.asset.digest : '';
+				var assetSize = (upd && upd.ok && upd.asset && upd.asset.size_bytes > 0) ? upd.asset.size_bytes : 0;
 
 				return nimbusApi.coreInstall({
 					channel: channel || '',
 					source: source,
 					download_url: dlUrl,
-					digest: dg
+					digest: dg,
+					asset_size: assetSize
 				}).then(function(res) {
 					if (!res || res.ok === false) {
 						nimbusApi.notifyError(res);
@@ -480,13 +482,16 @@ return view.extend({
 		}
 
 		function handleRemoveSlot(slot) {
-			if (isAnyBusy() || !slot || slot.active || slot.deletable === false)
+			if (isAnyBusy() || !slot || !slot.exists || slot.deletable === false)
 				return;
 
 			var label = '%s · %s'.format(_('Managed'), formatChannelName(slot.channel));
+			var confirmMsg = slot.active
+				? _('Delete active %s core binary (%s) to free disk space? Active core will be cleared; click "Use This Version" on an installed core to activate it again.').format(label, slot.bin_path || '')
+				: _('Delete %s core binary (%s) to free disk space?').format(label, slot.bin_path || '');
 			nimbusApi.confirmAction(
 				_('Delete Core Binary'),
-				_('Delete %s core binary (%s) to free disk space?').format(label, slot.bin_path || '')
+				confirmMsg
 			).then(function(yes) {
 				if (!yes)
 					return;
@@ -648,6 +653,11 @@ return view.extend({
 					var metaNodes = [];
 					if (pubDate)
 						metaNodes.push(E('span', {}, pubDate));
+					if (upd.asset && upd.asset.size_bytes > 0) {
+						if (metaNodes.length > 0)
+							metaNodes.push(E('span', {}, ' · '));
+						metaNodes.push(E('span', {}, nimbusApi.formatBytes(upd.asset.size_bytes)));
+					}
 					if (upd.release_url && /^https?:\/\//i.test(String(upd.release_url).trim())) {
 						if (metaNodes.length > 0)
 							metaNodes.push(E('span', {}, ' · '));
@@ -697,11 +707,15 @@ return view.extend({
 				}
 			}, ghBtnLabel));
 
-			if (!isActive && slot.exists && slot.deletable !== false) {
+			if (slot.exists) {
+				var delDisabled = busy || slot.deletable === false;
 				actBtns.push(E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-negative',
-					'disabled': busy ? 'disabled' : null,
+					'disabled': delDisabled ? 'disabled' : null,
+					'title': (slot.deletable === false)
+						? _('Stop the service or switch to another core before deleting.')
+						: null,
 					'click': function() { handleRemoveSlot(slot); }
 				}, _('Delete')));
 			}

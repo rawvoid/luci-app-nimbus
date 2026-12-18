@@ -1,6 +1,6 @@
 # System Architecture — luci-app-nimbus
 
-本文档定义 `nimbus`（核心包）与 `luci-app-nimbus`（前端包）的系统分层架构、拓扑适配矩阵、完整生命周期状态机、存储分层模型以及双格式（`opkg` / `apk`）CI/CD 发布架构。
+本文档定义 `nimbus`（核心包）与 `luci-app-nimbus`（前端包）的系统分层架构、拓扑适配矩阵、完整生命周期状态机、存储分层模型以及 `apk` CI/CD 发布架构。
 
 ---
 
@@ -197,7 +197,7 @@
   1. `procd` 会在进程任何退出（包括 `exit 0`）后强制拉起，且崩溃耗尽 `respawn` 后**不提供脚本回调**，既无法触发 `LOCKDOWN` 也无法在进入 `LOCKDOWN` 后阻止 `procd` 把服务再次拉起。
   2. 因此 `procd` 仅直接托管 `/usr/share/nimbus/supervisor.uc`（**不配置 `procd_set_param respawn`**）。`supervisor.uc`（纯 `ucode` + `uloop`）负责：
      - 启动 `sing-box` 前，若当前配置未显式指定绝对 `cache_file.path`、`/var/run/nimbus/cache.db` 不存在且 `/etc/nimbus/cache.db` 为非空普通文件，原子还原至 `/var/run/nimbus/cache.db`；随后拉起 `sing-box` 并将其真实 PID 写入 `/var/run/nimbus/sing-box.pid`；
-     - 捕获 `SIGTERM`/`SIGINT` 标记主动停机，转发 `SIGTERM` 给 `sing-box`（5s 宽限后 `SIGKILL`；`procd` 声明 `term_timeout 10` 防止提前强杀监督器），按自身 PID 校验清理 PID 文件后干净退出（**不触发** Fail Handler）；`init.d/nimbus` 在 `service_stopped()` 中先执行 `supervisor.uc --wait-exit`，再于非升级场景执行 `--stop`（停机前为 `running` 态且内容有变更、闪存空间充足时原子回写 `cache.db` 至 `/etc/nimbus/cache.db` 并清理内存副本释放 `tmpfs`；`PKG_UPGRADE=1` 时跳过拆表以防 `opkg` 升级窗口泄漏，`apk` 升级则走无删表原子 `restart`）；
+     - 捕获 `SIGTERM`/`SIGINT` 标记主动停机，转发 `SIGTERM` 给 `sing-box`（5s 宽限后 `SIGKILL`；`procd` 声明 `term_timeout 10` 防止提前强杀监督器），按自身 PID 校验清理 PID 文件后干净退出（**不触发** Fail Handler）；`init.d/nimbus` 在 `service_stopped()` 中先执行 `supervisor.uc --wait-exit`，再执行 `--stop`（停机前为 `running` 态且内容有变更、闪存空间充足时原子回写 `cache.db` 至 `/etc/nimbus/cache.db` 并清理内存副本释放 `tmpfs`；`apk` 升级不触发 `pre-deinstall`，在 `post-upgrade` 阶段直接走无删表原子 `restart`）；
      - 内部维护崩溃重试窗口（默认 60s 窗口 / 1s 退避 / 最多 3 次）；瞬时崩溃期间保留防火墙表与路由；耗尽重试次数后删除 PID 文件、执行统一 Fail Handler（按 `fail_open` 切入 `LOCKDOWN` 或回落直连，**不回写** `cache.db`）并自身退出；
      - 每 30s 通过 `uloop.timer` 检查 `/var/log/nimbus.log`：超过 512KB 时就地截断保留尾部 256KB（对齐换行边界），配合 `sing-box` 原生 `O_APPEND` 打开模式避免管道转发开销与空洞文件。
 - **异常回调**：启动校验失败或 `supervisor.uc` 重试耗尽时，统一调用 Fail Handler 按 `fail_open` 执行切入 `LOCKDOWN` 或回落直连。
@@ -213,9 +213,9 @@
 
 ---
 
-## 7. GitHub Actions CI/CD 与 GitHub Pages 双格式软件源架构
+## 7. GitHub Actions CI/CD 与 GitHub Pages 软件源架构
 
-项目为纯 `PKGARCH:=all` 包，所有校验、打包与双格式软件源签名托管均由 GitHub Actions 自动完成。
+项目为纯 `PKGARCH:=all` 包，所有校验、打包与 `apk` 签名软件源托管均由 GitHub Actions 自动完成。
 
 ### 7.1 CI 三阶段流水线
 
@@ -223,51 +223,41 @@
 [Push / PR / Tag]
        │
        ▼
-Stage 1: Lint & Unit Tests (每次提交运行: .github/workflows/ci.yml，M1 交付)
-  ├── Job A [openwrt/rootfs:x86-64-openwrt-24.10 容器]:
-  │     ├── ucode -S -c -o /dev/null（独立脚本）与 ucode -S -L ... -e "import ..."（ES 模块全量语法校验）
-  │     └── tests/run_tests.sh (config_builder / nft_manager / list_updater / profile_updater / core_manager / dns_manager / supervisor / rpc 单测)
-  └── Job B [Ubuntu Runner 宿主机]:
-        ├── shellcheck -s sh (init.d / hotplug.d / uci-defaults / scripts / tests)
-        ├── JSON 合法性校验 (menu.d / acl.d / fixtures)
-        ├── 下载真实 sing-box (linux-amd64-musl) 对合成配置执行 `sing-box check -c <out> -D /tmp/nimbus-check-dir`
-        ├── 执行 `sudo nft -c -f` 校验双态 nftables 规则语法
-        └── ESLint / Node (`node --check`) 校验 LuCI JS 代码规范
+Stage 1: Lint & Unit Tests (每次提交运行: .github/workflows/ci.yml)
+  ├── Job A [Ubuntu Runner 宿主机]:
+  │     ├── shellcheck -s sh (init.d / hotplug.d / uci-defaults / scripts / tests)
+  │     ├── JSON 合法性校验 (menu.d / acl.d / fixtures)
+  │     ├── LuCI JS 语法检查 (`node --check` / ESLint) 与 i18n 校验 (`check-i18n.sh`)
+  │     └── 确认仓库无残留 `uc.out`
+  └── Job B [scripts/verify-local.sh -> openwrt/rootfs:*-openwrt-25.12 离线容器]:
+        ├── 下载并校验真实 sing-box (linux-*-musl) 对合成配置执行 `sing-box check -c <out> -D /tmp/nimbus-check-dir`
+        ├── 执行 `nft -c -f` 校验双态 nftables 规则语法
+        ├── ucode -S -c -o /dev/null（独立脚本）与 ucode -S -L ... -e "import ..."（ES 模块全量语法校验）
+        └── tests/run_tests.sh (全量单元测试套件)
        │
        ▼
-Stage 2: Dual-Format SDK Build Matrix (打 Tag 或 workflow_dispatch dry_run 触发: .github/workflows/release.yml，M1 交付骨架并于 M6 终验)
-  ├── Job 0 [resolve-version]: 解析 Git Tag（支持 SemVer `vX.Y.Z` 及预发布 `vX.Y.Z-(alpha|beta|pre|rc)[.N]`），按包管理器规则分别映射 `opkg` (`~beta1`) 与 `apk` (`_beta1`) 的 `NIMBUS_PKG_VERSION` 并标记 `is_prerelease`
-  ├── Job A [opkg]: openwrt/sdk:x86-64-openwrt-24.10
-  │     ├── 若为按需初始化镜像先执行 `[ ! -d ./scripts ] && ./setup.sh`
-  │     ├── 挂载仓库为本地 feed: `src-link nimbus $GITHUB_WORKSPACE`，执行 `feeds update luci nimbus && feeds install -a -p luci -p nimbus`（`luci-app-nimbus` 通过 `include $(TOPDIR)/feeds/luci/luci.mk` 构建）
-  │     ├── 编译 nimbus + luci-app-nimbus + luci-i18n-nimbus-zh-cn -> *_all.ipk（三包版本统一）
-  │     └── 使用仓库 Secrets 中的 `USIGN_PRIVATE_KEY` 实时派生公钥 `nimbus-usign.pub`、生成签名索引 Packages / Packages.gz / Packages.sig 并自验签
-  └── Job B [apk]:  openwrt/sdk:x86-64-openwrt-25.12
-        ├── 同方式初始化并挂载本地 feed 编译产出 *.apk（三包版本统一）
-        └── 使用仓库 Secrets 中的 `APK_PRIVATE_KEY`（EC P-256）实时派生公钥 `nimbus-apk.pem`，并通过 `apk mkndx` 生成内嵌签名索引 packages.adb
+Stage 2: APK SDK Build & Repo Assembly (打 Tag 或 workflow_dispatch 触发: .github/workflows/release.yml)
+  └── Job [build]: openwrt/sdk:x86-64-openwrt-25.12
+        ├── 解析 Git Tag（支持 SemVer `vX.Y.Z` 及预发布 `vX.Y.Z-(alpha|beta|pre|rc)[.N]`），映射 `NIMBUS_PKG_VERSION`（如 `0.1.0_beta1`）并统一判定 `is_prerelease` / `publish_release` / `publish_pages`
+        ├── 使用仓库 Secrets 中的 `APK_PRIVATE_KEY`（EC P-256）前置校验并实时派生公钥 `keys/nimbus-apk.pem`（非 dry_run 缺失即 fail-fast）
+        ├── 若为按需初始化镜像先执行 `[ ! -d ./scripts ] && ./setup.sh`；挂载仓库为本地 feed `src-link nimbus /src` 并执行 `feeds update luci nimbus`
+        ├── 编译 nimbus + luci-app-nimbus + luci-i18n-nimbus-zh-cn -> *.apk（三包版本统一），并通过 `apk mkndx` 生成内嵌签名索引 `packages.adb`
+        └── 在同一作业内直接生成 `SHA256SUMS` 与 `index.html`，上传 `nimbus-repo` 及（非 dry_run 时）GitHub Pages 产物
        │
        ▼
-Stage 3: Release & GitHub Pages Deploy (仅非 dry_run 的正式 Tag 触发)
-  ├── 发布 GitHub Release（附带全部 .ipk / .apk 与 SHA256SUMS；预发布 Tag 自动附加 `--prerelease`）
-  └── 合并 opkg/、apk/ 与 CI 派生的 keys/ 公钥目录并部署至 GitHub Pages（仓库本体不存放 `keys/` 目录；`index.html` 中 `apk` 安装指引须提示将 `/etc/apk/keys/nimbus-apk.pem` 单文件路径追加至 `/etc/sysupgrade.conf`，切勿保留整个 `/etc/apk/keys/` 目录）
+Stage 3: Release & GitHub Pages Deploy
+  ├── Job [publish-release]（仅 `v*` Tag 触发）：发布 GitHub Release（附带全部 `.apk` 与 `SHA256SUMS`；预发布 Tag 自动附加 `--prerelease`）
+  └── Job [deploy-pages]（`v*` Tag 或 `dry_run=false` 触发，`concurrency: pages` 串行保护）：部署至 GitHub Pages（仓库本体不存放 `keys/` 目录；`index.html` 中 `apk` 安装指引须提示将 `/etc/apk/keys/nimbus-apk.pem` 单文件路径追加至 `/etc/sysupgrade.conf`，切勿保留整个 `/etc/apk/keys/` 目录）
 ```
 
 ### 7.2 GitHub Pages 软件源目录结构
 
 ```text
 https://<owner>.github.io/luci-app-nimbus/
-├── index.html                  # 安装指引页（opkg / apk 源配置命令）
+├── index.html                  # 安装指引页（apk 源配置命令）
+├── SHA256SUMS                  # 全部包与公钥校验和
 ├── keys/
-│   ├── nimbus-usign.pub        # opkg 校验公钥 (usign)
 │   └── nimbus-apk.pem          # apk 校验公钥 (EC P-256)
-├── opkg/
-│   └── all/
-│       ├── Packages
-│       ├── Packages.gz
-│       ├── Packages.sig
-│       ├── nimbus_<ver>_all.ipk
-│       ├── luci-app-nimbus_<ver>_all.ipk
-│       └── luci-i18n-nimbus-zh-cn_<ver>_all.ipk
 └── apk/
     └── all/
         ├── packages.adb        # 含签名的 apk 索引

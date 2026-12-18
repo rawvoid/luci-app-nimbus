@@ -1,6 +1,6 @@
 # luci-app-nimbus
 
-面向 **OpenWrt 24.10+**（同时支持 `opkg` 与 OpenWrt 25.12+ `apk`）的现代 `sing-box` 透明代理控制器，包含后端核心包 `nimbus` 与 LuCI 前端包 `luci-app-nimbus`（全架构通用 `PKGARCH:=all`）。
+面向 **OpenWrt 25.12+**（`apk`）的现代 `sing-box` 透明代理控制器，包含后端核心包 `nimbus` 与 LuCI 前端包 `luci-app-nimbus`（全架构通用 `PKGARCH:=all`）。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ## 系统要求
 
-- **OpenWrt 24.10**（`opkg`）或 **OpenWrt 25.12+**（`apk`）
+- **OpenWrt 25.12+**（`apk`）
 - 包管理器会自动解析安装所需依赖：`ucode`、`ucode-mod-*`、`rpcd-mod-ucode`、`nftables-json`、`ip-full`、`curl`、`ca-bundle`、`kmod-nft-core`、`kmod-nft-fib`、`kmod-nft-nat`、`kmod-nft-tproxy` 等。
   > 注意：`nimbus` 强依赖 `nftables-json`（用于 `nft -j`），若固件预装了精简版 `nftables-nojson`，请先替换为 `nftables-json`。
 
@@ -31,27 +31,7 @@
 
 ## 安装指南
 
-推荐直接添加本项目的 GitHub Pages 签名软件源（`https://rawvoid.github.io/luci-app-nimbus/`），也可从 [GitHub Releases](https://github.com/rawvoid/luci-app-nimbus/releases) 手动下载 `.ipk` / `.apk` 安装。
-
-### OpenWrt 24.10（`opkg`）
-
-```sh
-wget -O /tmp/nimbus-usign.pub https://rawvoid.github.io/luci-app-nimbus/keys/nimbus-usign.pub
-mv /tmp/nimbus-usign.pub "/etc/opkg/keys/$(usign -F -p /tmp/nimbus-usign.pub)"
-grep -qxF 'src/gz nimbus https://rawvoid.github.io/luci-app-nimbus/opkg/all' /etc/opkg/customfeeds.conf || \
-  echo 'src/gz nimbus https://rawvoid.github.io/luci-app-nimbus/opkg/all' >> /etc/opkg/customfeeds.conf
-opkg update
-opkg install luci-app-nimbus luci-i18n-nimbus-zh-cn
-```
-
-后续升级（将 `nimbus` 放最后，避免 `opkg` 逐包升级时先停代理影响后续包下载）：
-
-```sh
-opkg update
-opkg upgrade luci-i18n-nimbus-zh-cn luci-app-nimbus nimbus
-```
-
-### OpenWrt 25.12+（`apk`）
+推荐直接添加本项目的 GitHub Pages 签名软件源（`https://rawvoid.github.io/luci-app-nimbus/`），也可从 [GitHub Releases](https://github.com/rawvoid/luci-app-nimbus/releases) 手动下载 `.apk` 安装。
 
 > 请仅将单个公钥文件路径 `/etc/apk/keys/nimbus-apk.pem` 追加到 `/etc/sysupgrade.conf`，**切勿**保留整个 `/etc/apk/keys/` 目录。
 
@@ -94,10 +74,6 @@ apk upgrade nimbus luci-app-nimbus luci-i18n-nimbus-zh-cn
 卸载 `nimbus` 时，包内 `prerm` 钩子会自动停止服务、删除 `table inet nimbus`、清理策略路由、从备份快照无损还原 `dnsmasq` 并移除相关定时任务：
 
 ```sh
-# opkg
-opkg remove luci-i18n-nimbus-zh-cn luci-app-nimbus nimbus
-
-# apk
 apk del luci-i18n-nimbus-zh-cn luci-app-nimbus nimbus
 ```
 

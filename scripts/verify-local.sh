@@ -11,12 +11,8 @@ SINGBOX_VERSION="1.14.4"
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/luci-app-nimbus"
 
 TMP_DIR=""
-TMP_CONTAINER=""
 
 cleanup() {
-    if [ -n "$TMP_CONTAINER" ]; then
-        docker rm -f "$TMP_CONTAINER" >/dev/null 2>&1 || true
-    fi
     if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
         rm -rf "$TMP_DIR"
     fi
@@ -53,13 +49,13 @@ detect_arch() {
     case "$host_uname" in
         arm64|aarch64)
             ARCH="arm64"
-            BASE_IMAGE="openwrt/rootfs:armsr-armv8-openwrt-24.10"
+            BASE_IMAGE="openwrt/rootfs:armsr-armv8-openwrt-25.12"
             SINGBOX_ASSET="sing-box-${SINGBOX_VERSION}-linux-arm64-musl.tar.gz"
             SINGBOX_SHA256="b95e25f921dc5e17a4cf13327243d1177642c7e35425bf5372862c477c359f56"
             ;;
         x86_64|amd64)
             ARCH="amd64"
-            BASE_IMAGE="openwrt/rootfs:x86-64-openwrt-24.10"
+            BASE_IMAGE="openwrt/rootfs:x86-64-openwrt-25.12"
             SINGBOX_ASSET="sing-box-${SINGBOX_VERSION}-linux-amd64-musl.tar.gz"
             SINGBOX_SHA256="8f7c5f0651238850d96a0e488e5473cd77ec1a0098f63942e943f475a12057ca"
             ;;
@@ -67,7 +63,6 @@ detect_arch() {
             die "unsupported host architecture: ${host_uname} (expected arm64/aarch64 or x86_64/amd64)"
             ;;
     esac
-    VERIFY_IMAGE="nimbus-verify-rootfs:${ARCH}"
     BIN_DIR="${CACHE_ROOT}/bin/${ARCH}"
     SINGBOX_BIN_CACHE="${BIN_DIR}/sing-box"
     SINGBOX_META="${BIN_DIR}/.sing-box.meta"
@@ -117,25 +112,14 @@ ensure_singbox_cache() {
 }
 
 ensure_docker_image() {
-    if ! docker image inspect "$VERIFY_IMAGE" >/dev/null 2>&1; then
-        printf '[cache] preparing Docker image %s from %s ...\n' "$VERIFY_IMAGE" "$BASE_IMAGE"
-        if ! docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
-            docker pull "$BASE_IMAGE"
-        fi
-        base_platform=$(docker image inspect "$BASE_IMAGE" --format '{{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}')
-        TMP_CONTAINER="nimbus-verify-setup-$$"
-        docker rm -f "$TMP_CONTAINER" >/dev/null 2>&1 || true
-        docker run --name "$TMP_CONTAINER" --platform "$base_platform" "$BASE_IMAGE" \
-            sh -c 'mkdir -p /var/lock && opkg update && opkg install ucode-mod-uloop && rm -rf /var/opkg-lists/*'
-        docker commit --change 'CMD ["/bin/sh"]' "$TMP_CONTAINER" "$VERIFY_IMAGE" >/dev/null
-        docker rm -f "$TMP_CONTAINER" >/dev/null 2>&1 || true
-        TMP_CONTAINER=""
-        printf '[cache] cached Docker image %s (platform %s)\n' "$VERIFY_IMAGE" "$base_platform"
+    if ! docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
+        printf '[cache] pulling Docker image %s ...\n' "$BASE_IMAGE"
+        docker pull "$BASE_IMAGE"
     else
-        printf '[cache] using cached Docker image %s\n' "$VERIFY_IMAGE"
+        printf '[cache] using cached Docker image %s\n' "$BASE_IMAGE"
     fi
 
-    VERIFY_PLATFORM=$(docker image inspect "$VERIFY_IMAGE" --format '{{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}')
+    VERIFY_PLATFORM=$(docker image inspect "$BASE_IMAGE" --format '{{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}')
 }
 
 run_host_checks() {
@@ -233,7 +217,7 @@ run_host_checks() {
 
 run_container_checks() {
     printf '[container] starting offline verification (%s, platform=%s, --cap-add=NET_ADMIN --network none) ...\n' \
-        "$VERIFY_IMAGE" "$VERIFY_PLATFORM"
+        "$BASE_IMAGE" "$VERIFY_PLATFORM"
 
     docker run --rm -i \
         --platform "$VERIFY_PLATFORM" \
@@ -245,7 +229,7 @@ run_container_checks() {
         -e NFT_BIN=/usr/sbin/nft \
         -e TMPDIR=/tmp \
         -w /tmp \
-        "$VERIFY_IMAGE" \
+        "$BASE_IMAGE" \
         sh -eu -s <<'CONTAINER_EOF'
 printf '[container] sing-box version:\n'
 /usr/local/bin/sing-box version

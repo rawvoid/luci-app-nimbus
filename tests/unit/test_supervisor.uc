@@ -636,9 +636,8 @@ let init_v2 = fs.readfile(repo_root + '/nimbus/files/etc/init.d/nimbus') || '';
 check(index(init_v2, 'procd_set_param term_timeout 10') >= 0 &&
 	index(init_v2, 'elif [ "$lt_rc" -eq 11 ]; then') >= 0 &&
 	index(init_v2, 'service_stopped()') >= 0 &&
-	index(init_v2, '--wait-exit') >= 0 &&
-	index(init_v2, 'if [ "${PKG_UPGRADE:-0}" = "1" ]; then') >= 0,
-	'init.d/nimbus enforces term_timeout 10, rc=11 lock guard, service_stopped --wait-exit, and PKG_UPGRADE guard');
+	index(init_v2, '--wait-exit') >= 0,
+	'init.d/nimbus enforces term_timeout 10, rc=11 lock guard, and service_stopped --wait-exit');
 let hp_v2 = fs.readfile(repo_root + '/nimbus/files/etc/hotplug.d/iface/90-nimbus') || '';
 check(index(hp_v2, '[ "${INTERFACE:-}" = "loopback" ] && exit 0') >= 0,
 	'90-nimbus ignores loopback hotplug events');

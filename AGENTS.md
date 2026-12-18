@@ -18,8 +18,8 @@
 ## 1. 项目定位与目标平台
 
 - **项目名称**：`nimbus`（后端核心包）+ `luci-app-nimbus`（LuCI 前端包）
-- **仓库形态**：单仓库多包（Monorepo），仓库根目录本身即是一个合法的 OpenWrt Feed，并通过 GitHub Actions + GitHub Pages 同时发布 `opkg` 与 `apk` 双格式软件源。
-- **目标系统**：**OpenWrt 24.10 及以上版本**（Linux 6.6+；覆盖 24.10 的 `opkg` 以及 25.12+ 的 `apk`）。
+- **仓库形态**：单仓库多包（Monorepo），仓库根目录本身即是一个合法的 OpenWrt Feed，并通过 GitHub Actions + GitHub Pages 发布 `apk` 签名软件源。
+- **目标系统**：**OpenWrt 25.12 及以上版本**（Linux 6.12+，`apk` 包管理器）。
 - **架构要求**：应用本体为全架构通用（`PKGARCH:=all`），**不含任何需要交叉编译的 C/Go/Rust 源码**。
 - **内核来源**：不依赖系统软件源中的 `sing-box` 包；由 `nimbus` 内置的内核管理模块直接从 `sing-box` GitHub Releases 拉取、校验并安装对应架构的 `musl` 发行包。
 - **支持拓扑**：原生支持**主路由模式**与**旁路由模式**。
@@ -33,7 +33,7 @@
 
 | 模块 | 强制选型 | 说明 |
 | :--- | :--- | :--- |
-| 后端业务逻辑 | **`ucode`**（OpenWrt 24.10+ 原生内置） | 含 `ucode-mod-uloop`，处理配置构建与编排、JSON 操作、访问控制与列表源清洗、nft 规则生成、内核与订阅管理 |
+| 后端业务逻辑 | **`ucode`**（OpenWrt 25.12+ 原生内置） | 含 `ucode-mod-uloop`，处理配置构建与编排、JSON 操作、访问控制与列表源清洗、nft 规则生成、内核与订阅管理 |
 | RPC 服务层 | **`rpcd-mod-ucode`** | 编写 `/usr/share/rpcd/ucode/luci.nimbus.uc`，进程内非阻塞 `uloop` 异步执行 |
 | 服务管理 | **`procd`** (`/etc/init.d/nimbus`) | `USE_PROCD=1`、`procd_add_reload_trigger`、`GOMEMLIMIT`、`-D /var/run/nimbus`；托管 `/usr/share/nimbus/supervisor.uc`（不对 supervisor 开启 `procd respawn`，由其内部维护重试窗口、Fail Handler、真实 PID 文件与日志轮转） |
 | 数据面防火墙 | **独立表 `table inet nimbus`**（`nftables`） | 原生 IPv4/IPv6 双栈，完全独立于 `table inet fw4` |
@@ -41,7 +41,7 @@
 | Web 前端 | **LuCI Client-side JavaScript**（`luci-base`） | 纯 JS 视图（`view.extend` / `form.Map` / `rpc.declare`） |
 | 权限与菜单 | 声明式 JSON | `/usr/share/luci/menu.d/` 与 `/usr/share/rpcd/acl.d/` |
 | DNS 托管 | OpenWrt 原生 **UCI (`dhcp`)** | 仅通过 UCI 操作 `dnsmasq`，并在接管前备份、停用或经 `Package/nimbus/prerm` 卸载时无损还原 |
-| 打包发布 | OpenWrt SDK（CI Matrix） | 24.10 SDK 产 `.ipk` + `usign` 索引；25.12+ SDK 产 `.apk` + EC P-256 内嵌签名 `packages.adb` |
+| 打包发布 | OpenWrt 25.12+ SDK | 产出 `.apk` + EC P-256 内嵌签名 `packages.adb` |
 
 ---
 
@@ -124,7 +124,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │   ├── run_tests.sh                     # 统一测试入口
 │   ├── fixtures/                        # 多版本 sing-box 配置样本、列表源与 Release 样本
 │   └── unit/                            # ucode 单元测试脚本
-└── .github/workflows/                   # CI 校验、SDK 双轨打包与 GitHub Pages 发布
+└── .github/workflows/                   # CI 校验、SDK 打包与 GitHub Pages 发布
 ```
 
 ---

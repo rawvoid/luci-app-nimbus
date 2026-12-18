@@ -1,6 +1,5 @@
 .DS_Store
 uc.out
-*.ipk
 *.apk
 *.tmp
 *.key

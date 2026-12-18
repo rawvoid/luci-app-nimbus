@@ -121,9 +121,6 @@ restart() {
 
 service_stopped() {
 	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --wait-exit >/dev/null || true
-	if [ "${PKG_UPGRADE:-0}" = "1" ]; then
-		return 0
-	fi
 	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --stop >/dev/null
 }
 

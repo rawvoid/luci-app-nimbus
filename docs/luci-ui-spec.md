@@ -128,7 +128,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 ## 5. 国际化（i18n）与开发联调
 
 - **避免非规范空白 `msgid`**：
-  OpenWrt 官方编译工具 `po2lmo`（C 实现，SDK 打包 `.ipk`/`.apk` 时由 `luci.mk` 调用）对 `msgid` **原样计算哈希**；而运行时查找（浏览器 `cbi.js` 的 `trimws()` 与服务端 `lib/lmo.c` 的 `lmo_canon_hash()`）会折叠连续空白并裁剪首尾空白。因此：
+  OpenWrt 官方编译工具 `po2lmo`（C 实现，SDK 打包 `.apk` 时由 `luci.mk` 调用）对 `msgid` **原样计算哈希**；而运行时查找（浏览器 `cbi.js` 的 `trimws()` 与服务端 `lib/lmo.c` 的 `lmo_canon_hash()`）会折叠连续空白并裁剪首尾空白。因此：
   - **禁止在 `_('...')` 与 `.pot`/`.po` 的 `msgid` 中包含首尾空格、多余连续空格或换行**（禁用 `_('File: ')`），连接空格必须放在 `_('...')` 外部（如 `[ _('File:'), ' ', filenameCode ]`）。
   - `scripts/deploy-ui.sh` 中的 Python `.lmo` 编译器必须与官方 `po2lmo` 保持一致（原样哈希，不隐式归一化兜底），防止本地热部署掩盖正式打包后的翻译失效问题。
 - **避免与系统词库 `msgid` 冲突**：LuCI 运行时将 `base.*.lmo` 等系统词库与插件词库合并查找，裸泛化单词容易命中系统已有译文（例如 `Source` 在 `luci-base` 中译为网络语义的“源地址”）。遇到多义短词应使用带语境的短语（如 `Initialization`、`Source Profile`）。

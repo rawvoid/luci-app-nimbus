@@ -31,10 +31,6 @@ define Package/nimbus/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 
-if [ "$${PKG_UPGRADE:-0}" = "1" ] || [ "$$1" = "upgrade" ]; then
-	exit 0
-fi
-
 [ -x /etc/init.d/nimbus ] && /etc/init.d/nimbus stop >/dev/null 2>&1 || true
 
 nft delete table inet nimbus >/dev/null 2>&1 || true
@@ -92,7 +88,7 @@ if [ -x /etc/init.d/rpcd ]; then
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 fi
 
-if [ "$${PKG_UPGRADE:-0}" = "1" ] && [ -f /lib/apk/packages/nimbus.list ] && [ -x /etc/init.d/nimbus ]; then
+if [ "$${PKG_UPGRADE:-0}" = "1" ] && [ -x /etc/init.d/nimbus ]; then
 	enabled=$$(uci -q get nimbus.global.enabled 2>/dev/null || echo 0)
 	if [ "$$enabled" = "1" ]; then
 		/etc/init.d/nimbus restart >/dev/null 2>&1 || true

@@ -23,21 +23,21 @@ permissions:
   id-token: write
 
 jobs:
-  resolve-version:
+  build:
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.parse.outputs.tag }}
-      opkg_pkg_version: ${{ steps.parse.outputs.opkg_pkg_version }}
-      apk_pkg_version: ${{ steps.parse.outputs.apk_pkg_version }}
-      pkg_release: ${{ steps.parse.outputs.pkg_release }}
-      is_prerelease: ${{ steps.parse.outputs.is_prerelease }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+      publish_pages: ${{ steps.meta.outputs.publish_pages }}
     steps:
-      - name: Resolve package version and prerelease metadata
-        id: parse
+      - name: Resolve version and release mode
+        id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.version_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           python3 - <<'PY'
           import os
@@ -45,18 +45,22 @@ jobs:
           import sys
 
           event = os.environ.get("EVENT_NAME", "")
+          ref_full = os.environ.get("REF_FULL", "")
+          dry_run = os.environ.get("DRY_RUN", "")
+          publish_release = (event == "push" and ref_full.startswith("refs/tags/v"))
+          publish_pages = publish_release or (event == "workflow_dispatch" and dry_run == "false")
           raw_tag = os.environ.get("REF_NAME", "").strip() if event == "push" else os.environ.get("INPUT_TAG", "").strip()
 
-          out_path = os.environ["GITHUB_OUTPUT"]
-          if not raw_tag:
-              values = {
-                  "tag": "",
-                  "opkg_pkg_version": "",
-                  "apk_pkg_version": "",
-                  "pkg_release": "",
-                  "is_prerelease": "false",
-              }
-          else:
+          values = {
+              "tag": "",
+              "pkg_version": "",
+              "pkg_release": "",
+              "is_prerelease": "false",
+              "publish_release": "true" if publish_release else "false",
+              "publish_pages": "true" if publish_pages else "false",
+          }
+
+          if raw_tag:
               m = re.match(r"^v([0-9]+\.[0-9]+\.[0-9]+)(?:-(alpha|beta|pre|rc)(?:\.?([0-9]+))?)?(?:-r([0-9]+))?$", raw_tag)
               if not m:
                   print(
@@ -67,240 +71,66 @@ jobs:
                   sys.exit(1)
 
               base, pre_kind, pre_num, pkg_rel = m.groups()
-              pkg_rel = pkg_rel or "1"
+              values["tag"] = raw_tag
+              values["pkg_release"] = pkg_rel or "1"
               if pre_kind:
-                  suffix = f"{pre_kind}{pre_num or ''}"
-                  opkg_ver = f"{base}~{suffix}"
-                  apk_ver = f"{base}_{suffix}"
-                  is_pre = "true"
+                  values["pkg_version"] = f"{base}_{pre_kind}{pre_num or ''}"
+                  values["is_prerelease"] = "true"
               else:
-                  opkg_ver = base
-                  apk_ver = base
-                  is_pre = "false"
+                  values["pkg_version"] = base
 
-              values = {
-                  "tag": raw_tag,
-                  "opkg_pkg_version": opkg_ver,
-                  "apk_pkg_version": apk_ver,
-                  "pkg_release": pkg_rel,
-                  "is_prerelease": is_pre,
-              }
-
-          with open(out_path, "a", encoding="utf-8") as fh:
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               for k, v in values.items():
                   fh.write(f"{k}={v}\n")
                   print(f"{k}={v}")
           PY
 
-  build-opkg:
-    needs: resolve-version
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Derive usign public key from USIGN_PRIVATE_KEY (when secret configured)
-        env:
-          USIGN_PRIVATE_KEY: ${{ secrets.USIGN_PRIVATE_KEY }}
-          IS_TAG_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
-        run: |
-          set -eu
-          mkdir -p "${{ github.workspace }}/out-opkg/all"
-          if [ -n "${USIGN_PRIVATE_KEY:-}" ]; then
-            python3 - "${{ github.workspace }}/out-opkg/nimbus-usign.pub" <<'PY'
-          import base64
-          import os
-          import sys
-
-          raw_text = os.environ["USIGN_PRIVATE_KEY"].strip()
-          lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-          if len(lines) < 2:
-              sys.exit("Error: USIGN_PRIVATE_KEY must contain a comment line and a base64 key line")
-
-          try:
-              kraw = base64.b64decode(lines[1], validate=True)
-          except Exception as exc:
-              sys.exit(f"Error: USIGN_PRIVATE_KEY contains invalid base64: {exc}")
-
-          if len(kraw) != 104 or kraw[0:2] != b"Ed":
-              sys.exit(f"Error: USIGN_PRIVATE_KEY is not a valid usign Ed25519 secret key (len={len(kraw)})")
-
-          praw = kraw[0:2] + kraw[32:40] + kraw[72:104]
-          comment = lines[0] if lines[0].startswith("untrusted comment:") else "untrusted comment: luci-app-nimbus package signing key"
-
-          with open(sys.argv[1], "w", encoding="utf-8") as fh:
-              fh.write(f"{comment}\n{base64.b64encode(praw).decode('ascii')}\n")
-
-          print(f"Derived nimbus-usign.pub from USIGN_PRIVATE_KEY (Key ID: {kraw[32:40].hex()})")
-          PY
-          elif [ "${IS_TAG_PUSH:-false}" = "true" ] || [ "${DRY_RUN:-true}" = "false" ]; then
-            echo "Error: USIGN_PRIVATE_KEY secret is required for tag releases and live Pages deploys" >&2
-            exit 1
-          fi
-
-      - name: Build and sign opkg (.ipk) packages with OpenWrt 24.10 SDK
-        env:
-          USIGN_PRIVATE_KEY: ${{ secrets.USIGN_PRIVATE_KEY }}
-          IS_TAG_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
-          NIMBUS_PKG_VERSION: ${{ needs.resolve-version.outputs.opkg_pkg_version }}
-          NIMBUS_PKG_RELEASE: ${{ needs.resolve-version.outputs.pkg_release }}
-        run: |
-          set -eu
-          mkdir -p "${{ github.workspace }}/out-opkg/all"
-          chmod -R 0777 "${{ github.workspace }}/out-opkg"
-
-          docker run --rm -i \
-            -e FORCE_UNSAFE_CONFIGURE=1 \
-            -e USIGN_PRIVATE_KEY \
-            -e IS_TAG_PUSH \
-            -e DRY_RUN \
-            -e NIMBUS_PKG_VERSION \
-            -e NIMBUS_PKG_RELEASE \
-            -v "${{ github.workspace }}:/src:ro" \
-            -v "${{ github.workspace }}/out-opkg:/out" \
-            openwrt/sdk:x86-64-openwrt-24.10 \
-            sh -eu -s <<'SDK_EOF'
-          [ ! -d ./scripts ] && ./setup.sh
-          cp feeds.conf.default feeds.conf
-          printf '\nsrc-link nimbus /src\n' >> feeds.conf
-
-          ./scripts/feeds update luci nimbus
-
-          ./scripts/feeds install -d n -p luci luci-base
-          printf '# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n# CONFIG_ALL_NONSHARED is not set\n# CONFIG_SIGNED_PACKAGES is not set\n' > .config
-          make defconfig
-          make package/feeds/luci/luci-base/host/compile -j"$(nproc)" V=s
-
-          ./scripts/feeds install -d n -p nimbus nimbus luci-app-nimbus
-          rm -rf package/feeds/luci package/kernel/linux tmp
-
-          printf '# CONFIG_ALL is not set\n# CONFIG_ALL_KMODS is not set\n# CONFIG_ALL_NONSHARED is not set\n# CONFIG_SIGNED_PACKAGES is not set\nCONFIG_PACKAGE_nimbus=m\nCONFIG_PACKAGE_luci-app-nimbus=m\n' > .config
-          make defconfig
-
-          make package/nimbus/compile -j"$(nproc)" V=s
-          make package/luci-app-nimbus/compile CONFIG_PACKAGE_luci-i18n-nimbus-zh-cn=m -j"$(nproc)" V=s
-
-          for pat in 'nimbus_*.ipk' 'luci-app-nimbus_*.ipk' 'luci-i18n-nimbus-zh-cn_*.ipk'; do
-            found=$(find bin/packages -type f -name "$pat" | head -n 1)
-            [ -n "$found" ] || { echo "Error: missing expected ipk matching $pat" >&2; exit 1; }
-            cp -f "$found" /out/all/
-          done
-
-          if [ -n "${NIMBUS_PKG_VERSION:-}" ]; then
-            expected_ver="${NIMBUS_PKG_VERSION}-r${NIMBUS_PKG_RELEASE:-1}"
-            for pkg in nimbus luci-app-nimbus luci-i18n-nimbus-zh-cn; do
-              expected_file="/out/all/${pkg}_${expected_ver}_all.ipk"
-              [ -f "$expected_file" ] || { echo "Error: expected versioned ipk not found: $expected_file" >&2; exit 1; }
-            done
-          fi
-
-          ls -la /out/all/
-
-          cd /out/all
-          export PATH="/builder/staging_dir/host/bin:$PATH"
-          export MKHASH="/builder/staging_dir/host/bin/mkhash"
-          /builder/scripts/ipkg-make-index.sh . > Packages
-          gzip -9c Packages > Packages.gz
-
-          if [ -n "${USIGN_PRIVATE_KEY:-}" ]; then
-            printf '%s\n' "$USIGN_PRIVATE_KEY" > /tmp/nimbus-usign.key
-            chmod 0600 /tmp/nimbus-usign.key
-            /builder/staging_dir/host/bin/usign -S -m Packages -s /tmp/nimbus-usign.key -x Packages.sig
-            rm -f /tmp/nimbus-usign.key
-            /builder/staging_dir/host/bin/usign -V -m Packages -p /out/nimbus-usign.pub -x Packages.sig
-          elif [ "${IS_TAG_PUSH:-false}" = "true" ] || [ "${DRY_RUN:-true}" = "false" ]; then
-            echo "Error: USIGN_PRIVATE_KEY secret is required for tag releases and live Pages deploys" >&2
-            exit 1
-          else
-            echo "::warning::USIGN_PRIVATE_KEY secret not set; skipping Packages.sig in dry_run"
-          fi
-          SDK_EOF
-
-      - name: Verify produced .ipk contents and metadata
-        run: |
-          set -eu
-          tmp_inspect=$(mktemp -d)
-          trap 'rm -rf "$tmp_inspect"' EXIT
-
-          for ipk in "${{ github.workspace }}/out-opkg/all"/*.ipk; do
-            echo "=== Inspecting $(basename "$ipk") ==="
-            mkdir -p "$tmp_inspect/pkg"
-            tar -xzf "$ipk" -C "$tmp_inspect/pkg" 2>/dev/null || (cd "$tmp_inspect/pkg" && ar x "$ipk")
-            tar -xzOf "$tmp_inspect/pkg/control.tar.gz" ./control
-            tar -tzf "$tmp_inspect/pkg/data.tar.gz"
-            if [ -f "$tmp_inspect/pkg/control.tar.gz" ]; then
-              ctrl_list=$(tar -tzf "$tmp_inspect/pkg/control.tar.gz")
-              for name in prerm prerm-pkg postinst postinst-pkg; do
-                entry=$(printf '%s\n' "$ctrl_list" | grep -E "^(\./)?${name}$" | head -n 1 || true)
-                if [ -n "$entry" ]; then
-                  echo "--- ${name} ---"
-                  tar -xzOf "$tmp_inspect/pkg/control.tar.gz" "$entry"
-                fi
-              done
-            fi
-            rm -rf "$tmp_inspect/pkg"
-          done
-
-      - name: Upload opkg artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: opkg-artifacts
-          path: out-opkg/
-          retention-days: 7
-
-  build-apk:
-    needs: resolve-version
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Derive EC P-256 public key from APK_PRIVATE_KEY (when secret configured)
+      - name: Derive EC P-256 public key from APK_PRIVATE_KEY
         env:
           APK_PRIVATE_KEY: ${{ secrets.APK_PRIVATE_KEY }}
-          IS_TAG_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+          PUBLISH_PAGES: ${{ steps.meta.outputs.publish_pages }}
+          REPO_DIR: ${{ runner.temp }}/repo
         run: |
           set -eu
-          mkdir -p "${{ github.workspace }}/out-apk/all"
+          mkdir -p "$REPO_DIR/apk/all" "$REPO_DIR/keys"
           if [ -n "${APK_PRIVATE_KEY:-}" ]; then
-            printf '%s\n' "$APK_PRIVATE_KEY" | openssl pkey -pubout -out "${{ github.workspace }}/out-apk/nimbus-apk.pem" 2>/dev/null || {
+            printf '%s\n' "$APK_PRIVATE_KEY" | openssl pkey -pubout -out "$REPO_DIR/keys/nimbus-apk.pem" 2>/dev/null || {
               echo "Error: APK_PRIVATE_KEY secret is not a valid PEM private key" >&2
               exit 1
             }
-            openssl pkey -pubin -in "${{ github.workspace }}/out-apk/nimbus-apk.pem" -text -noout | grep -q "prime256v1" || {
+            openssl pkey -pubin -in "$REPO_DIR/keys/nimbus-apk.pem" -text -noout | grep -q "prime256v1" || {
               echo "Error: APK_PRIVATE_KEY must be an EC P-256 (prime256v1) private key" >&2
               exit 1
             }
+            chmod 0644 "$REPO_DIR/keys/nimbus-apk.pem"
             echo "Derived EC P-256 public key nimbus-apk.pem from APK_PRIVATE_KEY"
-          elif [ "${IS_TAG_PUSH:-false}" = "true" ] || [ "${DRY_RUN:-true}" = "false" ]; then
+          elif [ "$PUBLISH_PAGES" = "true" ]; then
             echo "Error: APK_PRIVATE_KEY secret is required for tag releases and live Pages deploys" >&2
             exit 1
+          else
+            echo "::warning::APK_PRIVATE_KEY secret not set; generating unsigned packages.adb in dry_run"
           fi
 
-      - name: Build and sign apk (.apk) packages with OpenWrt 25.12 SDK
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and sign apk packages with OpenWrt 25.12 SDK
         env:
           APK_PRIVATE_KEY: ${{ secrets.APK_PRIVATE_KEY }}
-          IS_TAG_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
-          NIMBUS_PKG_VERSION: ${{ needs.resolve-version.outputs.apk_pkg_version }}
-          NIMBUS_PKG_RELEASE: ${{ needs.resolve-version.outputs.pkg_release }}
+          NIMBUS_PKG_VERSION: ${{ steps.meta.outputs.pkg_version }}
+          NIMBUS_PKG_RELEASE: ${{ steps.meta.outputs.pkg_release }}
+          REPO_DIR: ${{ runner.temp }}/repo
         run: |
           set -eu
-          mkdir -p "${{ github.workspace }}/out-apk/all"
-          chmod -R 0777 "${{ github.workspace }}/out-apk"
+          chmod 0777 "$REPO_DIR/apk/all"
 
           docker run --rm -i \
             -e FORCE_UNSAFE_CONFIGURE=1 \
             -e APK_PRIVATE_KEY \
-            -e IS_TAG_PUSH \
-            -e DRY_RUN \
             -e NIMBUS_PKG_VERSION \
             -e NIMBUS_PKG_RELEASE \
             -v "${{ github.workspace }}:/src:ro" \
-            -v "${{ github.workspace }}/out-apk:/out" \
+            -v "$REPO_DIR:/out" \
             openwrt/sdk:x86-64-openwrt-25.12 \
             sh -eu -s <<'SDK_EOF'
           [ ! -d ./scripts ] && ./setup.sh
@@ -326,26 +156,26 @@ jobs:
           for pat in 'nimbus-[0-9]*.apk' 'luci-app-nimbus-*.apk' 'luci-i18n-nimbus-zh-cn-*.apk'; do
             found=$(find bin/packages -type f -name "$pat" | head -n 1)
             [ -n "$found" ] || { echo "Error: missing expected apk matching $pat" >&2; exit 1; }
-            cp -f "$found" /out/all/
+            cp -f "$found" /out/apk/all/
           done
 
           if [ -n "${NIMBUS_PKG_VERSION:-}" ]; then
             expected_ver="${NIMBUS_PKG_VERSION}-r${NIMBUS_PKG_RELEASE:-1}"
             for pkg in nimbus luci-app-nimbus luci-i18n-nimbus-zh-cn; do
-              expected_file="/out/all/${pkg}-${expected_ver}.apk"
+              expected_file="/out/apk/all/${pkg}-${expected_ver}.apk"
               [ -f "$expected_file" ] || { echo "Error: expected versioned apk not found: $expected_file" >&2; exit 1; }
             done
           fi
 
-          ls -la /out/all/
+          ls -la /out/apk/all/
 
           APK_BIN="/builder/staging_dir/host/bin/apk"
           SDK_ROOT="$PWD"
           mkdir -p /tmp/keys
-          cd /out/all
+          cd /out/apk/all
 
           if [ -n "${APK_PRIVATE_KEY:-}" ]; then
-            cp -f /out/nimbus-apk.pem /tmp/keys/nimbus-apk.pem
+            cp -f /out/keys/nimbus-apk.pem /tmp/keys/nimbus-apk.pem
             printf '%s\n' "$APK_PRIVATE_KEY" > /tmp/nimbus-apk.pem
             chmod 0600 /tmp/nimbus-apk.pem
             "$APK_BIN" mkndx \
@@ -356,11 +186,7 @@ jobs:
               --output packages.adb \
               *.apk
             rm -f /tmp/nimbus-apk.pem
-          elif [ "${IS_TAG_PUSH:-false}" = "true" ] || [ "${DRY_RUN:-true}" = "false" ]; then
-            echo "Error: APK_PRIVATE_KEY secret is required for tag releases and live Pages deploys" >&2
-            exit 1
           else
-            echo "::warning::APK_PRIVATE_KEY secret not set; generating unsigned packages.adb in dry_run"
             "$APK_BIN" mkndx \
               --root "$SDK_ROOT" \
               --keys-dir /tmp/keys \
@@ -369,120 +195,67 @@ jobs:
               *.apk
           fi
 
+          chmod 0644 *.apk packages.adb
           [ -s packages.adb ] || { echo "Error: packages.adb is missing or empty" >&2; exit 1; }
           "$APK_BIN" adbdump packages.adb | head -n 60 || true
           SDK_EOF
 
-      - name: Upload apk artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: apk-artifacts
-          path: out-apk/
-          retention-days: 7
+          chmod 0755 "$REPO_DIR/apk/all"
 
-  assemble-repo:
-    needs: [resolve-version, build-opkg, build-apk]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download opkg artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: opkg-artifacts
-          path: repo/opkg
-
-      - name: Download apk artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: apk-artifacts
-          path: repo/apk
-
-      - name: Assemble dual-format repo, checksums, and index.html
+      - name: Generate checksums and index.html
         env:
-          RELEASE_TAG: ${{ needs.resolve-version.outputs.tag }}
-          IS_TAG_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          REPO_DIR: ${{ runner.temp }}/repo
         run: |
           set -eu
-          mkdir -p repo/keys
-          if [ -f repo/opkg/nimbus-usign.pub ]; then
-            mv -f repo/opkg/nimbus-usign.pub repo/keys/nimbus-usign.pub
-            chmod 0644 repo/keys/nimbus-usign.pub
-          fi
-          if [ -f repo/apk/nimbus-apk.pem ]; then
-            mv -f repo/apk/nimbus-apk.pem repo/keys/nimbus-apk.pem
-            chmod 0644 repo/keys/nimbus-apk.pem
-          fi
-
-          if [ "${IS_TAG_PUSH:-false}" = "true" ] || [ "${DRY_RUN:-true}" = "false" ]; then
-            [ -s repo/keys/nimbus-usign.pub ] || { echo "Error: missing derived repo/keys/nimbus-usign.pub" >&2; exit 1; }
-            [ -s repo/keys/nimbus-apk.pem ] || { echo "Error: missing derived repo/keys/nimbus-apk.pem" >&2; exit 1; }
-          fi
-
-          if [ -s repo/keys/nimbus-usign.pub ]; then
-            USIGN_KEY_ID=$(python3 -c '
-          import base64
-          lines = open("repo/keys/nimbus-usign.pub", encoding="utf-8").read().strip().splitlines()
-          raw = base64.b64decode(lines[1])
-          print(raw[2:10].hex())
-          ')
-          else
-            echo "::warning::nimbus-usign.pub unavailable (unsigned dry_run); using placeholder Key ID in index.html"
-            USIGN_KEY_ID="UNSIGNED_DRY_RUN"
-          fi
-
           REPO_OWNER="${GITHUB_REPOSITORY%%/*}"
           REPO_NAME="${GITHUB_REPOSITORY#*/}"
           PAGES_URL="https://${REPO_OWNER}.github.io/${REPO_NAME}"
-          VERSION_LINE=""
+          VERSION_SUFFIX=""
           if [ -n "${RELEASE_TAG:-}" ]; then
-            VERSION_LINE="<p>Published release: <code>${RELEASE_TAG}</code></p>"
+            VERSION_SUFFIX=" Published release: <code>${RELEASE_TAG}</code>."
           fi
 
           (
-            cd repo
-            find opkg apk keys -type f | sort | xargs sha256sum > SHA256SUMS
+            cd "$REPO_DIR"
+            find apk keys -type f | sort | xargs sha256sum > SHA256SUMS
           )
 
-          cat <<EOF > repo/index.html
+          cat <<EOF > "$REPO_DIR/index.html"
           <!DOCTYPE html>
           <html lang="en">
           <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>luci-app-nimbus OpenWrt Package Repository</title>
-            <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; color: #1f2328; }
-              pre { background: #f6f8fa; padding: 1rem; border-radius: 6px; overflow-x: auto; }
-              code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-              h1, h2 { border-bottom: 1px solid #d0d7de; padding-bottom: 0.3rem; }
-            </style>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>luci-app-nimbus OpenWrt Repository</title>
+          <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; color: #1f2328; }
+          pre { background: #f6f8fa; padding: 1rem; border-radius: 6px; overflow-x: auto; }
+          code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+          h1, h2 { border-bottom: 1px solid #d0d7de; padding-bottom: 0.3rem; }
+          </style>
           </head>
           <body>
-            <h1>luci-app-nimbus OpenWrt Repository</h1>
-            <p>Architecture-independent (<code>all</code>) dual-format feed for OpenWrt 24.10 (<code>opkg</code>) and OpenWrt 25.12+ (<code>apk</code>).</p>
-            ${VERSION_LINE}
+          <h1>luci-app-nimbus OpenWrt Repository</h1>
+          <p>Architecture-independent (<code>all</code>) <code>apk</code> feed for OpenWrt 25.12+.${VERSION_SUFFIX}</p>
 
-            <h2>OpenWrt 24.10 (<code>opkg</code>)</h2>
-            <pre><code>wget -O /etc/opkg/keys/${USIGN_KEY_ID} ${PAGES_URL}/keys/nimbus-usign.pub
-          grep -qxF 'src/gz nimbus ${PAGES_URL}/opkg/all' /etc/opkg/customfeeds.conf || echo 'src/gz nimbus ${PAGES_URL}/opkg/all' >> /etc/opkg/customfeeds.conf
-          opkg update
-          opkg install luci-app-nimbus luci-i18n-nimbus-zh-cn</code></pre>
-
-            <h2>OpenWrt 25.12+ (<code>apk</code>)</h2>
-            <p>Persist only the single public key file path <code>/etc/apk/keys/nimbus-apk.pem</code> in <code>/etc/sysupgrade.conf</code> (do not preserve the entire <code>/etc/apk/keys/</code> directory).</p>
-            <pre><code>mkdir -p /etc/apk/keys /etc/apk/repositories.d
+          <h2>Installation</h2>
+          <p>Persist only the single public key file path <code>/etc/apk/keys/nimbus-apk.pem</code> in <code>/etc/sysupgrade.conf</code> (do not preserve the entire <code>/etc/apk/keys/</code> directory).</p>
+          <pre>
+          <code>mkdir -p /etc/apk/keys /etc/apk/repositories.d
           wget -O /etc/apk/keys/nimbus-apk.pem ${PAGES_URL}/keys/nimbus-apk.pem
           grep -qxF '/etc/apk/keys/nimbus-apk.pem' /etc/sysupgrade.conf || echo '/etc/apk/keys/nimbus-apk.pem' >> /etc/sysupgrade.conf
           echo '${PAGES_URL}/apk/all/packages.adb' > /etc/apk/repositories.d/nimbus.list
           apk update
           apk add luci-app-nimbus luci-i18n-nimbus-zh-cn</code></pre>
 
-            <h2>Public Keys &amp; Checksums</h2>
-            <ul>
-              <li><a href="keys/nimbus-usign.pub">keys/nimbus-usign.pub</a> (Key ID: <code>${USIGN_KEY_ID}</code>)</li>
-              <li><a href="keys/nimbus-apk.pem">keys/nimbus-apk.pem</a></li>
-              <li><a href="SHA256SUMS">SHA256SUMS</a></li>
-            </ul>
+          <h2>Links</h2>
+          <ul>
+            <li><a href="https://github.com/${GITHUB_REPOSITORY}">GitHub Repository</a> / <a href="https://github.com/${GITHUB_REPOSITORY}/releases">Releases</a></li>
+            <li><a href="apk/all/packages.adb">apk/all/packages.adb</a></li>
+            <li><a href="keys/nimbus-apk.pem">keys/nimbus-apk.pem</a></li>
+            <li><a href="SHA256SUMS">SHA256SUMS</a></li>
+          </ul>
           </body>
           </html>
           EOF
@@ -491,18 +264,18 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nimbus-repo
-          path: repo/
+          path: ${{ runner.temp }}/repo/
           retention-days: 14
 
       - name: Upload GitHub Pages artifact
-        if: github.event_name == 'push' || inputs.dry_run != true
+        if: steps.meta.outputs.publish_pages == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: repo
+          path: ${{ runner.temp }}/repo
 
   publish-release:
-    needs: [resolve-version, assemble-repo]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    if: needs.build.outputs.publish_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Download assembled repository artifact
@@ -514,21 +287,24 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          IS_PRERELEASE: ${{ needs.resolve-version.outputs.is_prerelease }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
         run: |
           set -eu
           tag="${GITHUB_REF_NAME}"
-          set -- repo/opkg/all/*.ipk repo/apk/all/*.apk repo/SHA256SUMS
-          if [ "${IS_PRERELEASE:-false}" = "true" ]; then
+          set -- repo/apk/all/*.apk repo/SHA256SUMS
+          if [ "$IS_PRERELEASE" = "true" ]; then
             gh release create "$tag" "$@" --repo "${GITHUB_REPOSITORY}" --title "$tag" --generate-notes --prerelease
           else
             gh release create "$tag" "$@" --repo "${GITHUB_REPOSITORY}" --title "$tag" --generate-notes
           fi
 
   deploy-pages:
-    needs: assemble-repo
-    if: github.event_name == 'push' || inputs.dry_run != true
+    needs: build
+    if: needs.build.outputs.publish_pages == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -13,16 +13,16 @@
 
 ---
 
-## M1：工程骨架、OpenWrt Feed 打包与 CI/双轨 SDK 流水线
+## M1：工程骨架、OpenWrt Feed 打包与 CI/SDK 流水线
 
-**目标**：建立合规的单仓库多包 OpenWrt Feed 结构，打通自动化静态检查与 `.ipk` + `.apk` 双轨 SDK 编译签名流水线（通过 `dry_run` 验证构建与索引，正式发布留待 M6 完成全部功能后触发）。
+**目标**：建立合规的单仓库多包 OpenWrt Feed 结构，打通自动化静态检查与 OpenWrt 25.12+ `.apk` SDK 编译签名流水线（通过 `dry_run` 验证构建与索引，正式发布留待 M6 完成全部功能后触发）。
 
 ### 交付物
 - 顶层及双包目录与构建文件：
   - `nimbus/Makefile`（`PKGARCH:=all`，声明完整运行时含 `+ucode-mod-uloop`、`+ip-full`、`+nftables-json` 与内核模块 `+kmod-nft-core`、`+kmod-nft-fib`、`+kmod-nft-nat`、`+kmod-nft-tproxy` 依赖，提供 `Package/nimbus/prerm` 卸载还原钩子）
   - `luci-app-nimbus/Makefile`（`PKGARCH:=all`，通过 `include $(TOPDIR)/feeds/luci/luci.mk` 构建，依赖 `+nimbus +luci-base`，自动生成 `luci-i18n-nimbus-zh-cn`）
 - 软件源签名密钥策略（严禁提交私钥进仓库）：
-  - 仓库不保存 `keys/` 目录；CI 构建时直接从 GitHub Secrets（`USIGN_PRIVATE_KEY` / `APK_PRIVATE_KEY`）实时派生公钥 `nimbus-usign.pub` 与 `nimbus-apk.pem` 并随 GitHub Pages 发布
+  - 仓库不保存 `keys/` 目录；CI 构建时直接从 GitHub Secrets（`APK_PRIVATE_KEY`）实时派生公钥 `nimbus-apk.pem` 并随 GitHub Pages 发布
 - 基础系统文件：
   - `nimbus/files/etc/config/nimbus`（与 `docs/uci-schema.md` 第 3 节完全一致）
   - `nimbus/files/etc/uci-defaults/99-nimbus`（初始化 `/etc/nimbus/{profiles,lists/local,lists/cache,bin}` 目录与默认 `custom_direct.txt`）
@@ -31,13 +31,13 @@
 - 测试基础设施：
   - `tests/run_tests.sh`（统一测试入口）
 - GitHub Actions 工作流：
-  - `.github/workflows/ci.yml`（Push/PR 触发：拆分 `openwrt/rootfs:x86-64-openwrt-24.10` 容器运行 `ucode -S -c -o /dev/null` / 模块 `import` 语法校验与单元测试，以及 Ubuntu 宿主机运行 `shellcheck -s sh`、JSON 校验、`sing-box check -D /tmp/nimbus-check-dir`、`sudo nft -c -f` 与 ESLint/Node 检查）
-  - `.github/workflows/release.yml`（`v*` Tag 或 `workflow_dispatch` 触发，支持 `dry_run` 输入：`openwrt/sdk:x86-64-openwrt-24.10` 编译 `.ipk` + `USIGN_PRIVATE_KEY` 签名索引，`openwrt/sdk:x86-64-openwrt-25.12` 编译 `.apk` + `APK_PRIVATE_KEY` EC P-256 签名 `packages.adb`，兼容 `[ ! -d ./scripts ] && ./setup.sh` 初始化与 `feeds update/install luci nimbus`；`dry_run=true` 时仅产出并上传 `nimbus-repo` Artifact，跳过正式 Release 与 Pages 部署）
+  - `.github/workflows/ci.yml`（Push/PR 触发：宿主机运行 `shellcheck -s sh`、JSON 校验、JS 与 i18n 校验，并通过 `scripts/verify-local.sh` 在 `openwrt/rootfs:*-openwrt-25.12` 离线容器内运行 `sing-box check`、`nft -c -f`、`ucode -S` 语法校验与全量单元测试）
+  - `.github/workflows/release.yml`（`v*` Tag 或 `workflow_dispatch` 触发，支持 `dry_run` 输入：`openwrt/sdk:x86-64-openwrt-25.12` 编译 `.apk` + `APK_PRIVATE_KEY` EC P-256 签名 `packages.adb`，兼容 `[ ! -d ./scripts ] && ./setup.sh` 初始化与 `feeds update/install luci nimbus`；`dry_run=true` 时仅产出并上传 `nimbus-repo` Artifact，跳过正式 Release 与 Pages 部署）
 
 ### 验收标准
 - [ ] `ucode -S -L nimbus/files/usr/share/nimbus -e "import * as _m from 'common';"` 通过，且工作目录不残留 `./uc.out`
 - [ ] `shellcheck -s sh` 校验所有 Shell 脚本无错误
-- [ ] `release.yml`（`dry_run=true`）双轨 SDK 均能成功将本仓库挂载为 `src-link nimbus` feed 并产出 `nimbus`、`luci-app-nimbus`、`luci-i18n-nimbus-zh-cn` 的 `.ipk` 与 `.apk` 及签名索引
+- [ ] `release.yml`（`dry_run=true`）25.12 SDK 能成功将本仓库挂载为 `src-link nimbus` feed 并产出 `nimbus`、`luci-app-nimbus`、`luci-i18n-nimbus-zh-cn` 的 `.apk` 及签名索引 `packages.adb`
 - [ ] 解包检查产物内容路径、文件权限（可执行位）、`prerm` 钩子、`Depends` 字段及签名索引完全符合预期
 
 ---
@@ -131,9 +131,9 @@
 
 ---
 
-## M6：LuCI 前端视图、双格式发布流水线与实机联调
+## M6：LuCI 前端视图、`apk` 发布流水线与实机联调
 
-**目标**：交付全部 7 个纯客户端 JS LuCI 页面、中英双语翻译、`.ipk` + `.apk` 双轨签名发布与 GitHub Pages 源流水线，并在真实 OpenWrt 环境中完成全链路功能与安全验收。
+**目标**：交付全部 7 个纯客户端 JS LuCI 页面、中英双语翻译、`.apk` 签名发布与 GitHub Pages 源流水线，并在真实 OpenWrt 25.12+ 环境中完成全链路功能与安全验收。
 
 ### 交付物
 - `luci-app-nimbus/htdocs/luci-static/resources/nimbus/api.js`（统一 `rpc.declare` 封装与错误处理）
@@ -146,17 +146,17 @@
   - `core.js`：本机架构/磁盘空间/已安装版本卡片、GitHub 仓库/通道/镜像设置、检查更新、GitHub 一键下载安装与本地上传安装、轮询进度条
   - `logs.js`：内存日志查看器（支持行数选择、自动刷新、清空日志）
 - 国际化文件：`luci-app-nimbus/po/templates/nimbus.pot` 与 `luci-app-nimbus/po/zh_Hans/nimbus.po`
-- 发布流水线校验：`.github/workflows/release.yml`（`dry_run=true` 验证完整终产 `.ipk` + `.apk` 双轨产物、签名索引与带 `apk` 单文件密钥持久化至 `/etc/sysupgrade.conf` 指引的 `index.html`）
+- 发布流水线校验：`.github/workflows/release.yml`（`dry_run=true` 验证完整终产 `.apk` 产物、签名索引 `packages.adb` 与带 `apk` 单文件密钥持久化至 `/etc/sysupgrade.conf` 指引的 `index.html`）
 
 ### 验收标准
 - [ ] 全部 JS 文件通过 ESLint 语法与规范检查；所有用户可见字符串均使用 `_('...')` 包裹，中英文翻译无遗漏
-- [ ] 双轨 SDK 发布流水线成功产出已签名的 `opkg`（`Packages.sig`）与 `apk`（`packages.adb`）双格式软件源并部署至 GitHub Pages
-- [ ] **实机 / VM 端到端验证清单**（覆盖至少一套 `opkg` 环境 OpenWrt 24.10 与一套 `apk` 环境 OpenWrt 25.12+）：
-  1. 通过 GitHub Pages 软件源直接 `opkg install luci-app-nimbus` / `apk add luci-app-nimbus` 安装成功
+- [ ] OpenWrt 25.12 SDK 发布流水线成功产出已签名的 `apk`（`packages.adb`）软件源并部署至 GitHub Pages
+- [ ] **实机 / VM 端到端验证清单**（OpenWrt 25.12+ `apk` 环境）：
+  1. 通过 GitHub Pages 软件源直接 `apk add luci-app-nimbus` 安装成功
   2. 在 `Core` 页无代理冷启动（或经镜像）一键拉取并安装 `sing-box` 二进制成功
   3. 上传只读 JSON 配置跑通 `tproxy_redirect` 模式，验证 IPv4 + IPv6 代理正常、统一 `ct mark` 三态缓存生效、直连规则命中且保留 Flow Offloading、Fake-IP 正常走代理
   4. 在 `Access Control` 页测试 IP/端口/域名/设备 `直连 / 代理 / 阻断` 规则排序与列表热更新生效（零 `sing-box` 重启）；故意输入错误条目验证弹窗精准报行号且不破坏原规则
-  5. 验证 `dnsmasq` 接管至 `sing-box`、切回 `none` 后以及通过 `opkg remove` / `apk del` 卸载 `nimbus` 时 `/etc/config/dhcp` 原样无损还原
+  5. 验证 `dnsmasq` 接管至 `sing-box`、切回 `none` 后以及通过 `apk del` 卸载 `nimbus` 时 `/etc/config/dhcp` 原样无损还原
   6. 模拟强杀 `sing-box` 进程耗尽重试窗口或载入错误配置：验证 `fail_open='0'` 时自动切入 `lockdown`，LAN 设备非白名单外网立即被阻断（零真实 IP 泄漏），同时 SSH 与 LuCI 仍可正常登录管理
   7. 验证 `Overview` 页正确识别并一键打开新版 `sing-box API` 内置 Dashboard 与 `clash_api` 面板（点击复制配置时再拉取 `api_secret`）
   8. 连续运行、高频写日志并重载多次后检查 `/etc/nimbus/`、`/var/run/nimbus/` 与 `/var/log/nimbus.log`，确认运行期配置、`cache.db`、`dashboard/` 均驻留内存、日志体积极限控制在 `<= 512KB` 内，且无异常闪存写入

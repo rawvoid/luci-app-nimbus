@@ -167,8 +167,9 @@ for (let topo in topologies) {
 						nft_bin: nft_bin,
 						check_only: true,
 						output_path: out_nft,
+						topology: topo,
 						uci: {
-							global: { topology: topo, proxy_local: pl },
+							global: { proxy_local: pl },
 							access: { enabled: '1', default_policy: dp, lan_device_mode: lm }
 						},
 						mode: mode,
@@ -293,7 +294,7 @@ let order_res = nft.apply_rules({
 	output_path: work_dir + '/rule_order.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 		r_second: { '.type': 'access_rule', '.index': 1, enabled: '1', match_type: 'ip', proto: 'all', ips: [ '10.50.0.0/16' ], policy: 'bypass' },
 		r_first: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'ip', proto: 'all', ips: [ '10.50.1.99' ], policy: 'block' }
@@ -311,7 +312,7 @@ let disabled_acc = nft.apply_rules({
 	output_path: work_dir + '/disabled_acc.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		access: { enabled: '0', default_policy: 'block', lan_device_mode: 'default_proxy' },
 		r_blk: { '.type': 'access_rule', enabled: '1', match_type: 'port', proto: 'tcp', ports: [ '443' ], policy: 'bypass' }
 	}
@@ -353,7 +354,7 @@ check(sc_bypass.ok === true &&
 
 // 3. Live dynamic domain set (`dom_<id>_v4` / `dom_<id>_v6`) snapshot preservation across `apply_rules` rebuilds!
 let dom_uci = {
-	global: { topology: 'main' },
+	global: {},
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 	r_apple: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'apple.com' ], policy: 'bypass' }
 };
@@ -439,43 +440,6 @@ check(dns_dev_mix.ok === true &&
 	index(dns_dev_mix.rules, 'ip saddr 10.11.1.50 goto prerouting_dns_hijack') >= 0 &&
 	index(dns_dev_mix.rules, 'ip saddr 10.11.1.0/24 return') >= 0,
 	'prerouting_dns excludes both block and bypass devices while hijacking proxy devices');
-
-// Network context @alias, >15-char, injection protection, WAN6 /128 stripping, and list device arrays
-let net_alias_dir = work_dir + '/net_alias_uci';
-check(common.ensure_dir(net_alias_dir, 0755), 'create net_alias_dir');
-check(fs.writefile(net_alias_dir + '/network',
-	"config interface 'lan'\n\tlist device 'br-lan'\n\tlist device 'eth0.20'\n\n" +
-	"config interface 'lan6'\n\toption device '@lan'\n\n" +
-	"config interface 'wan'\n\toption ipaddr '203.0.113.55/24'\n\n" +
-	"config interface 'wan6'\n\toption ip6addr '2001:db8:dead::2/64'\n\toption ip6prefix '2001:db8:beef::/56'\n"
-) != null, 'write network UCI fixture');
-
-let ctx_net = nft.resolve_network_context({
-	global: {
-		topology: 'main',
-		lan_interfaces: [ 'lan6', 'evil" }\nflush ruleset\n#', '..' ],
-		wan_interfaces: [ 'wan', 'wan6' ]
-	}
-}, {
-	uci_confdir: net_alias_dir,
-	uci_savedir: net_alias_dir + '/.uci',
-	ubus_dump: { interface: [] }
-});
-check(length(ctx_net.lan_ifaces) == 2 &&
-	index(ctx_net.lan_ifaces, 'br-lan') >= 0 &&
-	index(ctx_net.lan_ifaces, 'eth0.20') >= 0 &&
-	index(ctx_net.wan_v6, '2001:db8:dead::2') >= 0 &&
-	index(ctx_net.wan_v6, '2001:db8:dead::2/64') < 0 &&
-	index(ctx_net.wan_v6, '2001:db8:beef::/56') >= 0,
-	'resolve_network_context handles @alias, list device, injection rejection, and WAN6 /128 host vs ip6prefix');
-
-check(nft.classify_ip_or_cidr('0.0.0.0/0') == null &&
-	nft.classify_ip_or_cidr('::/0') == null &&
-	nft.classify_ip_or_cidr('192.168.10.254/24')?.value == '192.168.10.0/24' &&
-	nft.classify_ip_or_cidr('192.168.10.9/32')?.value == '192.168.10.9/32' &&
-	nft.classify_ip_or_cidr('2001:0db8:0000:0000::1/064')?.value == '2001:db8::/64' &&
-	nft.classify_ip_or_cidr('2001:0db8::9/128')?.value == '2001:db8::9/128',
-	'classify_ip_or_cidr rejects /0 prefixes, masks host bits, preserves /32 & /128, and canonicalizes IPv6 notation');
 
 // 5. Plan C proxy_local=1 (meta skgid, NTP 123, output chains ignore block & port rules)
 let mock_group_file = work_dir + '/etc_group';
@@ -603,10 +567,11 @@ check(length(big_script) > 10000 && big_ms < 2000 && index(big_script, ',\n\t') 
 
 let fw_adv = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'side', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
 	},
 	{
+		topology: 'side',
 		kernel_ipv6: true,
 		lan_ifaces: [ 'br-lan' ],
 		lan_v6: [],
@@ -624,10 +589,11 @@ check(length(fw_adv) == 4, 'check_fw4_lan_input detects zone REJECT, syn_flood, 
 
 let fw_adv_no_v6 = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'side', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
 	},
 	{
+		topology: 'side',
 		kernel_ipv6: false,
 		lan_ifaces: [ 'br-lan' ],
 		lan_v6: [],
@@ -736,7 +702,7 @@ let missing_src_res = nft.apply_rules({
 	dry_run: true,
 	output_path: work_dir + '/missing_src.nft',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy' },
 		cn_ipv4: { '.type': 'list_source', enabled: '1', format: 'ip' },
 		r_cn: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'cn_ipv4', policy: 'bypass' }
@@ -747,7 +713,7 @@ let dom_only_no_src = nft.apply_rules({
 	dry_run: true,
 	output_path: work_dir + '/dom_only_no_src.nft',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy' },
 		ad_doms: { '.type': 'list_source', enabled: '1', format: 'domain' },
 		r_dom_src: { '.type': 'access_rule', enabled: '1', match_type: 'list', list_id: 'ad_doms', policy: 'block' }
@@ -774,7 +740,7 @@ check(index(trusted_rules, '1.0.1.0/24, 1.0.2.0/23') >= 0 && index(trusted_rules
 // Live kernel test: unchanged structural fast-skip + named counter preservation + reset_counters
 let live_ctr_nft = work_dir + '/live_ctr_preserve.nft';
 let ctr_uci_1 = {
-	global: { topology: 'main' },
+	global: {},
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 	r_blk1: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'ip', proto: 'all', ips: [ '198.51.100.77' ], policy: 'block' }
 };
@@ -931,7 +897,7 @@ let sc_rules = sidecar_dir + '/rules.nft';
 let sc_list_sets = sidecar_dir + '/list_sets.nft';
 let sc_wan_sets = sidecar_dir + '/wan_sets.nft';
 let sc_uci = {
-	global: { topology: 'main' },
+	global: {},
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
 };
 let sc_src = {
@@ -1058,7 +1024,7 @@ check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up sidecar test
 // 10. Dataplane optimization regressions: lifecycle Set pruning, single-family ip_list, fast-path promotion,
 //     4-state (has_lan_proxy, has_any_block) hot-reload mark closure, empty Hook omission, and output_udp Fake-IP fast-path
 let fam_uci = {
-	global: { topology: 'side', proxy_local: '1' },
+	global: { proxy_local: '1' },
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 	cn_v4: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'ipv4' },
 	cn_v6: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'ipv6' },
@@ -1077,6 +1043,7 @@ let fam_res = nft.apply_rules({
 	check_only: true,
 	output_path: work_dir + '/fam_side.nft',
 	mode: 'tproxy_redirect',
+	topology: 'side',
 	uci: fam_uci,
 	source_entries: fam_sources,
 	fakeip_v4: [ '198.18.0.0/15' ]
@@ -1113,6 +1080,7 @@ let fam_lock = nft.apply_rules({
 	check_only: true,
 	output_path: work_dir + '/fam_side_lock.nft',
 	mode: 'lockdown',
+	topology: 'side',
 	uci: fam_uci,
 	source_entries: fam_sources,
 	fakeip_v4: [ '198.18.0.0/15' ]
@@ -1177,7 +1145,7 @@ let blk_only = nft.apply_rules({
 	output_path: work_dir + '/state_block_only.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'block', lan_device_mode: 'default_proxy' }
 	}
 });
@@ -1206,7 +1174,7 @@ let byp_only = nft.apply_rules({
 	output_path: work_dir + '/state_bypass_only.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'bypass', lan_device_mode: 'default_proxy' }
 	}
 });
@@ -1228,7 +1196,7 @@ let both_nod = nft.apply_rules({
 	output_path: work_dir + '/state_both_nod.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 		r_b: { '.type': 'access_rule', enabled: '1', match_type: 'ip', ips: [ '198.51.100.5' ], policy: 'block' }
 	}
@@ -1258,7 +1226,7 @@ let out_fk = nft.apply_rules({
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
 	uci: {
-		global: { topology: 'main', proxy_local: '1' },
+		global: { proxy_local: '1' },
 		access: { enabled: '1', default_policy: 'bypass', lan_device_mode: 'default_bypass' }
 	},
 	fakeip_v4: [ '198.18.0.0/15' ]
@@ -1294,7 +1262,7 @@ let out_udp_v6_only = nft.apply_rules({
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
 	uci: {
-		global: { topology: 'main', proxy_local: '1' },
+		global: { proxy_local: '1' },
 		access: { enabled: '1', default_policy: 'bypass', lan_device_mode: 'default_bypass' },
 		r_u6: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'ip', proto: 'udp', ips: [ '2606:4700:4700::1111' ], policy: 'proxy' }
 	}
@@ -1318,7 +1286,7 @@ check(out_udp_v6_only.ok === true &&
 
 // Pure device-block mode (default_bypass + block device only, no proxy device) in both tproxy_redirect and lockdown
 let pure_dev_blk_uci = {
-	global: { topology: 'main' },
+	global: {},
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_bypass' }
 };
 let pure_dev_blk_run = nft.apply_rules({
@@ -1356,7 +1324,7 @@ let dev_blk_only = nft.apply_rules({
 	output_path: work_dir + '/dev_blk_only.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
 	},
 	lan_devices: [
@@ -1379,7 +1347,7 @@ let sc_pruned_sets = nft.apply_rules({
 	output_path: work_dir + '/sc_pruned_sets.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_bypass' },
 		cn_v4: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'ipv4' },
 		r_list: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'list', list_id: 'cn_v4', policy: 'bypass' },
@@ -1406,7 +1374,7 @@ let out_tcp_only = nft.apply_rules({
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
 	uci: {
-		global: { topology: 'main', proxy_local: '1' },
+		global: { proxy_local: '1' },
 		access: { enabled: '1', default_policy: 'bypass', lan_device_mode: 'default_bypass' },
 		r_tcp_p: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'ip', proto: 'tcp', ips: [ '1.1.1.1' ], policy: 'proxy' },
 		r_port_b: { '.type': 'access_rule', '.index': 1, enabled: '1', match_type: 'port', proto: 'tcp', ports: [ '8080' ], policy: 'block' },
@@ -1435,7 +1403,7 @@ let lock_byp = nft.apply_rules({
 	output_path: work_dir + '/lock_bypass_default.nft',
 	mode: 'lockdown',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'bypass', lan_device_mode: 'default_proxy' }
 	}
 });
@@ -1453,7 +1421,7 @@ let out_none = nft.apply_rules({
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
 	uci: {
-		global: { topology: 'main', proxy_local: '1' },
+		global: { proxy_local: '1' },
 		access: { enabled: '1', default_policy: 'bypass', lan_device_mode: 'default_bypass' }
 	}
 });
@@ -1465,7 +1433,7 @@ check(out_none.ok === true &&
 
 // short_circuit_bypass in lockdown omits forward_lockdown AND supports live hotplug reload_iface_sets()
 let sc_lock_uci = {
-	global: { topology: 'main' },
+	global: {},
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_bypass' }
 };
 let sc_lock = nft.apply_rules({
@@ -1493,10 +1461,11 @@ check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up short_circui
 // 11. Step 4 regressions: dns_redirect='1' diagnostic, simplified parse_counters/get_counters, and >16-elem set formatting
 let dns_redir_main = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'main', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '0' }
 	},
 	{
+		topology: 'main',
 		kernel_ipv6: false,
 		lan_ifaces: [ 'br-lan' ],
 		firewall_uci: {
@@ -1516,10 +1485,11 @@ check(length(dns_redir_main) == 1 &&
 
 let dns_redir_disabled = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'side', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '0' }
 	},
 	{
+		topology: 'side',
 		kernel_ipv6: false,
 		lan_ifaces: [ 'br-lan' ],
 		firewall_uci: {
@@ -1539,10 +1509,11 @@ check(length(dns_redir_disabled) == 0,
 // two LAN-serving instances both triggering dns_redirect & localservice -> deduplicated to 1 each
 let dns_multi_clean = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'main', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
 	},
 	{
+		topology: 'main',
 		kernel_ipv6: true,
 		lan_ifaces: [ 'br-lan' ],
 		lan_v6: [],
@@ -1565,10 +1536,11 @@ check(length(dns_multi_clean) == 0,
 
 let dns_partial_excl = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'main', lan_interfaces: [ 'lan', 'lan2' ] },
+		global: { lan_interfaces: [ 'lan', 'lan2' ] },
 		dns: { hijack_lan_dns: '1' }
 	},
 	{
+		topology: 'main',
 		kernel_ipv6: true,
 		lan_ifaces: [ 'br-lan', 'br-lan2' ],
 		lan_v6: [],
@@ -1586,10 +1558,11 @@ check(length(dns_partial_excl) == 1 && index(dns_partial_excl[0], 'localservice'
 
 let dns_multi_dedup = nft.check_fw4_lan_input(
 	{
-		global: { topology: 'main', lan_interfaces: [ 'lan' ] },
+		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
 	},
 	{
+		topology: 'main',
 		kernel_ipv6: true,
 		lan_ifaces: [ 'br-lan' ],
 		lan_v6: [],
@@ -1645,7 +1618,7 @@ let multi_rules = nft.apply_rules({
 	output_path: work_dir + '/multi_elem.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
 	},
 	access_rules: [
@@ -1681,7 +1654,7 @@ let fw4_live_res = nft.apply_rules({
 	output_path: nimbus_fw4_test,
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
 	}
 });
@@ -1832,7 +1805,7 @@ for (let cidx = 0; cidx < length(acl_lp_cases); cidx++) {
 		output_path: sprintf('%s/acl_lp_%d.nft', work_dir, cidx),
 		mode: 'tproxy_redirect',
 		uci: {
-			global: { topology: 'main' },
+			global: {},
 			access: { enabled: '1', default_policy: tc.dp, lan_device_mode: 'default_proxy' }
 		},
 		lan_devices: opt_dev,
@@ -1863,7 +1836,7 @@ let lan_only_tp = nft.apply_rules({
 	output_path: work_dir + '/lan_only_tproxy.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main', proxy_local: '0' },
+		global: { proxy_local: '0' },
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
 	}
 });
@@ -1898,7 +1871,7 @@ let lean_ports = nft.apply_rules({
 	output_path: work_dir + '/lean_ports_tcp_udp.nft',
 	mode: 'tproxy_redirect',
 	uci: {
-		global: { topology: 'main' },
+		global: {},
 		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
 		src_tu: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'ipv4' }
 	},
@@ -1940,95 +1913,56 @@ check(lean_ports.ok === true &&
 	index(set_p_mrng_blk, 'flags interval') >= 0 && index(set_p_mrng_blk, 'auto-merge') >= 0 && index(set_p_mrng_blk, 'flags constant') < 0,
 	'tcp_udp uses single-rule meta l4proto { tcp, udp }, single port/range inlines without set, discrete multi-port uses flags constant, and range multi-port uses flags interval + auto-merge');
 
-// 13e. 4D wan_6 PPPoE auto-discovery (respecting lan_interfaces exclusion) + fe80::/10 link-local filter in ubus & UCI fallback (keeping CGNAT wan_v4 & GUA/ULA wan_v6)
-let ctx_pppoe = nft.resolve_network_context({
-	global: {
-		topology: 'main',
-		lan_interfaces: [ 'lan' ],
-		wan_interfaces: [ 'wan', 'wan6' ]
+// 14. check_fw4_lan_input: unknown global.lan_interfaces warning and multi-LAN per-interface device resolution
+let fw_unknown_lan = nft.check_fw4_lan_input(
+	{ global: { lan_interfaces: [ 'lan', 'lan_typo' ] }, dns: {} },
+	{
+		skip_network_uci: true,
+		network_uci: {
+			lan: { '.type': 'interface', device: 'br-lan' }
+		},
+		firewall_uci: {
+			defs: { '.type': 'defaults', input: 'ACCEPT', syn_flood: '0', drop_invalid: '0' },
+			z_lan: { '.type': 'zone', name: 'lan', network: [ 'lan' ], input: 'ACCEPT' }
+		},
+		dhcp_uci: {},
+		ubus_dump: {
+			interface: [
+				{ interface: 'lan', up: true, l3_device: 'br-lan' }
+			]
+		}
 	}
-}, {
-	uci_confdir: net_alias_dir,
-	uci_savedir: net_alias_dir + '/.uci',
-	ubus_dump: {
-		interface: [
-			{
-				interface: 'lan',
-				up: true,
-				l3_device: 'br-lan',
-				'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ]
-			},
-			{
-				interface: 'wan',
-				up: true,
-				'ipv4-address': [ { address: '100.64.10.2', mask: 32 } ],
-				'ipv6-address': [ { address: 'fe80::1', mask: 64 } ]
-			},
-			{
-				interface: 'wan_6',
-				up: true,
-				'ipv6-address': [
-					{ address: 'fe80::2', mask: 64 },
-					{ address: 'febf::1234', mask: 64 },
-					{ address: '2001:db8:cafe::1', mask: 128 }
-				],
-				'ipv6-prefix': [
-					{ address: 'fe80::', mask: 64 },
-					{ address: '2001:db8:100::', mask: 56 }
-				]
-			}
-		]
-	}
-});
-check(index(ctx_pppoe.wan_v4, '100.64.10.2') >= 0 &&
-	index(ctx_pppoe.wan_v6, '2001:db8:cafe::1') >= 0 &&
-	index(ctx_pppoe.wan_v6, '2001:db8:100::/56') >= 0 &&
-	index(ctx_pppoe.wan_v6, 'fe80::1') < 0 &&
-	index(ctx_pppoe.wan_v6, 'fe80::2') < 0 &&
-	index(ctx_pppoe.wan_v6, 'febf::1234') < 0 &&
-	index(ctx_pppoe.wan_v6, 'fe80::/64') < 0,
-	'query_network_context_sources auto-discovers PPPoE wan_6, keeps CGNAT wan_v4 and 2001:db8::/56 wan_v6, and filters fe80::/10 link-local');
+);
+check(length(fw_unknown_lan) == 1 &&
+	index(fw_unknown_lan[0], 'lan_typo') >= 0 &&
+	index(fw_unknown_lan[0], 'not found') >= 0,
+	'check_fw4_lan_input warns when explicit global.lan_interfaces contains an unknown interface');
 
-let ctx_lan_excl = nft.resolve_network_context({
-	global: {
-		topology: 'main',
-		lan_interfaces: [ 'lan', 'wan_6' ],
-		wan_interfaces: [ 'wan' ]
+let fw_multi_lan_dev = nft.check_fw4_lan_input(
+	{ global: { lan_interfaces: [ 'lan', 'iot' ] }, dns: {} },
+	{
+		skip_network_uci: true,
+		lan_ifaces: [ 'br-lan', 'br-iot' ],
+		network_uci: {
+			lan: { '.type': 'interface', device: 'br-lan' },
+			iot: { '.type': 'interface', device: 'br-iot' }
+		},
+		firewall_uci: {
+			defs: { '.type': 'defaults', input: 'REJECT', syn_flood: '0', drop_invalid: '0' },
+			z_lan: { '.type': 'zone', name: 'lan', device: [ 'br-lan' ], input: 'ACCEPT' }
+		},
+		dhcp_uci: {},
+		ubus_dump: {
+			interface: [
+				{ interface: 'lan', up: true, l3_device: 'br-lan' },
+				{ interface: 'iot', up: true, l3_device: 'br-iot' }
+			]
+		}
 	}
-}, {
-	uci_confdir: net_alias_dir,
-	uci_savedir: net_alias_dir + '/.uci',
-	ubus_dump: {
-		interface: [
-			{ interface: 'lan', up: true, l3_device: 'br-lan' },
-			{ interface: 'wan', up: true, 'ipv4-address': [ { address: '203.0.113.5', mask: 24 } ] },
-			{ interface: 'wan_6', up: true, l3_device: 'eth1.6', 'ipv6-address': [ { address: '2001:db8:999::1', mask: 64 } ] }
-		]
-	}
-});
-check(index(ctx_lan_excl.wan_v6, '2001:db8:999::1') < 0 &&
-	index(ctx_lan_excl.lan_v6, '2001:db8:999::/64') >= 0,
-	'query_network_context_sources does not auto-discover <wname>_6 into wan_v6 when listed in lan_interfaces');
-
-let ll_uci_dir = work_dir + '/ll_uci';
-check(common.ensure_dir(ll_uci_dir, 0755), 'create ll_uci_dir');
-check(fs.writefile(ll_uci_dir + '/network',
-	"config interface 'lan'\n\toption device 'br-lan'\n\n" +
-	"config interface 'wan'\n\toption ipaddr '100.64.20.5/24'\n\n" +
-	"config interface 'wan6'\n\tlist ip6addr 'fe80::9/64'\n\tlist ip6addr '2001:db8:dead::2/64'\n\tlist ip6prefix 'fe80::/64'\n\tlist ip6prefix '2001:db8:beef::/56'\n"
-) != null, 'write link-local UCI fallback fixture');
-let ctx_ll_uci = nft.resolve_network_context({
-	global: { topology: 'main', lan_interfaces: [ 'lan' ], wan_interfaces: [ 'wan', 'wan6' ] }
-}, {
-	uci_confdir: ll_uci_dir,
-	uci_savedir: ll_uci_dir + '/.uci',
-	ubus_dump: { interface: [] }
-});
-check(index(ctx_ll_uci.wan_v4, '100.64.20.5') >= 0 &&
-	index(ctx_ll_uci.wan_v6, '2001:db8:dead::2') >= 0 &&
-	index(ctx_ll_uci.wan_v6, '2001:db8:beef::/56') >= 0 &&
-	index(ctx_ll_uci.wan_v6, 'fe80::9') < 0 &&
-	index(ctx_ll_uci.wan_v6, 'fe80::/64') < 0,
-	'UCI fallback filters fe80::/10 link-local from wan_v6 while preserving CGNAT wan_v4 and GUA wan_v6');
+);
+check(length(fw_multi_lan_dev) == 1 &&
+	index(fw_multi_lan_dev[0], '"iot"') >= 0 &&
+	index(fw_multi_lan_dev[0], '"lan"') < 0,
+	'check_fw4_lan_input resolves each LAN interface device independently without options.lan_ifaces pollution');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

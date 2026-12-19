@@ -17,17 +17,17 @@ function check(cond, msg) {
 
 function make_uci(overrides) {
 	let o = overrides || {};
+	let g = {
+		proxy_mode: 'tproxy_redirect',
+		fail_open: '0',
+		proxy_local: o.proxy_local ?? '0',
+		log_level: o.log_level ?? 'warn',
+		active_profile: o.active_profile ?? 'test_prof'
+	};
+	if (o.lan_interfaces != null)
+		g.lan_interfaces = o.lan_interfaces;
 	return {
-		global: {
-			topology: o.topology ?? 'main',
-			proxy_mode: 'tproxy_redirect',
-			fail_open: '0',
-			lan_interfaces: o.lan_interfaces ?? [ 'lan' ],
-			wan_interfaces: o.wan_interfaces ?? [ 'wan', 'wan6' ],
-			proxy_local: o.proxy_local ?? '0',
-			log_level: o.log_level ?? 'warn',
-			active_profile: o.active_profile ?? 'test_prof'
-		},
+		global: g,
 		proxy: {
 			redirect_port: o.redirect_port ?? '7891',
 			tproxy_port: o.tproxy_port ?? '7892',
@@ -352,7 +352,6 @@ let fake_dump_main_down = {
 	]
 };
 let local_dns_pending = cb.transform_config(local_dns_cfg, make_uci({
-	topology: 'main',
 	dns_mode: 'dnsmasq_singbox'
 }), {
 	resolv_auto_path: work_dir + '/nonexistent.auto',
@@ -370,7 +369,7 @@ check(local_dns_pending.ok === true &&
 
 // build_config: validate_only=true succeeds offline when WAN DNS is unavailable; runtime build returns ERR_WAIT_UPSTREAM after sing-box check
 let pending_validate_ok = cb.build_config({
-	uci: make_uci({ topology: 'main', dns_mode: 'dnsmasq_singbox' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		route: { default_domain_resolver: 'dns-remote' }
@@ -387,7 +386,7 @@ check(pending_validate_ok.ok === true && pending_validate_ok.context.waiting_ups
 	'validate_only=true passes real sing-box check offline when upstream DNS is unavailable');
 
 let pending_runtime_wait = cb.build_config({
-	uci: make_uci({ topology: 'main', dns_mode: 'dnsmasq_singbox' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		route: { default_domain_resolver: 'dns-remote' }
@@ -408,7 +407,7 @@ check(pending_runtime_wait.ok === false &&
 	'runtime build_config returns ERR_WAIT_UPSTREAM after sing-box check without publishing unrewritten config');
 
 let pending_broken_cfg = cb.build_config({
-	uci: make_uci({ topology: 'main', dns_mode: 'dnsmasq_singbox' }),
+	uci: make_uci({ dns_mode: 'dnsmasq_singbox' }),
 	raw_config: {
 		...local_dns_cfg,
 		outbounds: [ { type: 'nonexistent_proto_xyz', tag: 'bad' } ]
@@ -428,13 +427,19 @@ check(pending_broken_cfg.ok === false &&
 	'runtime build_config still catches real sing-box config errors even when upstream DNS is missing');
 
 let side_dns_res = cb.transform_config(local_dns_cfg, make_uci({
-	topology: 'side',
 	dns_mode: 'dnsmasq_singbox'
 }), {
 	resolv_auto_path: work_dir + '/nonexistent.auto',
 	ubus_dump: {
 		interface: [
-			{ interface: 'lan', up: true, 'ipv4-address': [ { address: '10.11.1.2', mask: 24 } ], 'dns-server': [ '10.11.1.1' ] }
+			{
+				interface: 'lan',
+				up: true,
+				l3_device: 'br-lan',
+				'ipv4-address': [ { address: '10.11.1.2', mask: 24 } ],
+				'dns-server': [ '10.11.1.1' ],
+				route: [ { target: '0.0.0.0', mask: 0, nexthop: '10.11.1.1', metric: 0 } ]
+			}
 		]
 	},
 	skip_ubus: true,
@@ -881,7 +886,7 @@ check(no_v6_kernel_dns.ok === true && no_v6_kernel_dns.context.waiting_upstream 
 // 13b. Review hardening: resolv.conf.auto down-interface skip, IPv6 link-local/multicast filtering, side-router LAN priority, and multi-local rewrite
 let down_resolv_file = work_dir + '/down_resolv.auto';
 common.atomic_write(down_resolv_file, '# Interface wan\nnameserver 202.96.128.86\n', 0644);
-let down_res = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main' }), {
+let down_res = cb.resolve_wan_upstream_dns(make_uci(), {
 	ubus_dump: { interface: [ { interface: 'wan', up: false, 'dns-server': [ '202.96.128.86' ] } ] },
 	resolv_auto_path: down_resolv_file,
 	skip_network_uci: true
@@ -898,20 +903,59 @@ let v6_filter = cb.resolve_wan_upstream_dns(make_uci(), {
 check(v6_filter.server == '2400:3200:baba::1',
 	'resolve_wan_upstream_dns rejects IPv6 link-local/scoped/multicast addresses and picks global unicast IPv6');
 
-let side_prio = cb.resolve_wan_upstream_dns(make_uci({ topology: 'side' }), {
+let side_prio = cb.resolve_wan_upstream_dns(make_uci(), {
 	ubus_dump: {
 		interface: [
 			{ interface: 'wan', up: true, 'dns-server': [ '8.8.4.4' ] },
-			{ interface: 'lan', up: true, 'ipv4-address': [ { address: '192.168.10.2', mask: 24 } ], 'dns-server': [ '192.168.10.1' ] }
+			{
+				interface: 'lan',
+				up: true,
+				l3_device: 'br-lan',
+				'ipv4-address': [ { address: '192.168.10.2', mask: 24 } ],
+				'dns-server': [ '192.168.10.1' ],
+				route: [ { target: '0.0.0.0', mask: 0, nexthop: '192.168.10.1', metric: 0 } ]
+			}
 		]
 	},
 	resolv_auto_path: work_dir + '/nonexistent.auto',
 	skip_network_uci: true
 });
 check(side_prio.server == '192.168.10.1' && side_prio.interface == 'lan' && side_prio.side_lan_risk === true,
-	'side topology prioritizes lan interface DNS over wan interface DNS');
+	'auto-detected side topology prioritizes lan interface DNS over wan interface DNS');
 
-let pd_own = cb.resolve_wan_upstream_dns(make_uci({ topology: 'main' }), {
+let multi_wan_dns = cb.resolve_wan_upstream_dns(make_uci(), {
+	ubus_dump: {
+		interface: [
+			{
+				interface: 'lan',
+				up: true,
+				l3_device: 'br-lan',
+				'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ],
+				'dns-server': [ '192.168.1.99' ]
+			},
+			{
+				interface: 'pppoe_ct',
+				up: true,
+				l3_device: 'pppoe-ct',
+				'dns-server': [ '202.96.128.86' ],
+				route: [ { target: '0.0.0.0', mask: 0, metric: 20 } ]
+			},
+			{
+				interface: 'wwan',
+				up: true,
+				l3_device: 'wwan0',
+				'dns-server': [ '119.29.29.29' ],
+				route: [ { target: '0.0.0.0', mask: 0, metric: 10 } ]
+			}
+		]
+	},
+	resolv_auto_path: work_dir + '/nonexistent.auto',
+	skip_network_uci: true
+});
+check(multi_wan_dns.server == '119.29.29.29' && multi_wan_dns.interface == 'wwan',
+	'resolve_wan_upstream_dns auto-discovers custom WAN names and prefers lower-metric default route DNS');
+
+let pd_own = cb.resolve_wan_upstream_dns(make_uci(), {
 	kernel_ipv6: true,
 	ubus_dump: {
 		interface: [

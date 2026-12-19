@@ -1269,7 +1269,7 @@ check(ip2dom_res.ok === true && ip2dom_res.hot_reloaded === true &&
 // 22. Live nft -f integration: ip_sets_only flushes ONLY sets declared in rules.nft (v4-only output_proxy + auto ip_list, and short_circuit_bypass)
 let live_nft_bin = getenv('NFT_BIN') || '/usr/sbin/nft';
 let live_uci_out =
-	"config main 'global'\n\toption topology 'main'\n\toption proxy_local '1'\n\n" +
+	"config main 'global'\n\toption proxy_local '1'\n\n" +
 	"config dns 'dns'\n\toption mode 'none'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'bypass'\n\toption lan_device_mode 'default_bypass'\n\n" +
 	"config list_source 'both_auto'\n\toption name 'Auto'\n\toption type 'local'\n\toption format 'ip'\n\toption family 'auto'\n\toption enabled '1'\n\toption filename 'both.txt'\n\n" +
@@ -1303,15 +1303,18 @@ let live_sc_hot = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nf
 check(live_sc_full.ok === true && live_sc_hot.ok === true && live_sc_hot.hot_reloaded === false &&
 	fs.stat(fam_list_sets) == null,
 	'live nft ip_sets_only under short_circuit_bypass cleanly no-ops when zero src_* sets are declared');
-// 23. reload_access_control pins live state.topology and state.effective.proxy_local against unreloaded UCI edits
-// 23a. Live main + proxy_local=true, UCI edited to side + proxy_local=0 before service reload
-let drift_uci_side_off =
-	"config main 'global'\n\toption topology 'side'\n\toption proxy_local '0'\n\n" +
+// 23. reload_access_control pins live state.topology and state.effective.proxy_local against unreloaded network/UCI drift
+// 23a. Live main + proxy_local=true, network edited to side (lan.gateway) & UCI proxy_local=0 before service reload
+let drift_uci_off =
+	"config main 'global'\n\toption proxy_local '0'\n\n" +
 	"config dns 'dns'\n\toption mode 'none'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'bypass'\n\toption lan_device_mode 'default_bypass'\n\n" +
 	"config list_source 'both_auto'\n\toption name 'Auto'\n\toption type 'local'\n\toption format 'ip'\n\toption family 'auto'\n\toption enabled '1'\n\toption filename 'both.txt'\n\n" +
 	"config access_rule 'r_auto'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'both_auto'\n\toption policy 'bypass'\n";
-check(common.atomic_write(fam_conf + '/nimbus', drift_uci_side_off, 0644), 'write pending UCI edit (side + proxy_local=0)');
+check(common.atomic_write(fam_conf + '/nimbus', drift_uci_off, 0644), 'write pending UCI edit (proxy_local=0)');
+check(common.atomic_write(fam_conf + '/network',
+	"config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.2'\n\toption netmask '255.255.255.0'\n\toption gateway '192.168.1.1'\n",
+	0644), 'write pending network drift (side via lan.gateway)');
 check(common.write_state({
 	state: 'running',
 	topology: 'main',
@@ -1322,30 +1325,29 @@ check(common.write_state({
 	warnings: [],
 	last_error: null
 }, fam_state), 'seed live running state (topology=main, effective.proxy_local=true)');
-let pin_full_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+let pin_full_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true });
 let pin_rules_1 = fs.readfile(fam_rules) || '';
 check(pin_full_1.ok === true &&
 	index(pin_rules_1, 'set wan_v4 {') >= 0 &&
 	index(pin_rules_1, 'chain output_side_v6 {') < 0 &&
 	index(pin_rules_1, 'chain output_tcp {') >= 0 &&
 	index(pin_rules_1, 'set src_both_auto_v4 {') >= 0,
-	'reload_access_control full rebuild honors live state topology=main & proxy_local=true over unreloaded UCI side/0');
+	'reload_access_control full rebuild honors live state topology=main & proxy_local=true over unreloaded side network & proxy_local=0');
 check(common.atomic_write(fam_local + '/both.txt', '1.0.11.0/24\n2408:8000::/20\n', 0644), 'update both.txt for pinned ip_sets_only');
 fs.unlink(fam_list_sets);
-let pin_hot_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+let pin_hot_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true, ip_sets_only: true });
 let pin_list_1 = fs.readfile(fam_list_sets) || '';
 check(pin_hot_1.ok === true && pin_hot_1.hot_reloaded === true &&
 	index(pin_list_1, 'flush set inet nimbus src_both_auto_v4') >= 0 &&
 	index(pin_list_1, '1.0.11.0/24') >= 0,
 	'reload_access_control ip_sets_only honors live effective.proxy_local=true and still refreshes src_both_auto_v4 after UCI proxy_local=0');
 
-// 23b. Reverse: live side + proxy_local=false, UCI edited to main + proxy_local=1 before service reload
-let drift_uci_main_on = replace(
-	replace(drift_uci_side_off, "option topology 'side'", "option topology 'main'"),
-	"option proxy_local '0'",
-	"option proxy_local '1'"
-);
-check(common.atomic_write(fam_conf + '/nimbus', drift_uci_main_on, 0644), 'write pending UCI edit (main + proxy_local=1)');
+// 23b. Reverse: live side + proxy_local=false, network edited to main (static without gateway) & UCI proxy_local=1 before service reload
+let drift_uci_on = replace(drift_uci_off, "option proxy_local '0'", "option proxy_local '1'");
+check(common.atomic_write(fam_conf + '/nimbus', drift_uci_on, 0644), 'write pending UCI edit (proxy_local=1)');
+check(common.atomic_write(fam_conf + '/network',
+	"config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n",
+	0644), 'write pending network drift (main static lan)');
 check(common.write_state({
 	state: 'running',
 	topology: 'side',
@@ -1356,16 +1358,16 @@ check(common.write_state({
 	warnings: [],
 	last_error: null
 }, fam_state), 'seed live running state (topology=side, effective.proxy_local=false)');
-let pin_full_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+let pin_full_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true });
 let pin_rules_2 = fs.readfile(fam_rules) || '';
 check(pin_full_2.ok === true &&
 	index(pin_rules_2, 'set wan_v4 {') < 0 &&
 	index(pin_rules_2, 'chain output_side_v6 {') >= 0 &&
 	index(pin_rules_2, 'chain output_tcp {') < 0 &&
 	index(pin_rules_2, 'set src_both_auto_v4 {') < 0,
-	'reload_access_control full rebuild honors live state topology=side & proxy_local=false over unreloaded UCI main/1');
+	'reload_access_control full rebuild honors live state topology=side & proxy_local=false over unreloaded main network & proxy_local=1');
 fs.unlink(fam_list_sets);
-let pin_hot_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+let pin_hot_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true, ip_sets_only: true });
 check(pin_hot_2.ok === true && pin_hot_2.hot_reloaded === false &&
 	fs.stat(fam_list_sets) == null,
 	'reload_access_control ip_sets_only honors live effective.proxy_local=false and stays no-op without ENOENT after UCI proxy_local=1');
@@ -1378,7 +1380,7 @@ check(common.ensure_dir(dd_dir, 0755) && common.ensure_dir(dd_dir + '/acl_d', 07
 let dd_resolv = dd_dir + '/resolv.conf.auto';
 check(common.atomic_write(dd_resolv, 'nameserver 202.96.128.86\n', 0644), 'seed dd_resolv');
 let dd_uci_blk =
-	"config main 'global'\n\toption topology 'main'\n\toption proxy_local '1'\n\n" +
+	"config main 'global'\n\toption proxy_local '1'\n\n" +
 	"config dns 'dns'\n\toption mode 'dnsmasq_singbox'\n\n" +
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
 	"config access_rule 'r_blk'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";

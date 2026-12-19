@@ -555,7 +555,7 @@ return view.extend({
 			var cacheContent = [ cacheLabel, ' ', btnClearCache ];
 
 			rows.push(
-				[ _('Network Topology'), st.topology === 'side' ? _('Side Router') : _('Main Router') ],
+				[ _('Network Topology'), st.topology === 'side' ? _('Side Router (Auto)') : _('Main Router (Auto)') ],
 				[ _('Proxy Mode'), formatProxyMode(st.proxy_mode) ],
 				[ _('Failure Policy'), st.fail_open ? _('Fail-Open (Direct Fallback)') : _('Fail-Closed (Lockdown)') ],
 				[ _('sing-box Core'), coreContent ],
@@ -623,13 +623,20 @@ return view.extend({
 				upstreamDnsText = _('Waiting for OpenWrt interface DNS');
 			}
 
+			var lanText = nimbusApi.formatLanInterfaces(eff.lan_interfaces, eff.lan_ifaces) || '-';
+
 			var dpRows = [
+				[ _('LAN Interfaces'), lanText ]
+			];
+			if (Array.isArray(eff.wan_interfaces) && eff.wan_interfaces.length > 0)
+				dpRows.push([ _('WAN Interfaces'), eff.wan_interfaces.join(', ') ]);
+			dpRows.push(
 				[ _('TCP Redirect Port'), fmtPortSource(eff.redirect_port, src.redirect) ],
 				[ _('UDP TPROXY Port'), fmtPortSource(eff.tproxy_port, src.tproxy) ],
 				[ _('Outbound Mark'), eff.outbound_mark || '-' ],
 				[ _('Router Outbound Proxy'), proxyLocalText ],
 				[ _('DNS Takeover'), dnsText ]
-			];
+			);
 			if (upstreamDnsText)
 				dpRows.push([ _('Upstream Direct DNS'), upstreamDnsText ]);
 			dpRows.push([ _('Fake-IP Ranges'), fakeipParts.length ? fakeipParts.join(' | ') : _('None detected') ]);

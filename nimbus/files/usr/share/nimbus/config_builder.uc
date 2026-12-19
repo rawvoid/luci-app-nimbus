@@ -1,9 +1,9 @@
 'use strict';
 
 import * as fs from 'fs';
-import * as ubus from 'ubus';
 import * as common from 'common';
 import * as cc from 'config_composer';
+import * as net from 'network';
 
 const VALID_LOG_LEVELS = [
 	'trace',
@@ -223,115 +223,20 @@ function ip_in_v4_cidr(ip_bytes, net_bytes, prefix) {
 	return true;
 }
 
-function to_name_list(val, fallback) {
-	if (type(val) == 'array') {
-		let out = [];
-		for (let item in val) {
-			let s = trim('' + (item ?? ''));
-			if (length(s) > 0)
-				push_unique(out, s);
-		}
-		return length(out) > 0 ? out : fallback;
-	}
-	if (type(val) == 'string' && length(trim(val)) > 0) {
-		let out = [];
-		for (let part in split(trim(val), /[ \t\r\n,]+/)) {
-			if (length(part) > 0)
-				push_unique(out, part);
-		}
-		return length(out) > 0 ? out : fallback;
-	}
-	return fallback;
-}
-
 function resolve_wan_upstream_dns(uci_cfg, opts) {
 	let options = opts || {};
-	let g = uci_cfg?.global || {};
-	let topology = (g.topology == 'side') ? 'side' : 'main';
 	let kernel_ipv6 = common.has_kernel_ipv6(options);
-	let lan_names = to_name_list(g.lan_interfaces, [ 'lan' ]);
-	let wan_names = to_name_list(g.wan_interfaces, [ 'wan', 'wan6' ]);
-
-	let dump = options.ubus_dump;
-	if (dump == null && options.skip_ubus !== true) {
-		try {
-			let ub = ubus.connect();
-			if (ub) {
-				dump = ub.call('network.interface', 'dump');
-				ub.disconnect();
-			}
-		} catch (e) {
-			dump = null;
-		}
-	}
-
-	let own_ips = {};
+	let net_ctx = net.resolve_context(uci_cfg, options);
+	let topology = net_ctx.topology;
+	let lan_names = net_ctx.lan_aliases;
+	let wan_names = net_ctx.wan_interfaces;
+	let ubus_ifaces = net_ctx.ubus_ifaces || {};
+	let own_ips = net.collect_own_ips(ubus_ifaces, net_ctx.net_uci);
 	let lan_v4_nets = [];
-	let ubus_ifaces = {};
-	if (type(dump?.interface) == 'array') {
-		for (let item in dump.interface) {
-			if (type(item) != 'object' || type(item.interface) != 'string')
-				continue;
-			ubus_ifaces[item.interface] = item;
-			let is_lan = (index(lan_names, item.interface) >= 0);
-
-			for (let k4 in [ 'ipv4-address' ]) {
-				if (type(item[k4]) != 'array')
-					continue;
-				for (let a4 in item[k4]) {
-					let ipb = iptoarr('' + (a4?.address ?? ''));
-					if (ipb && length(ipb) == 4) {
-						own_ips[arrtoip(ipb)] = true;
-						if (is_lan && a4?.mask != null) {
-							let p = parse_v4_cidr(sprintf('%s/%s', arrtoip(ipb), '' + a4.mask));
-							if (p)
-								push(lan_v4_nets, p);
-						}
-					}
-				}
-			}
-			for (let k6 in [ 'ipv6-address', 'ipv6-prefix-assignment' ]) {
-				if (type(item[k6]) != 'array')
-					continue;
-				for (let a6 in item[k6]) {
-					let ipb = iptoarr('' + (a6?.address ?? ''));
-					if (ipb && length(ipb) == 16)
-						own_ips[arrtoip(ipb)] = true;
-					let locb = iptoarr('' + (a6?.['local-address']?.address ?? ''));
-					if (locb && length(locb) == 16)
-						own_ips[arrtoip(locb)] = true;
-				}
-			}
-		}
-	}
-
-	if (options.skip_network_uci !== true) {
-		let net_uci = common.uci_get_all('network', options.uci_confdir, options.uci_savedir);
-		if (type(net_uci) == 'object') {
-			for (let ifname, sec in net_uci) {
-				if (type(sec) != 'object')
-					continue;
-				let is_lan = (index(lan_names, ifname) >= 0);
-				for (let raw in to_name_list(sec.ipaddr, [])) {
-					let p = parse_v4_cidr(raw);
-					if (p) {
-						own_ips[arrtoip(p.bytes)] = true;
-						if (is_lan)
-							push(lan_v4_nets, p);
-					} else {
-						let ipb = iptoarr(raw);
-						if (ipb && length(ipb) == 4)
-							own_ips[arrtoip(ipb)] = true;
-					}
-				}
-				for (let raw6 in to_name_list(sec.ip6addr, [])) {
-					let base6 = split(raw6, '/')[0];
-					let ipb6 = iptoarr(base6);
-					if (ipb6 && length(ipb6) == 16)
-						own_ips[arrtoip(ipb6)] = true;
-				}
-			}
-		}
+	for (let c4 in (net_ctx.lan_v4 || [])) {
+		let p = parse_v4_cidr(c4);
+		if (p)
+			push(lan_v4_nets, p);
 	}
 
 	let candidates = [];
@@ -1464,6 +1369,8 @@ function build_config(opts) {
 		wan_dns_servers: options.wan_dns_servers,
 		resolv_auto_path: options.resolv_auto_path,
 		ubus_dump: options.ubus_dump,
+		proc_route_path: options.proc_route_path,
+		net_ctx: options.net_ctx,
 		skip_ubus: options.skip_ubus,
 		skip_network_uci: options.skip_network_uci,
 		kernel_ipv6: options.kernel_ipv6

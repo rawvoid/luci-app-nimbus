@@ -27,7 +27,7 @@
 |  | /usr/share/nimbus/*.uc  (受 /var/run/nimbus/nimbus.lock 串行保护) |  |
 |  |  config_composer | config_builder | nft_manager | route_manager |  |
 |  |  dns_manager     | core_manager   | list_updater|profile_updater|  |
-|  |  supervisor      | rpc_worker     | common                      |  |
+|  |  supervisor      | rpc_worker     | network     | common        |  |
 |  +--------+---------------+---------------+---------------+--------+  |
 +-----------|---------------|---------------|---------------|-----------+
             |               |               |               |
@@ -81,13 +81,18 @@
 
 `nimbus` v1.0 聚焦于稳定完备的 **`proxy_mode = 'tproxy_redirect'`**，通过正交维度定义运行行为：**`{main, side}` × `{fail_open=0, fail_open=1}`**（`proxy_mode` 保留枚举扩展位，于 v1.1+ 引入 `tun` 模式）。
 
-### 3.1 主路由模式 (`topology = 'main'`) vs 旁路由模式 (`topology = 'side'`)
+### 3.1 主路由 (`main`) 与旁路由 (`side`) 自动识别与适配
 
-| 适配项 | 主路由模式 (`main`) | 旁路由模式 (`side`) |
+路由拓扑与出口 WAN 接口均由 `network.resolve_context()`（独立基础模块 `network.uc`，位于 `common.uc` 之上）自动识别，无需用户手动配置：
+- **LAN 接口作用域（`lan_interfaces`）**：留空时自动从 OpenWrt `fw4` 的 `lan` Zone 读取逻辑接口（无 `lan` Zone 时回退 `['lan']`）；用户显式指定时按指定列表限定透明代理范围（非法接口名在启动/重载时 Fail-Fast 报错，合法但不存在的接口写入 `warnings`）。同时自动聚合引用 `@<lan>` 或共享同一 `l3_device` 的别名接口（如 `lan6`）。
+- **拓扑自动判定（`main` vs `side`）**：检查 `ubus network.interface.dump` 中主路由表（`table` 为空、`254` 或 `main`）及内核 `/proc/net/route` 的默认路由（`0.0.0.0/0` 或 `::/0`）：只要存在任意默认路由经由受管 LAN L3 设备（`@lan_ifaces`）或 LAN 别名接口发出即判为 **`side`**，否则为 **`main`**；无活跃默认路由（冷启动/离线）时检查 `/etc/config/network` 中 LAN 及其别名接口是否配置了 `gateway`/`ip6gw` 或 `proto` 为 `dhcp`/`dhcpv6`（有则判为 `side`，否则 `main`）。
+- **WAN 接口自动发现（仅 `main` 拓扑）**：按默认路由 `metric` 从小到大收集非 LAN/非回环活跃接口（跳过 `wireguard`/`tun`/`gre`/`vti` 隧道协议），并自动附带其 `<name>_6` 动态子接口及同设备/`@<wan>` 启用中兄弟接口；补充扫描 `fw4` 中命名为 `wan` 或同时满足「LAN Zone 转发目标且 `masq='1'`」的非 LAN Zone 接口（绝不误吞无伪装的 `iot`/`guest` 内网转发或未转发的 `docker` Zone）；冷启动无路由且无 `fw4` 时回退扫描 `network` 中 DHCP/PPPoE/蜂窝或带网关的非 LAN 启用接口及常规 `wan`/`wan6`。`side` 拓扑下自动返回空列表 `[]`。
+
+| 适配项 | 主路由模式 (`main`，自动识别) | 旁路由模式 (`side`，自动识别) |
 | :--- | :--- | :--- |
-| **入站监听接口** | 用户选定的 LAN 逻辑接口（默认 `lan`，解析为 `br-lan`） | 同左（通常仅有一个 `lan` 接口） |
-| **LAN 子网动态绕行** | 提取 `lan_interfaces` 的全部 IPv4/IPv6 前缀写入 `lan_v4` / `lan_v6` Set，防止 LAN 内 IPv6 GUA 互访及 `proxy_local='1'` 场景被劫持或形成环路 | 同左（尤其针对旁路由无 `wan6`、IPv6 GUA 无法经 `wan_v6` 覆盖的场景） |
-| **出口公网 IP 动态绕行** | 监听 `wan` / `wan6`（及 OpenWrt PPPoE 自动派生的 `<wname>_6`）的 `hotplug.d/iface` 事件，自动提取公网 IPv4、IPv6 及 PD 前缀写入 `wan_v4` / `wan_v6` Set（跳过 `fe80::/10` 链路本地地址） | 无 `wan`/`wan6` 时静默跳过，不报错、不阻塞启动；保留段、`lan_v4`/`lan_v6` 与 `fib daddr type local` 自动覆盖局域网与本机通信 |
+| **入站监听接口** | 自动识别的 `fw4` `lan` Zone（或用户显式指定的 `lan_interfaces`），解析为 L3 设备集合 `@lan_ifaces` | 同左（通常仅有一个 `lan` / `br-lan`） |
+| **LAN 子网动态绕行** | 提取受管 LAN 及其别名接口（如 `lan6`）的全部 IPv4/IPv6 前缀写入 `lan_v4` / `lan_v6` Set，防止 LAN 内 IPv6 GUA 互访及 `proxy_local='1'` 场景被劫持或形成环路 | 同左（尤其针对旁路由无 `wan6`、IPv6 GUA 无法经 `wan_v6` 覆盖的场景） |
+| **出口公网 IP 动态绕行** | 自动发现的 WAN 接口（含 `<wname>_6` 动态 IPv6 接口及 Multi-WAN）监听 `hotplug.d/iface` 事件，自动提取公网 IPv4、IPv6 及 PD 前缀写入 `wan_v4` / `wan_v6` Set（跳过 `fe80::/10` 链路本地地址） | 自动判定无 WAN 出口，省略 `wan_v4`/`wan_v6` Set，不报错、不阻塞启动；保留段、`lan_v4`/`lan_v6` 与 `fib daddr type local` 自动覆盖局域网与本机通信 |
 | **Flow Offloading 协同** | 直连绕行流量在 `prerouting` 直接 `return` 进入 `forward`，完整保留 `fw4` 软/硬件加速；代理 TCP/UDP 流量进入本机处理 | 单臂转发流量走 `lan -> lan`；直连绕行流量直接回送上级主路由 |
 | **ICMP Redirect 与 RPF 处理** | 保持系统默认 | IPv4 设 `all` 与各 LAN 物理设备 `send_redirects=0`（绝不修改 `all.rp_filter`；仅在开启严格 RPF 时为 LAN 设备设 `rp_filter=2` 宽松模式）；在 `table inet nimbus` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` |
 | **防火墙与 DNS 边界检测** | 不改写 `/etc/config/firewall`：只读检测 LAN Zone `input`（含 `defaults.input` 继承与物理 `device`）、`syn_flood` 限速及 IPv6 `localservice` 风险并写入 `warnings` | 同左，额外检测 `defaults.drop_invalid='1'` 与未开 `masq` 的非对称直连冲突 |
@@ -206,7 +211,7 @@
 
 ### 6.3 `hotplug.d/iface/90-nimbus` 事件自愈与上游 DNS 感知
 监听网络接口的 `ifup` / `ifupdate` / `ifdown` 事件（透传 `${ACTION:-}` 至 `supervisor.uc --hotplug`）：
-- **WAN/WAN6 与 LAN 接口/前缀变更**：主路由模式提取最新公网 `wan_v4` / `wan_v6`；所有模式均刷新 `lan_interfaces` 的最新 `lan_ifaces` 设备集合与 `lan_v4` / `lan_v6` 前缀，执行单事务 `nft -f` 原子刷新对应 Set，不重启 `sing-box`。若检测到 `table inet nimbus` 已被外部清空，自动重放 `/var/run/nimbus/rules.nft`（及最新 `/var/run/nimbus/list_sets.nft` 与 `/var/run/nimbus/wan_sets.nft`）完成主表自愈。
+- **WAN/WAN6 与 LAN 接口/前缀变更及拓扑切换感知**：`hotplug` 刷新集合时固定遵循 `state.json` 中当前已加载主表的运行态 `topology`（防止主表重建前误刷不匹配的 `wan_*`），主路由模式提取最新自动发现的公网 `wan_v4` / `wan_v6`，所有模式均刷新受管 `lan_interfaces`（及其别名接口）的最新 `lan_ifaces` 设备集合与 `lan_v4` / `lan_v6` 前缀，执行单事务 `nft -f` 原子刷新对应 Set，不重启 `sing-box`。若非 `ifdown` 事件导致实时重新识别的拓扑与当前运行态 `state.topology` 不一致（如在线切换主/旁路由形态），自动在释放互斥锁后触发 `/etc/init.d/nimbus reload` 平滑收敛。若检测到 `table inet nimbus` 已被外部清空，自动重放 `/var/run/nimbus/rules.nft`（及最新 `/var/run/nimbus/list_sets.nft` 与 `/var/run/nimbus/wan_sets.nft`）完成主表自愈。
 - **策略路由自愈**：当 `state.json` 处于 `running` 态时，检查 `ip -4/-6 rule` 与表 `100` 路由是否被 `netifd` 重载清除，缺失则自动补回。
 - **`waiting -> running` 自动拉起**：当 `state.json` 处于 `waiting` 态且 `global.enabled == '1'` 时，若非 `ifdown` 事件且探测到安全上游 DNS 已就绪，自动执行 `NIMBUS_HOTPLUG_WAKEUP=1 /etc/init.d/nimbus reload` 完成唤醒（`supervisor.uc --prepare-reload` 在互斥锁内二次确认仍处于 `waiting` 态，避免双栈并发重复启动或拉起已被用户手动停止的服务）。
 - **运行态上游 DNS 变更自动重载**：当 `state.json` 处于 `running` 态且 `sing-box` 的 `type: "local"` 上游或访问控制直连域名依赖接口上游 DNS 时，若非 `ifdown` 事件（`ifup`/`ifupdate`）带来新的上游 IP 且与当前运行值不同，自动平滑重载（`ifdown` 瞬断期间保持运行不抖动）。

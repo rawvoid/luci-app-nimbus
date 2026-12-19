@@ -36,14 +36,14 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `enabled` | `bool` | `'0'` | `'0'`, `'1'` | 全局启用开关 |
 | `active_profile` | `string` | `''` | 已存在的 `config composer` Section 名，或已启用 `as_config='1'` 的 `config profile` Section 名 | 当前激活的 `sing-box` 配置 ID（按目标 Section 类型自动执行编排合成或整份直连合成） |
-| `topology` | `enum` | `'main'` | `'main'`, `'side'` | `main`=主路由；`side`=旁路由（自动关闭 LAN 口 IPv4 `send_redirects`、丢弃发往 LAN 口的 IPv6 `nd-redirect`、仅在严格 RPF 时为 LAN 口设宽松 `rp_filter=2`，不依赖 `wan` 接口） |
 | `proxy_mode` | `enum` | `'tproxy_redirect'` | `'tproxy_redirect'`（v1.1+ 预留 `'tun'`） | 透明代理模式（v1.0 仅实现 `tproxy_redirect`） |
 | `fail_open` | `bool` | `'0'` | `'0'`, `'1'` | `'0'`=内核异常/崩溃时切入 Lockdown 阻断原本走代理的 LAN 转发（保留直连规则放行、阻断规则拒绝及路由器管理流量）；`'1'`=异常时清表回落直连 |
-| `lan_interfaces` | `list(string)` | `['lan']` | OpenWrt `network` 逻辑接口名列表 | 代理覆盖的 LAN 接口 |
-| `wan_interfaces` | `list(string)` | `['wan', 'wan6']` | OpenWrt `network` 逻辑接口名列表 | `topology='main'` 时使用，提取公网 IPv4/IPv6 加入 `wan_v4`/`wan_v6` 绕行 |
+| `lan_interfaces` | `list(string)` | `[]` | OpenWrt `network` 逻辑接口名列表 | 可选。留空时自动识别 OpenWrt `fw4` `lan` Zone 下的逻辑接口；手动指定时按指定列表限定透明代理范围（适用于多 VLAN / Guest / WireGuard 等进阶场景）。非法接口名在启动/重载时直接报错（Fail-Fast），合法但暂不存在的接口写入 `warnings` 不阻塞启动 |
 | `proxy_local` | `bool` | `'0'` | `'0'`, `'1'` | 是否代理路由器本机出站流量（`output` 链；开启后启用 `SO_MARK` + `meta skgid` 双防环路、DHCP/NTP 豁免与 `ct mark` 快速路径；仅参考目标 IP/域名的直连与代理分流，不受局域网设备控制、端口过滤及阻断规则影响） |
 | `log_level` | `enum` | `'warn'` | `'trace'`, `'debug'`, `'info'`, `'warn'`, `'error'`, `'fatal'`, `'panic'` | 覆写运行期 `sing-box` 日志级别 |
 | `gomemlimit` | `string` | `'auto'` | `'auto'` 或 Go 内存格式（如 `'128MiB'`） | 注入 `GOMEMLIMIT`；`'auto'` 按 `min(MemTotal * 0.4, 256MiB)`（下限 `32MiB`）计算 |
+
+> **自动拓扑与 WAN 接口识别**：路由拓扑（`main` 主路由 / `side` 旁路由）与出口 `wan_interfaces` 不再设 UCI 选项，由 `network.resolve_context()`（`network.uc`）基于 `ubus network.interface.dump`、内核主路由表 `/proc/net/route`、`fw4` Zone/转发配置及 `/etc/config/network` 统一识别，并在单次启动/重载内向下透传单一快照（主路由与旁路由分别自动应用对应的 WAN 绕行、IPv4 `send_redirects`/`rp_filter`、IPv6 `nd-redirect` 丢弃及上游 DNS 探测策略）。
 
 ---
 
@@ -72,7 +72,7 @@
 | `custom_servers` | `list(string)` | `[]` | `dnsmasq` 上游格式（如 `'127.0.0.1#5335'`、`'192.168.1.2#5353'`） | `mode='dnsmasq_custom'` 时写入 `dhcp.@dnsmasq[0].server` |
 | `hijack_lan_dns` | `bool` | `'0'` | `'0'`, `'1'` | 在 `table inet nimbus` 中将受代理局域网设备发往外部的 `TCP/UDP 53` 重定向至路由器本机 `53`（命中 `lan_device` `bypass`/`block` 或 `access.lan_device_mode='default_bypass'` 的设备不劫持） |
 
-> **上游 DNS 自动识别（`type: "local"` 与访问控制直连域名）**：`sing-box` 配置中的 `type: "local"` DNS 服务器及 `dns.mode='dnsmasq_singbox'` 下的访问控制直连域名规则，统一由运行期自动探测 OpenWrt 网络接口下发的非回环单播上游 DNS（主路由优先 `wan_interfaces`，旁路由读取 `lan` 上游），并通过 `hotplug` 实时感知运营商 DNS 变更；若启动时上游 DNS 尚未就绪，服务自动进入事件驱动的 `waiting` 态并在接口就绪后自动拉起。如需固定公共 DNS，请直接在 `sing-box` 配置中指定 `type: "udp"` / `"https"` 等服务器。
+> **上游 DNS 自动识别（`type: "local"` 与访问控制直连域名）**：`sing-box` 配置中的 `type: "local"` DNS 服务器及 `dns.mode='dnsmasq_singbox'` 下的访问控制直连域名规则，统一由运行期自动探测 OpenWrt 网络接口下发的非回环单播上游 DNS（按自动识别的运行态拓扑：主路由优先自动发现的 WAN 接口，旁路由优先 LAN 及其别名接口上游），并通过 `hotplug` 实时感知运营商 DNS 变更；若启动时上游 DNS 尚未就绪，服务自动进入事件驱动的 `waiting` 态并在接口就绪后自动拉起。如需固定公共 DNS，请直接在 `sing-box` 配置中指定 `type: "udp"` / `"https"` 等服务器。
 
 ---
 
@@ -182,12 +182,8 @@
 config main 'global'
 	option enabled '0'
 	option active_profile ''
-	option topology 'main'
 	option proxy_mode 'tproxy_redirect'
 	option fail_open '0'
-	list lan_interfaces 'lan'
-	list wan_interfaces 'wan'
-	list wan_interfaces 'wan6'
 	option proxy_local '0'
 	option log_level 'warn'
 	option gomemlimit 'auto'

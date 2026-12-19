@@ -86,7 +86,7 @@
 - [ ] `lockdown` 规则仅 Hook `forward` 链，不拦截 `input`，无条件放行 `icmpv6`，并严格继承有序设备与流量规则（仅 `bypass` 放行，`proxy` 与 `block` 均拒绝）
 - [ ] `supervisor.uc` 单元测试验证 `SIGTERM` 退出不触发 Fail Handler，崩溃耗尽后触发 `LOCKDOWN`/`fail_open=1` 且不重新拉起，超过 512KB 日志滞回截断为 256KB
 - [ ] `init.d` `reload_service` 在仅变更不影响 `config.json` 的配置时跳过重启 `sing-box`
-- [ ] `topology='side'` 且无 `wan`/`wan6` 接口时不报错、自动绕行 `lan_v4`/`lan_v6` 并关闭 LAN 口 `send_redirects`
+- [ ] 自动识别为 `side` 拓扑且无 `wan`/`wan6` 接口时不报错、自动绕行 `lan_v4`/`lan_v6` 并关闭 LAN 口 `send_redirects`
 - [ ] `init.d` 与 `hotplug.d` 脚本零 bashism，`shellcheck -s sh` 全绿
 
 ---

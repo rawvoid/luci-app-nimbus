@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as uloop from 'uloop';
 import * as common from 'common';
+import * as net from 'network';
 import * as cb from 'config_builder';
 import * as nft from 'nft_manager';
 import * as route from 'route_manager';
@@ -68,6 +69,8 @@ function get_runtime_paths() {
 		cache_lists_dir: getenv('NIMBUS_CACHE_LISTS_DIR') || null,
 		crontab_file: getenv('NIMBUS_CRONTAB_FILE') || null,
 		resolv_auto_path: getenv('NIMBUS_RESOLV_AUTO_PATH') || null,
+		ubus_dump_file: getenv('NIMBUS_UBUS_DUMP_FILE') || null,
+		proc_route_path: getenv('NIMBUS_PROC_ROUTE_PATH') || null,
 		group_file: getenv('NIMBUS_GROUP_FILE') || null,
 		init_script: getenv('NIMBUS_INIT_SCRIPT') || '/etc/init.d/nimbus',
 		nft_bin: getenv('NFT_BIN') || null,
@@ -210,12 +213,13 @@ function compute_core_stamp(core_bin, version_str, bin_sha256) {
 	return sprintf('%s:%s:%d:%d', core_bin, ver, st_bin?.size ?? 0, st_bin?.mtime ?? 0);
 }
 
-function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, source_entries, paths, precompiled) {
+function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, source_entries, paths, precompiled, net_ctx) {
 	return dns.apply_dns(uci_cfg, {
 		effective_dns_port: effective_dns_port,
 		fakeip: fakeip,
 		source_entries: source_entries,
 		precompiled: precompiled,
+		net_ctx: net_ctx,
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		backup_path: paths.dns_backup_file,
@@ -224,7 +228,6 @@ function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, source_entries, pa
 		dnsmasq_init: paths.dnsmasq_init,
 		dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
 		resolv_auto_path: paths.resolv_auto_path,
-		ubus_dump: paths.ubus_dump,
 		wan_dns_servers: paths.wan_dns_servers,
 		skip_reload: paths.skip_dns_reload,
 		dry_run: paths.nft_dry_run
@@ -266,6 +269,36 @@ function default_access_summary(uci_cfg, prev_access) {
 	};
 }
 
+function str_arrays_equal(a, b) {
+	if (type(a) != 'array' || type(b) != 'array' || length(a) != length(b))
+		return false;
+	for (let i = 0; i < length(a); i++) {
+		if (a[i] !== b[i])
+			return false;
+	}
+	return true;
+}
+
+function extract_net_effective(net_ctx) {
+	return {
+		lan_interfaces: net_ctx.lan_interfaces,
+		lan_ifaces: net_ctx.lan_ifaces,
+		wan_interfaces: net_ctx.wan_interfaces
+	};
+}
+
+function resolve_runtime_network(uci_cfg, paths, override_topology) {
+	let nopts = {
+		uci_confdir: paths.uci_confdir,
+		uci_savedir: paths.uci_savedir,
+		ubus_dump: paths.ubus_dump_file ? common.read_json(paths.ubus_dump_file) : null,
+		proc_route_path: paths.proc_route_path
+	};
+	if (override_topology == 'side' || override_topology == 'main')
+		nopts.topology = override_topology;
+	return net.resolve_context(uci_cfg, nopts);
+}
+
 function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, last_error, acc_summary, old_state, paths) {
 	let g = uci_cfg?.global || {};
 	let d = uci_cfg?.dns || {};
@@ -289,7 +322,9 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 		state: state_name,
 		emergency_lockdown: false,
 		enabled: (g.enabled == '1'),
-		topology: (g.topology == 'side') ? 'side' : 'main',
+		topology: (bctx.topology == 'side' || bctx.topology == 'main')
+			? bctx.topology
+			: ((prev.topology == 'side') ? 'side' : 'main'),
 		proxy_mode: g.proxy_mode || 'tproxy_redirect',
 		fail_open: (g.fail_open == '1'),
 		active_profile: g.active_profile || '',
@@ -322,6 +357,9 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 			local_dns_source: exists(bctx, 'local_dns_source') ? (bctx.local_dns_source || 'none') : (prev?.effective?.local_dns_source ?? 'none'),
 			local_dns_server: exists(bctx, 'local_dns_server') ? (bctx.local_dns_server ?? null) : (prev?.effective?.local_dns_server ?? null),
 			local_dns_interface: exists(bctx, 'local_dns_interface') ? (bctx.local_dns_interface ?? null) : (prev?.effective?.local_dns_interface ?? null),
+			lan_interfaces: (type(bctx.lan_interfaces) == 'array') ? bctx.lan_interfaces : (prev?.effective?.lan_interfaces ?? []),
+			lan_ifaces: (type(bctx.lan_ifaces) == 'array') ? bctx.lan_ifaces : (prev?.effective?.lan_ifaces ?? []),
+			wan_interfaces: (type(bctx.wan_interfaces) == 'array') ? bctx.wan_interfaces : (prev?.effective?.wan_interfaces ?? []),
 			acl_uses_direct_dns: exists(bctx, 'acl_uses_direct_dns') ? (bctx.acl_uses_direct_dns === true) : (prev?.effective?.acl_uses_direct_dns ?? false),
 			acl_direct_dns: exists(bctx, 'acl_direct_dns') ? (bctx.acl_direct_dns ?? null) : (prev?.effective?.acl_direct_dns ?? null),
 			inbound_sources: bctx.inbound_sources || { redirect: null, tproxy: null, tun: null },
@@ -375,9 +413,11 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		common.log_msg('error', sprintf('fail handler triggered (fail_open=%s): %s', fail_open ? '1' : '0', reason), paths.log_file);
 
 	let bctx = (type(extra.context) == 'object') ? extra.context : null;
+	let net_ctx = extra.net_ctx || resolve_runtime_network(uci_cfg, paths, null);
 	let eff_fakeip = bctx?.fakeip || old_state?.effective?.fakeip;
 	let eff_dns_port = bctx?.effective_dns_port ?? old_state?.effective?.dns_port;
 	let out_mark = bctx?.outbound_mark || uci_cfg?.proxy?.outbound_mark || old_state?.effective?.outbound_mark || '0xff';
+	let net_eff = extract_net_effective(net_ctx);
 	let next_effective = is_waiting
 		? {
 			outbound_mark: out_mark,
@@ -392,6 +432,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			local_dns_source: 'pending',
 			local_dns_server: null,
 			local_dns_interface: null,
+			...net_eff,
 			acl_uses_direct_dns: false,
 			acl_direct_dns: null,
 			inbound_sources: bctx?.inbound_sources || { redirect: null, tproxy: null, tun: null },
@@ -402,9 +443,13 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				...(old_state?.effective || {}),
 				local_dns_source: 'none',
 				local_dns_server: null,
-				local_dns_interface: null
+				local_dns_interface: null,
+				...net_eff
 			}
-			: old_state?.effective);
+			: {
+				...(old_state?.effective || {}),
+				...net_eff
+			});
 	let next_apis = (is_waiting && type(bctx?.apis) == 'object') ? bctx.apis : old_state?.apis;
 	let st_core_bin = (is_waiting && extra.core_bin) ? fs.stat(extra.core_bin) : null;
 	let wait_slot_ch = (is_waiting && extra.core_bin)
@@ -435,11 +480,11 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		let pre_lock_dns = dns.compile_acl_dns(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
+			net_ctx: net_ctx,
 			source_entries: acc_model.source_entries,
 			dnsmasq_bin: paths.dnsmasq_bin,
 			dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
 			resolv_auto_path: paths.resolv_auto_path,
-			ubus_dump: paths.ubus_dump,
 			wan_dns_servers: paths.wan_dns_servers
 		});
 		let lock_exclude_dom = dns.diff_dom_rule_sigs(
@@ -451,6 +496,8 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			uci: uci_cfg,
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
+			net_ctx: net_ctx,
+			topology: net_ctx.topology,
 			fakeip_v4: eff_fakeip?.ipv4,
 			fakeip_v6: eff_fakeip?.ipv6,
 			exclude_dom_sets: lock_exclude_dom,
@@ -476,6 +523,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				dres = dns.apply_dns(uci_cfg, {
 					effective_dns_port: eff_dns_port,
 					fakeip: eff_fakeip,
+					net_ctx: net_ctx,
 					source_entries: acc_model.source_entries,
 					precompiled: precomp,
 					uci_confdir: paths.uci_confdir,
@@ -486,7 +534,6 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 					dnsmasq_init: paths.dnsmasq_init,
 					dnsmasq_has_nftset: force_nftset,
 					resolv_auto_path: paths.resolv_auto_path,
-					ubus_dump: paths.ubus_dump,
 					wan_dns_servers: paths.wan_dns_servers,
 					skip_reload: paths.skip_dns_reload,
 					dry_run: paths.nft_dry_run
@@ -496,6 +543,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				dres = dns.sync_acl_dns(uci_cfg, {
 					uci_confdir: paths.uci_confdir,
 					uci_savedir: paths.uci_savedir,
+					net_ctx: net_ctx,
 					source_entries: acc_model.source_entries,
 					precompiled: precomp,
 					acl_conf_dir: paths.acl_conf_dir,
@@ -503,7 +551,6 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 					dnsmasq_init: paths.dnsmasq_init,
 					dnsmasq_has_nftset: force_nftset,
 					resolv_auto_path: paths.resolv_auto_path,
-					ubus_dump: paths.ubus_dump,
 					wan_dns_servers: paths.wan_dns_servers,
 					skip_reload: paths.skip_dns_reload,
 					dry_run: paths.nft_dry_run
@@ -593,7 +640,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			state: target_state,
 			emergency_lockdown: (lockdown_ok && used_emergency),
 			enabled: (uci_cfg?.global?.enabled == '1'),
-			topology: (uci_cfg?.global?.topology == 'side') ? 'side' : 'main',
+			topology: net_ctx.topology,
 			active_profile: uci_cfg?.global?.active_profile || '',
 			active_kind: active_kind,
 			active_name: active_target.ok ? active_target.name : '',
@@ -649,7 +696,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			state: is_waiting ? 'waiting' : 'error',
 			emergency_lockdown: false,
 			enabled: (uci_cfg?.global?.enabled == '1'),
-			topology: (uci_cfg?.global?.topology == 'side') ? 'side' : 'main',
+			topology: net_ctx.topology,
 			active_profile: uci_cfg?.global?.active_profile || '',
 			active_kind: active_kind,
 			active_name: active_target.ok ? active_target.name : '',
@@ -675,11 +722,12 @@ function execute_fail_handler(reason, paths, existing_lock, extra_opts) {
 	return apply_standby_state('fail', reason, paths, existing_lock, extra_opts || null);
 }
 
-function enter_waiting_upstream(bres, paths, existing_lock, uci_cfg, old_state, core_bin, preserve_live_pid) {
+function enter_waiting_upstream(bres, paths, existing_lock, uci_cfg, old_state, core_bin, preserve_live_pid, net_ctx) {
 	return apply_standby_state('waiting', bres?.error || 'waiting for upstream DNS from OpenWrt network interfaces', paths, existing_lock, {
 		uci_cfg: uci_cfg,
 		old_state: old_state,
 		core_bin: core_bin,
+		net_ctx: net_ctx,
 		context: bres?.context,
 		warnings: bres?.warnings || bres?.context?.warnings || [],
 		preserve_live_pid: (preserve_live_pid === true)
@@ -702,6 +750,12 @@ function cmd_prepare_start(paths, mode) {
 		common.release_lock(lock_fh);
 		return 10;
 	}
+	let lan_chk = net.validate_lan_interfaces(uci_cfg);
+	if (!lan_chk.ok) {
+		execute_fail_handler(lan_chk.error, paths, lock_fh, { preserve_live_pid: is_live_transition });
+		common.release_lock(lock_fh);
+		return 1;
+	}
 	let old_hash = old_state.config_hash || common.sha256_file(paths.config_file);
 	let core_bin = resolve_core_bin(paths, uci_cfg);
 	if (!core_bin) {
@@ -710,8 +764,11 @@ function cmd_prepare_start(paths, mode) {
 		return 1;
 	}
 
+	let net_ctx = resolve_runtime_network(uci_cfg, paths, null);
 	if (!is_live_transition) {
 		common.write_state(build_state_payload('preparing', uci_cfg, {
+			topology: net_ctx.topology,
+			...extract_net_effective(net_ctx),
 			core_bin: core_bin,
 			bin_sha256: old_state?.core?.bin_sha256 ?? null
 		}, old_hash, [], null, null, old_state, paths), paths.state_file);
@@ -728,20 +785,24 @@ function cmd_prepare_start(paths, mode) {
 		output_path: paths.config_file,
 		check_dir: paths.check_dir,
 		resolv_auto_path: paths.resolv_auto_path,
-		ubus_dump: paths.ubus_dump,
+		net_ctx: net_ctx,
 		wan_dns_servers: paths.wan_dns_servers
 	};
 	let bres = cb.build_config(build_opts);
 
 	if (!bres.ok && bres.waiting_upstream === true) {
 		// Re-check once before applying standby guard (in case WAN DNS arrived during sing-box check)
+		net_ctx = resolve_runtime_network(uci_cfg, paths, null);
+		build_opts.net_ctx = net_ctx;
 		let recheck_pre = cb.resolve_wan_upstream_dns(uci_cfg, build_opts);
 		if (recheck_pre.server) {
 			bres = cb.build_config(build_opts);
 		} else {
-			enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition);
+			enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition, net_ctx);
 			// Re-check once after applying standby guard while still holding nimbus.lock so a
 			// concurrent hotplug ifup that timed out on nimbus.lock cannot cause a lost wakeup.
+			net_ctx = resolve_runtime_network(uci_cfg, paths, null);
+			build_opts.net_ctx = net_ctx;
 			let recheck_post = cb.resolve_wan_upstream_dns(uci_cfg, build_opts);
 			if (recheck_post.server) {
 				old_state = common.read_state(paths.state_file) || old_state;
@@ -753,11 +814,11 @@ function cmd_prepare_start(paths, mode) {
 	if (!bres.ok) {
 		if (bres.waiting_upstream === true) {
 			if (common.read_state(paths.state_file)?.state != 'waiting')
-				enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition);
+				enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition, net_ctx);
 			common.release_lock(lock_fh);
 			return WAIT_UPSTREAM_EXIT_CODE;
 		}
-		execute_fail_handler(bres.error || 'configuration validation failed', paths, lock_fh, { preserve_live_pid: is_live_transition });
+		execute_fail_handler(bres.error || 'configuration validation failed', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
 		common.release_lock(lock_fh);
 		return 1;
 	}
@@ -786,7 +847,11 @@ function cmd_prepare_start(paths, mode) {
 		if (index(warnings, gid_warn) < 0)
 			push(warnings, gid_warn);
 	}
-	for (let fw_w in nft.check_fw4_lan_input(uci_cfg, { uci_confdir: paths.uci_confdir, uci_savedir: paths.uci_savedir })) {
+	for (let fw_w in nft.check_fw4_lan_input(uci_cfg, {
+		uci_confdir: paths.uci_confdir,
+		uci_savedir: paths.uci_savedir,
+		net_ctx: net_ctx
+	})) {
 		if (index(warnings, fw_w) < 0)
 			push(warnings, fw_w);
 	}
@@ -804,10 +869,11 @@ function cmd_prepare_start(paths, mode) {
 		let rt_res = route.setup_routes({
 			uci: uci_cfg,
 			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir
+			uci_savedir: paths.uci_savedir,
+			net_ctx: net_ctx
 		});
 		if (!rt_res.ok) {
-			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_live_transition });
+			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
 			common.release_lock(lock_fh);
 			return 1;
 		}
@@ -816,11 +882,11 @@ function cmd_prepare_start(paths, mode) {
 	let pre_dns_comp = dns.compile_acl_dns(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
+		net_ctx: net_ctx,
 		source_entries: acc_model.source_entries,
 		dnsmasq_bin: paths.dnsmasq_bin,
 		dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
 		resolv_auto_path: paths.resolv_auto_path,
-		ubus_dump: paths.ubus_dump,
 		wan_dns_servers: paths.wan_dns_servers
 	});
 	let reload_exclude_dom = dns.diff_dom_rule_sigs(
@@ -831,8 +897,8 @@ function cmd_prepare_start(paths, mode) {
 		? (pre_dns_comp.direct_dns || dns.resolve_direct_dns_for_acl(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
+			net_ctx: net_ctx,
 			resolv_auto_path: paths.resolv_auto_path,
-			ubus_dump: paths.ubus_dump,
 			wan_dns_servers: paths.wan_dns_servers
 		}))
 		: null;
@@ -841,6 +907,7 @@ function cmd_prepare_start(paths, mode) {
 		uci: uci_cfg,
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
+		net_ctx: net_ctx,
 		context: bres.context,
 		acl_direct_dns: pre_acl_direct_dns,
 		exclude_dom_sets: reload_exclude_dom,
@@ -857,14 +924,14 @@ function cmd_prepare_start(paths, mode) {
 	});
 
 	if (!nft_res.ok) {
-		execute_fail_handler(nft_res.error || 'failed to apply nftables rules', paths, lock_fh, { preserve_live_pid: is_live_transition });
+		execute_fail_handler(nft_res.error || 'failed to apply nftables rules', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
 		common.release_lock(lock_fh);
 		return 1;
 	}
 
-	let dns_res = maybe_apply_dns(uci_cfg, bres.context?.effective_dns_port, bres.context?.fakeip, acc_model.source_entries, paths, pre_dns_comp);
+	let dns_res = maybe_apply_dns(uci_cfg, bres.context?.effective_dns_port, bres.context?.fakeip, acc_model.source_entries, paths, pre_dns_comp, net_ctx);
 	if (type(dns_res) == 'object' && dns_res.ok === false) {
-		execute_fail_handler(dns_res.error || 'failed to apply dnsmasq configuration', paths, lock_fh, { preserve_live_pid: is_live_transition });
+		execute_fail_handler(dns_res.error || 'failed to apply dnsmasq configuration', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
 		common.release_lock(lock_fh);
 		return 1;
 	}
@@ -900,6 +967,8 @@ function cmd_prepare_start(paths, mode) {
 	let st_core_bin = fs.stat(core_bin);
 	let state_ctx = {
 		...(bres.context || {}),
+		topology: net_ctx.topology,
+		...extract_net_effective(net_ctx),
 		proxy_local: proxy_local,
 		effective_skgid: expected_skgid,
 		effective_gomemlimit: effective_gomemlimit,
@@ -1074,14 +1143,20 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
+	let detected_ctx = null;
+	let get_detected_ctx = () => {
+		if (!detected_ctx)
+			detected_ctx = resolve_runtime_network(uci_cfg, paths, null);
+		return detected_ctx;
+	};
 
 	if (st.state == 'waiting') {
 		if (uci_cfg?.global?.enabled == '1' && hotplug_action != 'ifdown') {
 			let wan_res = cb.resolve_wan_upstream_dns(uci_cfg, {
 				uci_confdir: paths.uci_confdir,
 				uci_savedir: paths.uci_savedir,
+				net_ctx: get_detected_ctx(),
 				resolv_auto_path: paths.resolv_auto_path,
-				ubus_dump: paths.ubus_dump,
 				wan_dns_servers: paths.wan_dns_servers
 			});
 			if (wan_res.server) {
@@ -1116,16 +1191,22 @@ function cmd_hotplug(paths, hotplug_action) {
 		return 0;
 	}
 
-	let live_topology = (st.topology == 'side' || st.topology == 'main') ? st.topology : null;
+	detected_ctx = get_detected_ctx();
+	let live_topology = (st.topology == 'side' || st.topology == 'main') ? st.topology : detected_ctx.topology;
+	let live_net_ctx = (detected_ctx.topology == live_topology)
+		? detected_ctx
+		: resolve_runtime_network(uci_cfg, paths, live_topology);
 	let iface_res = nft.reload_iface_sets(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		topology: live_topology,
+		net_ctx: live_net_ctx,
 		output_path: paths.wan_sets_file,
 		nft_bin: paths.nft_bin,
 		dry_run: paths.nft_dry_run,
 		check_only: paths.nft_check_only
 	});
+	let iface_synced = (iface_res.ok === true);
 	if (!iface_res.ok && !paths.nft_dry_run && !paths.nft_check_only) {
 		let tbl_present = nft.table_exists({ nft_bin: paths.nft_bin });
 		if (!tbl_present) {
@@ -1146,11 +1227,14 @@ function cmd_hotplug(paths, hotplug_action) {
 						uci_confdir: paths.uci_confdir,
 						uci_savedir: paths.uci_savedir,
 						topology: live_topology,
+						net_ctx: live_net_ctx,
 						output_path: paths.wan_sets_file,
 						nft_bin: paths.nft_bin,
 						force_apply: true
 					});
-					if (!retry_if.ok)
+					if (retry_if.ok)
+						iface_synced = true;
+					else
 						common.log_msg('warn', sprintf('hotplug post-heal iface set reload failed: %s', retry_if.error || 'nft error'), paths.log_file);
 				}
 			}
@@ -1164,25 +1248,48 @@ function cmd_hotplug(paths, hotplug_action) {
 		}
 	}
 
-	if (st.state == 'running' && !paths.skip_routes) {
+	let need_full_reload = false;
+	let need_acl_reload = false;
+	if (hotplug_action != 'ifdown' &&
+		detected_ctx.topology != live_topology &&
+		(st.state == 'running' || (st.state == 'lockdown' && uci_cfg?.global?.enabled == '1'))) {
+		common.log_msg('info', sprintf('hotplug detected topology change (%s -> %s); triggering reload', live_topology, detected_ctx.topology), paths.log_file);
+		need_full_reload = true;
+	}
+
+	if (!need_full_reload && iface_synced && live_net_ctx != null) {
+		let cur_eff = (type(st.effective) == 'object') ? st.effective : {};
+		if (!str_arrays_equal(cur_eff.lan_interfaces, live_net_ctx.lan_interfaces) ||
+			!str_arrays_equal(cur_eff.lan_ifaces, live_net_ctx.lan_ifaces) ||
+			!str_arrays_equal(cur_eff.wan_interfaces, live_net_ctx.wan_interfaces)) {
+			st.effective = {
+				...cur_eff,
+				...extract_net_effective(live_net_ctx)
+			};
+			st.updated_at = time();
+			common.write_state(st, paths.state_file);
+		}
+	}
+
+	if (!need_full_reload && st.state == 'running' && !paths.skip_routes) {
 		route.ensure_routes({
 			uci: uci_cfg,
 			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir
+			uci_savedir: paths.uci_savedir,
+			topology: live_topology,
+			net_ctx: live_net_ctx
 		});
 	}
 
-	let need_full_reload = false;
-	let need_acl_reload = false;
-	if (st.state == 'running' && hotplug_action != 'ifdown') {
+	if (!need_full_reload && st.state == 'running' && hotplug_action != 'ifdown') {
 		let sb_uses_wan = (st?.effective?.local_dns_source == 'wan');
 		let acl_uses_wan = (st?.effective?.acl_uses_direct_dns === true);
 		if (sb_uses_wan || acl_uses_wan) {
 			let wan_res = cb.resolve_wan_upstream_dns(uci_cfg, {
 				uci_confdir: paths.uci_confdir,
 				uci_savedir: paths.uci_savedir,
+				net_ctx: live_net_ctx,
 				resolv_auto_path: paths.resolv_auto_path,
-				ubus_dump: paths.ubus_dump,
 				wan_dns_servers: paths.wan_dns_servers
 			});
 			if (wan_res.server) {
@@ -1194,7 +1301,7 @@ function cmd_hotplug(paths, hotplug_action) {
 		}
 	}
 
-	if (need_acl_reload) {
+	if (need_acl_reload && !need_full_reload) {
 		lu.reload_access_control(uci_cfg, {
 			skip_lock: true,
 			uci_confdir: paths.uci_confdir,
@@ -1211,7 +1318,7 @@ function cmd_hotplug(paths, hotplug_action) {
 			dnsmasq_init: paths.dnsmasq_init,
 			dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
 			resolv_auto_path: paths.resolv_auto_path,
-			ubus_dump: paths.ubus_dump,
+			net_ctx: live_net_ctx,
 			wan_dns_servers: paths.wan_dns_servers,
 			skip_dns_reload: paths.skip_dns_reload,
 			nft_dry_run: paths.nft_dry_run,

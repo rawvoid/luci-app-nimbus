@@ -636,6 +636,18 @@ return baseclass.extend({
 		return unescape(encodeURIComponent(text)).length;
 	},
 
+	formatLanInterfaces: function(lanInterfaces, lanIfaces) {
+		var names = Array.isArray(lanInterfaces) ? lanInterfaces.filter(Boolean) : [];
+		var devs = Array.isArray(lanIfaces) ? lanIfaces.filter(Boolean) : [];
+		if (names.length > 0 && devs.length > 0)
+			return '%s (%s)'.format(names.join(', '), devs.join(', '));
+		if (names.length > 0)
+			return names.join(', ');
+		if (devs.length > 0)
+			return devs.join(', ');
+		return '';
+	},
+
 	formatBytes: function(bytes) {
 		var val = Number(bytes || 0);
 		if (!isFinite(val) || val < 0)

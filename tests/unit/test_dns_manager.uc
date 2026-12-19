@@ -231,7 +231,6 @@ check(common.ensure_dir(run_dir, 0755), 'create run_dir for supervisor dns test'
 let nimbus_uci_text =
 	"config main 'global'\n" +
 	"\toption enabled '1'\n" +
-	"\toption topology 'main'\n" +
 	"\toption proxy_mode 'tproxy_redirect'\n" +
 	"\toption fail_open '1'\n\n" +
 	"config proxy 'proxy'\n" +
@@ -566,6 +565,37 @@ let res_multi_restore = dns.restore_dns({
 check(res_multi_restore.ok === true &&
 	fs.stat(custom_cdir + '/' + common.DNSMASQ_ACL_FILENAME) == null,
 	'restore_dns cleans up 99-nimbus-acl.conf from custom dhcp.<sec>.confdir');
+
+// 10b. find_dnsmasq_section auto-detects LAN interface from fw4 lan zone when global.lan_interfaces is omitted
+let fw_lan_dir = work_dir + '/fw_lan_auto';
+check(common.ensure_dir(fw_lan_dir, 0755) && common.ensure_dir(fw_lan_dir + '/save', 0755), 'create fw_lan_auto dir');
+check(common.atomic_write(fw_lan_dir + '/firewall',
+	"config zone 'z_lan'\n\toption name 'lan'\n\tlist network 'home'\n\toption input 'ACCEPT'\n",
+	0644), 'write fw4 custom lan zone');
+check(common.atomic_write(fw_lan_dir + '/dhcp',
+	"config dnsmasq 'dm_guest'\n\tlist interface 'guest'\n\toption cachesize '500'\n\n" +
+	"config dnsmasq 'dm_home'\n\tlist interface 'home'\n\toption cachesize '1000'\n",
+	0644), 'write multi-instance dhcp for home vs guest');
+let fw_lan_bkp = work_dir + '/fw_lan_bkp.json';
+let fw_lan_res = dns.apply_dns({
+	global: {},
+	dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' },
+	access: { enabled: '0' }
+}, {
+	uci_confdir: fw_lan_dir,
+	uci_savedir: fw_lan_dir + '/save',
+	backup_path: fw_lan_bkp,
+	dnsmasq_has_nftset: true,
+	skip_test: true,
+	skip_reload: true
+});
+let fw_lan_bkp_obj = common.read_json(fw_lan_bkp);
+let fw_lan_dhcp_after = common.uci_get_all('dhcp', fw_lan_dir, fw_lan_dir + '/save');
+check(fw_lan_res.ok === true &&
+	fw_lan_bkp_obj?.cachesize == '1000' &&
+	fw_lan_dhcp_after?.dm_home?.noresolv == '1' &&
+	fw_lan_dhcp_after?.dm_guest?.noresolv == null,
+	'apply_dns auto-selects dnsmasq section serving fw4 lan zone interface "home" when global.lan_interfaces is omitted');
 
 // 10. Commit 3 hardening: reject missing source_entries when active domain list rule exists across compile_acl_dns, sync_acl_dns, and apply_dns
 let dom_list_uci = {

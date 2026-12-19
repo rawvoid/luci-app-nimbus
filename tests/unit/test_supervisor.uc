@@ -35,7 +35,6 @@ function write_uci_nimbus(fail_open, dns_mode, proxy_local) {
 	let text = sprintf(
 		"config main 'global'\n" +
 		"\toption enabled '1'\n" +
-		"\toption topology 'main'\n" +
 		"\toption proxy_mode 'tproxy_redirect'\n" +
 		"\toption fail_open '%s'\n" +
 		"\toption proxy_local '%s'\n" +
@@ -922,14 +921,34 @@ check(run_sup_cmd('--prepare-reload', { ...wait_env, NIMBUS_HOTPLUG_WAKEUP: '1' 
 	common.read_state(wait_env.NIMBUS_STATE_FILE)?.state == 'stopped',
 	'stale NIMBUS_HOTPLUG_WAKEUP=1 returns 10 and never resurrects a manually stopped service');
 
-// 14. Regression test: cmd_hotplug uses live state.json topology (side) even if UCI was already edited to main before reload
+// 14. Regression test: cmd_hotplug keeps reload_iface_sets pinned to live state.json topology (side)
+//     AND triggers init.d/nimbus reload on non-ifdown when detected topology flips (side -> main)
 let hp_topo_dir = work_dir + '/hp_topo';
 check(common.ensure_dir(hp_topo_dir, 0755), 'create hp_topo dir');
 let hp_wan_sets = hp_topo_dir + '/wan_sets.nft';
 let hp_state = hp_topo_dir + '/state.json';
-let hp_uci_main =
-	"config main 'global'\n\toption enabled '1'\n\toption topology 'main'\n\toption lan_interfaces 'lan'\n\toption wan_interfaces 'wan'\n";
-check(common.atomic_write(conf_dir + '/nimbus', hp_uci_main, 0644), 'write UCI topology=main before reload');
+let hp_init_log = hp_topo_dir + '/init.log';
+let hp_init_script = hp_topo_dir + '/mock-init.sh';
+let hp_ubus_main_file = hp_topo_dir + '/ubus_main.json';
+check(common.atomic_write(hp_init_script, sprintf(
+	'#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s"\nexit 0\n',
+	hp_init_log
+), 0755), 'write hp_topo mock init script');
+check(common.write_json_atomic(hp_ubus_main_file, {
+	interface: [
+		{ interface: 'lan', up: true, l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] },
+		{
+			interface: 'wan',
+			up: true,
+			l3_device: 'pppoe-wan',
+			'ipv4-address': [ { address: '203.0.113.10', mask: 32 } ],
+			route: [ { target: '0.0.0.0', mask: 0, metric: 0 } ]
+		}
+	]
+}, 0644), 'write ubus main dump fixture');
+let hp_uci_clean =
+	"config main 'global'\n\toption enabled '1'\n";
+check(common.atomic_write(conf_dir + '/nimbus', hp_uci_clean, 0644), 'write clean UCI without topology/wan_interfaces');
 check(common.write_state({
 	state: 'running',
 	topology: 'side',
@@ -944,13 +963,27 @@ let hp_topo_env = {
 	NIMBUS_WAN_SETS_FILE: hp_wan_sets,
 	NIMBUS_LOCK_FILE: hp_topo_dir + '/nimbus.lock',
 	NIMBUS_LOG_FILE: hp_topo_dir + '/nimbus.log',
+	NIMBUS_UBUS_DUMP_FILE: hp_ubus_main_file,
+	NIMBUS_INIT_SCRIPT: hp_init_script,
+	NIMBUS_SKIP_HOTPLUG_RELOAD: '0',
 	NIMBUS_NFT_DRY_RUN: '1'
 };
-check(run_sup_cmd('--hotplug', hp_topo_env) == 0, 'hotplug exits 0 during side->main pending topology change');
+// ifdown must NOT trigger reload on topology flip, while still pinning reload_iface_sets to live state.topology=side
+let rc_hp_down = system([ '/usr/bin/env', ...map(keys(hp_topo_env), (k) => k + '=' + hp_topo_env[k]),
+	'/usr/bin/ucode', '-S', '-L', repo_root + '/nimbus/files/usr/share/nimbus',
+	repo_root + '/nimbus/files/usr/share/nimbus/supervisor.uc', '--hotplug', 'ifdown' ]);
 let hp_wan_txt = fs.readfile(hp_wan_sets) || '';
-check(index(hp_wan_txt, 'flush set inet nimbus lan_ifaces') >= 0 &&
-	index(hp_wan_txt, 'wan_v4') < 0 && index(hp_wan_txt, 'wan_v6') < 0,
-	'cmd_hotplug honors live state.topology=side and omits wan_v4/wan_v6 even after UCI changed to main');
+check(rc_hp_down == 0 &&
+	index(hp_wan_txt, 'flush set inet nimbus lan_ifaces') >= 0 &&
+	index(hp_wan_txt, 'wan_v4') < 0 && index(hp_wan_txt, 'wan_v6') < 0 &&
+	fs.stat(hp_init_log) == null,
+	'cmd_hotplug ifdown pins reload_iface_sets to live state.topology=side and skips topology-flip reload');
+// ifup triggers reload when detected topology (main) differs from live state.topology (side)
+let rc_hp_up = system([ '/usr/bin/env', ...map(keys(hp_topo_env), (k) => k + '=' + hp_topo_env[k]),
+	'/usr/bin/ucode', '-S', '-L', repo_root + '/nimbus/files/usr/share/nimbus',
+	repo_root + '/nimbus/files/usr/share/nimbus/supervisor.uc', '--hotplug', 'ifup' ]);
+check(rc_hp_up == 0 && trim(fs.readfile(hp_init_log) || '') == 'reload',
+	'cmd_hotplug ifup triggers init.d/nimbus reload when auto-detected topology flips (side -> main)');
 
 // 15. Regressions: no port-53 bypass in output_tcp when dnsmasq_singbox + proxy_local=1 has no domain bypass rules;
 //     cmd_stop() runs full teardown and returns non-zero when nft delete_table fails; init.d/nimbus preserves --stop stderr/exit code
@@ -1551,5 +1584,97 @@ common.release_lock(cache_held_lock);
 let keep_text = fs.readfile(repo_root + '/nimbus/files/lib/upgrade/keep.d/nimbus') || '';
 check(index(keep_text, '/etc/nimbus/cache.db') >= 0,
 	'lib/upgrade/keep.d/nimbus registers /etc/nimbus/cache.db for sysupgrade');
+
+// 20. Fail-fast validation on illegal global.lan_interfaces entry
+let bad_lan_dir = work_dir + '/bad_lan_uci';
+check(common.ensure_dir(bad_lan_dir, 0755), 'create bad_lan_dir');
+let bad_lan_state = bad_lan_dir + '/state.json';
+check(common.atomic_write(conf_dir + '/nimbus',
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption lan_interfaces 'bad iface'\n",
+	0644), 'write UCI with illegal global.lan_interfaces');
+let bad_lan_rc = run_sup_cmd('--prepare-start', {
+	...wait_env,
+	NIMBUS_WORK_DIR: bad_lan_dir,
+	NIMBUS_RUNTIME_DIR: bad_lan_dir,
+	NIMBUS_STATE_FILE: bad_lan_state,
+	NIMBUS_RULES_FILE: bad_lan_dir + '/rules.nft',
+	NIMBUS_LOCK_FILE: bad_lan_dir + '/nimbus.lock',
+	NIMBUS_LOG_FILE: bad_lan_dir + '/nimbus.log',
+	NIMBUS_NFT_DRY_RUN: '1'
+});
+let bad_lan_st = common.read_state(bad_lan_state);
+check(bad_lan_rc == 1 && bad_lan_st?.state == 'lockdown' &&
+	index(bad_lan_st?.last_error || '', 'invalid global.lan_interfaces') >= 0,
+	'supervisor --prepare-start fails fast on illegal global.lan_interfaces entry');
+
+// 21. P1 #1 regression: waiting_upstream recheck_pre refreshes net_ctx + ubus_dump after sing-box check
+let recheck_dir = work_dir + '/recheck_ubus';
+check(common.ensure_dir(recheck_dir, 0755), 'create recheck_dir');
+let recheck_ubus = recheck_dir + '/ubus_dump.json';
+let recheck_resolv = recheck_dir + '/resolv.conf.auto';
+let recheck_sb = recheck_dir + '/mock_singbox.sh';
+check(common.write_json_atomic(recheck_ubus, {
+	interface: [
+		{ interface: 'lan', up: true, l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] },
+		{ interface: 'wan', up: false }
+	]
+}, 0644), 'seed initial down wan ubus dump');
+check(common.atomic_write(recheck_resolv, '# empty\n', 0644), 'seed empty resolv.conf.auto for recheck test');
+check(common.atomic_write(recheck_sb,
+	'#!/bin/sh\n' +
+	'if [ "$1" = "version" ]; then\n' +
+	'  echo "sing-box version 1.13.0"\n' +
+	'  exit 0\n' +
+	'fi\n' +
+	'if [ "$1" = "check" ] && [ -n "${NIMBUS_UBUS_DUMP_FILE:-}" ]; then\n' +
+	'  cat > "$NIMBUS_UBUS_DUMP_FILE" <<\'EOF\'\n' +
+	'{"interface":[{"interface":"lan","up":true,"l3_device":"br-lan","ipv4-address":[{"address":"192.168.1.1","mask":24}]},{"interface":"wan","up":true,"l3_device":"eth1","ipv4-address":[{"address":"203.0.113.10","mask":24}],"route":[{"target":"0.0.0.0","mask":0,"metric":0}],"dns-server":["202.96.128.86"]}]}\n' +
+	'EOF\n' +
+	'  exit 0\n' +
+	'fi\n' +
+	'exit 0\n',
+	0755), 'write mock sing-box updating ubus dump during check');
+check(common.atomic_write(conf_dir + '/nimbus', wait_uci_fc, 0644), 'restore valid waiting UCI for recheck test');
+let recheck_env = {
+	...wait_env,
+	NIMBUS_WORK_DIR: recheck_dir,
+	NIMBUS_RUNTIME_DIR: recheck_dir,
+	NIMBUS_STATE_FILE: recheck_dir + '/state.json',
+	NIMBUS_PID_FILE: recheck_dir + '/sing-box.pid',
+	NIMBUS_LOCK_FILE: recheck_dir + '/nimbus.lock',
+	NIMBUS_CONFIG_FILE: recheck_dir + '/config.json',
+	NIMBUS_RULES_FILE: recheck_dir + '/rules.nft',
+	NIMBUS_LIST_SETS_FILE: recheck_dir + '/list_sets.nft',
+	NIMBUS_WAN_SETS_FILE: recheck_dir + '/wan_sets.nft',
+	NIMBUS_LOG_FILE: recheck_dir + '/nimbus.log',
+	NIMBUS_CHECK_DIR: recheck_dir + '/check',
+	NIMBUS_DNS_BACKUP_FILE: recheck_dir + '/dns_backup.json',
+	NIMBUS_BIN_PATH: recheck_sb,
+	NIMBUS_RESOLV_AUTO_PATH: recheck_resolv,
+	NIMBUS_UBUS_DUMP_FILE: recheck_ubus
+};
+let recheck_rc = run_sup_cmd('--prepare-start', recheck_env);
+let recheck_cfg = common.read_json(recheck_env.NIMBUS_CONFIG_FILE);
+let recheck_st = common.read_state(recheck_env.NIMBUS_STATE_FILE);
+check(recheck_rc == 0 && recheck_st?.state == 'running' &&
+	recheck_st?.effective?.local_dns_server == '202.96.128.86' &&
+	recheck_cfg?.dns?.servers?.[0]?.server == '202.96.128.86',
+	'supervisor --prepare-start refreshes net_ctx and ubus_dump on waiting_upstream recheck_pre');
+
+// 22. P1 #2 regression: --hotplug ifup syncs newly discovered WAN interfaces into state.json
+check(common.write_json_atomic(recheck_ubus, {
+	interface: [
+		{ interface: 'lan', up: true, l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] },
+		{ interface: 'wan', up: true, l3_device: 'eth1', 'ipv4-address': [ { address: '203.0.113.10', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, metric: 0 } ], 'dns-server': [ '202.96.128.86' ] },
+		{ interface: 'wwan', up: true, l3_device: 'wwan0', 'ipv4-address': [ { address: '198.51.100.20', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, metric: 20 } ] }
+	]
+}, 0644), 'update ubus dump with new wwan interface');
+let hp_sync_rc = system([ '/usr/bin/env', ...map(keys(recheck_env), (k) => k + '=' + recheck_env[k]),
+	'/usr/bin/ucode', '-S', '-L', nimbus_lib, sup_script, '--hotplug', 'ifup' ]);
+let hp_sync_st = common.read_state(recheck_env.NIMBUS_STATE_FILE);
+check(hp_sync_rc == 0 && hp_sync_st?.state == 'running' &&
+	index(hp_sync_st?.effective?.wan_interfaces || [], 'wan') >= 0 &&
+	index(hp_sync_st?.effective?.wan_interfaces || [], 'wwan') >= 0,
+	'supervisor --hotplug ifup updates state.json effective.wan_interfaces when a new WAN appears');
 
 printf('test_supervisor.uc: %d assertions passed\n', passed);

@@ -34,7 +34,6 @@ let uci_text =
 	"config main 'global'\n" +
 	"\toption enabled '1'\n" +
 	"\toption active_profile 'main_sub'\n" +
-	"\toption topology 'main'\n" +
 	"\toption proxy_mode 'tproxy_redirect'\n" +
 	"\toption fail_open '0'\n\n" +
 	"config proxy 'proxy'\n" +

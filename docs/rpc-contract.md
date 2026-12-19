@@ -39,7 +39,7 @@
 ## 2. 服务状态与控制接口
 
 ### 2.1 `status`（只读，缓存未命中/运行态探测异步非阻塞派发）
-聚合 `/var/run/nimbus/state.json`（`0600`，不含明文密钥）、`/var/run/nimbus/access_cache.json`（`0600`）、`/var/run/nimbus/sing-box.pid`、`/proc/<pid>/status`；当服务处于 `running`、`lockdown` 或 `fail_open='0'` 的 `waiting` 态，或缓存未命中需探测 `nft -j list counters table inet nimbus`、内核版本、`dnsmasq` 能力与访问控制摘要时，自动通过 `uloop.process` 派发 `rpc_worker.uc` 异步执行。
+聚合 `/var/run/nimbus/state.json`（`0600`，不含明文密钥）、`/var/run/nimbus/access_cache.json`（`0600`）、`/var/run/nimbus/sing-box.pid`、`/proc/<pid>/status`；顶层 `topology`（`"main"` | `"side"`）与 `effective.lan_interfaces` / `effective.lan_ifaces` / `effective.wan_interfaces` 由系统自动识别（包括 `state == "stopped"` 时亦通过轻量 `ubus`/UCI/路由表查询实时返回；`side` 拓扑下 `wan_interfaces` 为空 `[]`）。当服务处于 `running`、`lockdown` 或 `fail_open='0'` 的 `waiting` 态，或缓存未命中需探测 `nft -j list counters table inet nimbus`、内核版本、`dnsmasq` 能力与访问控制摘要时，自动通过 `uloop.process` 派发 `rpc_worker.uc` 异步执行。
 
 - **请求**：`{}`
 - **响应**：
@@ -95,6 +95,9 @@
     "local_dns_source": "wan",
     "local_dns_server": "202.96.128.86",
     "local_dns_interface": "wan",
+    "lan_interfaces": ["lan"],
+    "lan_ifaces": ["br-lan"],
+    "wan_interfaces": ["wan", "wan6"],
     "inbound_sources": {
       "redirect": "auto",
       "tproxy": "user",

@@ -3,6 +3,7 @@
 import * as fs from 'fs';
 import * as uci from 'uci';
 import * as common from 'common';
+import * as net from 'network';
 import * as nft from 'nft_manager';
 import * as cb from 'config_builder';
 
@@ -137,13 +138,13 @@ function uci_list_values(v) {
 	return [];
 }
 
-function find_dnsmasq_section(cur, uci_cfg) {
+function find_dnsmasq_section(cur, uci_cfg, opts) {
 	if (!cur)
 		return null;
 
-	let lan_names = uci_list_values(uci_cfg?.global?.lan_interfaces);
-	if (length(lan_names) == 0)
-		lan_names = [ 'lan' ];
+	let lan_names = (type(opts?.net_ctx?.lan_interfaces) == 'array' && length(opts.net_ctx.lan_interfaces) > 0)
+		? opts.net_ctx.lan_interfaces
+		: net.resolve_lan_interfaces(uci_cfg, opts).names;
 
 	let first_any = null;
 	let first_enabled = null;
@@ -965,7 +966,7 @@ function restore_dns(opts) {
 	if (has_backup) {
 		let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 		let cur = open_dhcp_cursor(options);
-		let sec_name = find_dnsmasq_section(cur, uci_cfg);
+		let sec_name = find_dnsmasq_section(cur, uci_cfg, options);
 		let ures = restore_uci_from_backup(cur, sec_name, backup_path);
 		if (cur)
 			cur.unload('dhcp');
@@ -998,7 +999,7 @@ function sync_acl_dns(uci_cfg, opts) {
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 
 	let cur = open_dhcp_cursor(options);
-	let sec_name = find_dnsmasq_section(cur, uci_data);
+	let sec_name = find_dnsmasq_section(cur, uci_data, options);
 	let confdir = resolve_dnsmasq_confdir(cur, sec_name, options);
 	if (cur)
 		cur.unload('dhcp');
@@ -1081,7 +1082,7 @@ function apply_dns(arg1, arg2) {
 	}
 
 	let cur = open_dhcp_cursor(options);
-	let sec_name = find_dnsmasq_section(cur, uci_cfg);
+	let sec_name = find_dnsmasq_section(cur, uci_cfg, options);
 	let backup_path = options.backup_path || common.DNS_BACKUP_FILE;
 
 	if (mode == 'none') {

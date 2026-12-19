@@ -56,12 +56,15 @@ return view.extend({
 	load: function() {
 		return Promise.all([
 			uci.load('nimbus'),
-			nimbusApi.getNetworkInterfaces().catch(function() { return []; })
+			nimbusApi.getNetworkInterfaces().catch(function() { return []; }),
+			nimbusApi.status().catch(function() { return null; })
 		]);
 	},
 
 	render: function(data) {
 		var ifaces = Array.isArray(data[1]) ? data[1] : [];
+		var st = data[2] || null;
+		var eff = (st && st.effective) ? st.effective : {};
 
 		var ifaceNames = [];
 		var dynamicIfaces = {};
@@ -76,10 +79,18 @@ return view.extend({
 		if (ifaceNames.indexOf('lan') < 0)
 			ifaceNames.push('lan');
 
+		var autoWanMap = {};
+		if (Array.isArray(eff.wan_interfaces)) {
+			eff.wan_interfaces.forEach(function(w) {
+				if (w)
+					autoWanMap[w] = true;
+			});
+		}
+
 		var m = new form.Map(
 			'nimbus',
 			_('Nimbus Settings'),
-			_('Configure global routing topology, transparent proxy ports, and DNS takeover. Manage IP, port, domain, and per-device rules in Access Control.')
+			_('Configure transparent proxy scope, data plane ports, and DNS takeover. Network topology and WAN interfaces are detected automatically. Manage IP, port, domain, and per-device rules in Access Control.')
 		);
 
 		// 1. Global Settings
@@ -118,11 +129,6 @@ return view.extend({
 			oActiveProfile.value(curActiveId, curLabel);
 		}
 
-		var oTopology = sGlobal.option(form.ListValue, 'topology', _('Network Topology'));
-		oTopology.value('main', _('Main Router'));
-		oTopology.value('side', _('Side Router (Bypass Gateway)'));
-		oTopology.default = 'main';
-
 		o = sGlobal.option(form.ListValue, 'proxy_mode', _('Proxy Mode'));
 		o.value('tproxy_redirect', _('TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)'));
 		o.default = 'tproxy_redirect';
@@ -145,58 +151,26 @@ return view.extend({
 			return out;
 		};
 
-		var findIfaceOverlap = function(section_id, value, otherOpt) {
-			var curTopo = String(oTopology.formvalue(section_id) || uci.get('nimbus', 'global', 'topology') || 'main').trim();
-			if (curTopo !== 'main' || !otherOpt)
-				return null;
-			var mine = normalizeIfaceList(value);
-			var others = normalizeIfaceList(otherOpt.formvalue(section_id));
-			for (var i = 0; i < mine.length; i++) {
-				if (others.indexOf(mine[i]) >= 0)
-					return mine[i];
+		var lanDesc = _('Leave empty to auto-detect from the OpenWrt LAN firewall zone. Specify logical interfaces explicitly to include extra subnets (e.g. Guest, WireGuard) or restrict proxy scope.');
+		var effLanText = nimbusApi.formatLanInterfaces(eff.lan_interfaces, eff.lan_ifaces);
+		if (effLanText)
+			lanDesc += ' ' + _('Currently effective: %s').format(effLanText);
+
+		var oLanIfaces = sGlobal.option(form.DynamicList, 'lan_interfaces', _('LAN Interfaces'), lanDesc);
+		oLanIfaces.optional = true;
+		oLanIfaces.rmempty = true;
+		oLanIfaces.validate = function(section_id, value) {
+			var items = normalizeIfaceList(value);
+			for (var i = 0; i < items.length; i++) {
+				var item = items[i];
+				if (item === '.' || item === '..' || item.length > 64 || !/^[A-Za-z0-9_.+-]+$/.test(item))
+					return _('Invalid interface name "%s": must be 1–64 characters matching [A-Za-z0-9_.+-].').format(item);
 			}
-			return null;
+			return true;
 		};
-
-		var bindIfaceValidation = function(opt, getOther) {
-			opt.validate = function(section_id, value) {
-				var items = normalizeIfaceList(value);
-				for (var i = 0; i < items.length; i++) {
-					var item = items[i];
-					if (item === '.' || item === '..' || item.length > 64 || !/^[A-Za-z0-9_.+-]+$/.test(item))
-						return _('Invalid interface name "%s": must be 1–64 characters matching [A-Za-z0-9_.+-].').format(item);
-				}
-				var dup = findIfaceOverlap(section_id, items, getOther());
-				return dup ? _('Interface "%s" cannot appear in both LAN Interfaces and WAN Interfaces.').format(dup) : true;
-			};
-			opt.parse = function(section_id) {
-				if (this.isActive(section_id)) {
-					var dup = findIfaceOverlap(section_id, this.formvalue(section_id), getOther());
-					if (dup)
-						return Promise.reject(new TypeError(
-							_('Interface "%s" cannot appear in both LAN Interfaces and WAN Interfaces.').format(dup)
-						));
-				}
-				return form.DynamicList.prototype.parse.call(this, section_id);
-			};
-		};
-
-		var oLanIfaces, oWanIfaces;
-		oLanIfaces = sGlobal.option(form.DynamicList, 'lan_interfaces', _('LAN Interfaces'));
-		oLanIfaces.default = 'lan';
-		bindIfaceValidation(oLanIfaces, function() { return oWanIfaces; });
 		ifaceNames.forEach(function(name) {
-			if (name !== 'loopback' && !dynamicIfaces[name] && !/^wan\d*$/i.test(name))
+			if (name !== 'loopback' && !dynamicIfaces[name] && !/^wan\d*$/i.test(name) && !autoWanMap[name])
 				oLanIfaces.value(name);
-		});
-
-		oWanIfaces = sGlobal.option(form.DynamicList, 'wan_interfaces', _('WAN Interfaces'),
-			_('Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology. Missing interfaces are ignored, and dynamic PPPoE IPv6 interfaces (such as wan_6) are discovered automatically.'));
-		oWanIfaces.depends('topology', 'main');
-		bindIfaceValidation(oWanIfaces, function() { return oLanIfaces; });
-		ifaceNames.forEach(function(name) {
-			if (name !== 'loopback' && name !== 'lan' && !dynamicIfaces[name])
-				oWanIfaces.value(name);
 		});
 
 		var oProxyLocal = sGlobal.option(form.Flag, 'proxy_local', _('Proxy Router Outbound Traffic'),

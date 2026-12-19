@@ -119,6 +119,7 @@ define Package/nimbus/install
 
 	$(INSTALL_DIR) $(1)/usr/share/nimbus
 	$(INSTALL_DATA) ./files/usr/share/nimbus/common.uc $(1)/usr/share/nimbus/common.uc
+	$(INSTALL_DATA) ./files/usr/share/nimbus/network.uc $(1)/usr/share/nimbus/network.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/config_composer.uc $(1)/usr/share/nimbus/config_composer.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/config_builder.uc $(1)/usr/share/nimbus/config_builder.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/nft_manager.uc $(1)/usr/share/nimbus/nft_manager.uc

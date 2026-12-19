@@ -1799,10 +1799,10 @@ msgstr ""
 msgid "Network Topology"
 msgstr ""
 
-msgid "Side Router"
+msgid "Side Router (Auto)"
 msgstr ""
 
-msgid "Main Router"
+msgid "Main Router (Auto)"
 msgstr ""
 
 msgid "Proxy Mode"
@@ -1952,7 +1952,7 @@ msgstr ""
 msgid "Nimbus Settings"
 msgstr ""
 
-msgid "Configure global routing topology, transparent proxy ports, and DNS takeover. Manage IP, port, domain, and per-device rules in Access Control."
+msgid "Configure transparent proxy scope, data plane ports, and DNS takeover. Network topology and WAN interfaces are detected automatically. Manage IP, port, domain, and per-device rules in Access Control."
 msgstr ""
 
 msgid "Global Settings"
@@ -1967,9 +1967,6 @@ msgstr ""
 msgid "-- Select Configuration --"
 msgstr ""
 
-msgid "Side Router (Bypass Gateway)"
-msgstr ""
-
 msgid "TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)"
 msgstr ""
 
@@ -1982,16 +1979,16 @@ msgstr ""
 msgid "Invalid interface name \"%s\": must be 1–64 characters matching [A-Za-z0-9_.+-]."
 msgstr ""
 
-msgid "Interface \"%s\" cannot appear in both LAN Interfaces and WAN Interfaces."
+msgid "Leave empty to auto-detect from the OpenWrt LAN firewall zone. Specify logical interfaces explicitly to include extra subnets (e.g. Guest, WireGuard) or restrict proxy scope."
+msgstr ""
+
+msgid "Currently effective: %s"
 msgstr ""
 
 msgid "LAN Interfaces"
 msgstr ""
 
 msgid "WAN Interfaces"
-msgstr ""
-
-msgid "Logical WAN interfaces whose public IPv4/IPv6 prefixes are automatically bypassed in Main Router topology. Missing interfaces are ignored, and dynamic PPPoE IPv6 interfaces (such as wan_6) are discovered automatically."
 msgstr ""
 
 msgid "Proxy Router Outbound Traffic"

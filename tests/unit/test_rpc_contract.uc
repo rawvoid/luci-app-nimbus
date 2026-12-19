@@ -56,7 +56,6 @@ let uci_seed =
 	"config main 'global'\n" +
 	"\toption enabled '1'\n" +
 	"\toption active_profile ''\n" +
-	"\toption topology 'main'\n" +
 	"\toption proxy_mode 'tproxy_redirect'\n" +
 	"\toption fail_open '0'\n\n" +
 	"config proxy 'proxy'\n" +
@@ -253,6 +252,9 @@ check(common.write_state({
 		tproxy_port: 7892,
 		dns_mode: 'dnsmasq_singbox',
 		dns_port: 5353,
+		lan_interfaces: [ 'lan' ],
+		lan_ifaces: [ 'br-lan' ],
+		wan_interfaces: [ 'wan', 'wan6' ],
 		inbound_sources: { redirect: 'auto', tproxy: 'user', tun: null },
 		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [ 'fc00::/18' ] }
 	},
@@ -293,6 +295,10 @@ check(st_res.ok === true && st_res.state == 'running' &&
 	st_res.effective.outbound_mark == '0xff' &&
 	st_res.effective.proxy_local === true &&
 	st_res.effective.skgid == 450 &&
+	st_res.topology == 'main' &&
+	st_res.effective.lan_interfaces?.[0] == 'lan' &&
+	st_res.effective.lan_ifaces?.[0] == 'br-lan' &&
+	st_res.effective.wan_interfaces?.[0] == 'wan' &&
 	st_res.access.v4_count == 100 && st_res.access.domain_count == 5 && st_res.access.dnsmasq_nftset === true &&
 	st_res.counters.tcp_packets == 1234 && st_res.counters.udp_packets == 42 &&
 	st_res.counters.acl_blocked_packets == 19 && st_res.counters.acl_blocked_bytes == 1520 &&
@@ -2095,5 +2101,77 @@ check(cc_active.ok === true && cc_active.restarted === true && cc_active.state =
 	trim(fs.readfile(clear_cache_init_log) || '') == 'restart' &&
 	fs.stat(rpc_run_cache) == null && fs.stat(rpc_persist_cache) == null,
 	'clear_cache unlinks both cache files and asynchronously invokes init.d/nimbus restart when service is active');
+
+// Auto-detected topology & LAN/WAN interfaces in stopped state (both main and side)
+check(common.write_state({ state: 'stopped', last_error: null, warnings: [] }, state_file), 'seed stopped state for auto-detect RPC check');
+rpc_cfg.ubus_dump = {
+	interface: [
+		{ interface: 'lan', up: true, l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] },
+		{
+			interface: 'pppoe_ct',
+			up: true,
+			l3_device: 'pppoe-ct',
+			'ipv4-address': [ { address: '203.0.113.20', mask: 32 } ],
+			route: [ { target: '0.0.0.0', mask: 0, metric: 0 } ]
+		}
+	]
+};
+let st_stopped_main = call_rpc('status', {});
+check(st_stopped_main.ok === true &&
+	st_stopped_main.state == 'stopped' &&
+	st_stopped_main.topology == 'main' &&
+	st_stopped_main.effective.lan_interfaces?.[0] == 'lan' &&
+	st_stopped_main.effective.lan_ifaces?.[0] == 'br-lan' &&
+	index(st_stopped_main.effective.wan_interfaces || [], 'pppoe_ct') >= 0,
+	'status auto-detects main topology and custom WAN interface in stopped state');
+
+rpc_cfg.ubus_dump = {
+	interface: [
+		{
+			interface: 'lan',
+			up: true,
+			l3_device: 'br-lan',
+			'ipv4-address': [ { address: '192.168.1.2', mask: 24 } ],
+			route: [ { target: '0.0.0.0', mask: 0, nexthop: '192.168.1.1', metric: 0 } ]
+		},
+		{ interface: 'wan', up: false }
+	]
+};
+let st_stopped_side = call_rpc('status', {});
+check(st_stopped_side.ok === true &&
+	st_stopped_side.state == 'stopped' &&
+	st_stopped_side.topology == 'side' &&
+	st_stopped_side.effective.lan_interfaces?.[0] == 'lan' &&
+	st_stopped_side.effective.lan_ifaces?.[0] == 'br-lan' &&
+	length(st_stopped_side.effective.wan_interfaces || []) == 0,
+	'status auto-detects side topology and empty wan_interfaces in stopped state');
+
+// P1 #4 regression: composer_get respects proc_route_path for kernel-only side-router default route
+let cg_proc_route = work_dir + '/proc_route_side_cg';
+check(common.atomic_write(cg_proc_route,
+	'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n' +
+	'br-lan\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n',
+	0644), 'write side /proc/net/route fixture for composer_get');
+rpc_cfg.wan_dns_servers = null;
+rpc_cfg.proc_route_path = cg_proc_route;
+rpc_cfg.ubus_dump = {
+	interface: [
+		{
+			interface: 'lan',
+			up: true,
+			l3_device: 'br-lan',
+			'ipv4-address': [ { address: '192.168.1.2', mask: 24 } ],
+			'dns-server': [ '192.168.1.1' ]
+		}
+	]
+};
+let cg_side_proc = call_rpc('composer_get', { section_id: cc_main.section_id });
+check(cg_side_proc.ok === true &&
+	cg_side_proc.upstream_dns?.server == '192.168.1.1' &&
+	cg_side_proc.upstream_dns?.interface == 'lan' &&
+	cg_side_proc.upstream_dns?.side_lan_risk === true,
+	'composer_get uses proc_route_path to detect side topology and flag side_lan_risk');
+rpc_cfg.proc_route_path = null;
+rpc_cfg.ubus_dump = null;
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

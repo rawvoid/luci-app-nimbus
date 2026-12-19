@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as net from 'network';
 import * as nft from 'nft_manager';
 import * as dns from 'dns_manager';
 import * as cb from 'config_builder';
@@ -1097,7 +1098,10 @@ function reload_access_control(uci_cfg, opts) {
 					topology: live_topology,
 					proxy_local: live_proxy_local,
 					context: runtime_ctx,
-					source_entries: model.source_entries
+					source_entries: model.source_entries,
+					ubus_dump: options.ubus_dump,
+					proc_route_path: options.proc_route_path,
+					net_ctx: options.net_ctx
 				})
 				: {};
 			let sets_map = {};
@@ -1137,16 +1141,28 @@ function reload_access_control(uci_cfg, opts) {
 		if (!used_ip_set_only) {
 			if (options.ip_sets_only === true)
 				model = collect_access_model(uci_data, { ...options, ip_sets_only: false });
+			let acl_net_opts = {
+				uci_confdir: options.uci_confdir,
+				uci_savedir: options.uci_savedir,
+				ubus_dump: options.ubus_dump,
+				proc_route_path: options.proc_route_path,
+				skip_ubus: options.skip_ubus,
+				skip_network_uci: options.skip_network_uci,
+				net_ctx: options.net_ctx
+			};
+			if (live_topology == 'side' || live_topology == 'main')
+				acl_net_opts.topology = live_topology;
+			let acl_net_ctx = net.resolve_context(uci_data, acl_net_opts);
 			let dns_opts = {
 				uci_confdir: options.uci_confdir,
 				uci_savedir: options.uci_savedir,
+				net_ctx: acl_net_ctx,
 				source_entries: model.source_entries,
 				acl_conf_dir: options.acl_conf_dir,
 				dnsmasq_bin: options.dnsmasq_bin,
 				dnsmasq_init: options.dnsmasq_init,
 				dnsmasq_has_nftset: nftset_cap,
 				resolv_auto_path: options.resolv_auto_path,
-				ubus_dump: options.ubus_dump,
 				wan_dns_servers: options.wan_dns_servers,
 				skip_reload: options.skip_dns_reload,
 				skip_test: options.skip_dns_test,
@@ -1185,13 +1201,14 @@ function reload_access_control(uci_cfg, opts) {
 			}
 
 			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'dnsmasq_singbox' && pre_compiled.uses_direct_dns === true)
-				? (pre_compiled.direct_dns || dns.resolve_direct_dns_for_acl(uci_data, options))
+				? (pre_compiled.direct_dns || dns.resolve_direct_dns_for_acl(uci_data, dns_opts))
 				: null;
 			let nres = nft.apply_rules({
 				uci: uci_data,
 				uci_confdir: options.uci_confdir,
 				uci_savedir: options.uci_savedir,
-				topology: live_topology,
+				topology: acl_net_ctx.topology,
+				net_ctx: acl_net_ctx,
 				proxy_local: live_proxy_local,
 				context: runtime_ctx,
 				acl_direct_dns: pre_direct_dns,

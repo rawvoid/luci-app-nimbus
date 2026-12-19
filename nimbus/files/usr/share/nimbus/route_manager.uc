@@ -2,7 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
-import * as nft from 'nft_manager';
+import * as net from 'network';
 
 const DEFAULT_IP_BIN = '/sbin/ip';
 const SYSCTL_BACKUP_FILE = '/var/run/nimbus/sysctl_backup.json';
@@ -74,7 +74,6 @@ function run_ip_cmd(argv, opts) {
 function parse_route_params(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let g = uci_data?.global || {};
 	let p = uci_data?.proxy || {};
 
 	let proxy_mark_int = common.hex_u32_parse(
@@ -88,10 +87,18 @@ function parse_route_params(uci_cfg, opts) {
 
 	let kernel_ipv6 = common.has_kernel_ipv6(options);
 
-	let topology = ((options.topology ?? g.topology ?? 'main') == 'side') ? 'side' : 'main';
+	let topology = null;
 	let lan_ifaces = [];
-	if (topology == 'side' && options.need_lan_ifaces !== false)
-		lan_ifaces = nft.resolve_network_context(uci_data, options).lan_ifaces;
+	if (options.topology == 'side' || options.topology == 'main') {
+		topology = options.topology;
+		if (topology == 'side' && options.need_lan_ifaces !== false)
+			lan_ifaces = net.resolve_context(uci_data, options).lan_ifaces;
+	} else {
+		let net_ctx = net.resolve_context(uci_data, options);
+		topology = net_ctx.topology;
+		if (topology == 'side' && options.need_lan_ifaces !== false)
+			lan_ifaces = net_ctx.lan_ifaces;
+	}
 
 	return {
 		proxy_mark: proxy_mark,
@@ -148,7 +155,7 @@ function apply_side_sysctls(lan_ifaces, opts) {
 	let lan_devs = [];
 	if (type(lan_ifaces) == 'array') {
 		for (let iface in lan_ifaces) {
-			if (nft.is_valid_ifname(iface))
+			if (net.is_valid_ifname(iface))
 				push_unique(lan_devs, trim(iface));
 		}
 	}
@@ -212,7 +219,7 @@ function restore_side_sysctls(opts) {
 	let restored = {};
 	for (let sys_key, orig_val in backup) {
 		let m = match(sys_key, /^net\.ipv4\.conf\.([^\/]+)\.(rp_filter|send_redirects)$/);
-		if (!m || (m[1] != 'all' && !nft.is_valid_ifname(m[1])))
+		if (!m || (m[1] != 'all' && !net.is_valid_ifname(m[1])))
 			continue;
 		let proc_path = sprintf('%s/net/ipv4/conf/%s/%s', proc_root, m[1], m[2]);
 		if (write_proc_value(proc_path, orig_val))
@@ -368,7 +375,7 @@ function setup_routes(opts) {
 
 function cleanup_routes(opts) {
 	let options = opts || {};
-	let params = parse_route_params(options.uci, { ...options, need_lan_ifaces: false });
+	let params = parse_route_params(options.uci, { ...options, topology: 'main', need_lan_ifaces: false });
 	let ip_bin = get_ip_bin(options);
 	let state_path = options.route_state_path || common.ROUTE_STATE_FILE;
 	let prev_table = read_saved_route_table(state_path);

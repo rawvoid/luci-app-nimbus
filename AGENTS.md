@@ -101,6 +101,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │       ├── usr/share/rpcd/ucode/luci.nimbus.uc
 │       └── usr/share/nimbus/
 │           ├── common.uc                # 常量、UCI 读取、互斥锁、state.json 与通用校验工具
+│           ├── network.uc               # 网络拓扑自动识别、LAN/WAN 接口与设备/前缀/本机 IP 统一探测
 │           ├── supervisor.uc            # procd 托管的 ucode 监督器：PID 管理、崩溃重试与 Fail Handler、日志滞回轮转
 │           ├── rpc_worker.uc            # rpcd 异步子进程统一任务执行入口
 │           ├── config_composer.uc       # 多套配置蓝图编排、多订阅节点筛选提取与合成

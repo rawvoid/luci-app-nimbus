@@ -231,4 +231,42 @@ let ens_after_clean = route.ensure_routes({
 check(ens_after_clean.ok === true && ens_after_clean.repaired === true,
 	'ensure_routes repairs when rule show output lacks lookup table');
 
+// 4. Auto-detect side topology from ubus_dump without explicit topology option
+let auto_side_dir = work_dir + '/auto_side_uci';
+let auto_side_proc = work_dir + '/auto_side_proc';
+let auto_side_bkp = work_dir + '/auto_side_bkp.json';
+check(common.ensure_dir(auto_side_dir, 0755) && common.ensure_dir(auto_side_proc + '/net/ipv4/conf/all', 0755) &&
+	common.ensure_dir(auto_side_proc + '/net/ipv4/conf/br-lan', 0755), 'create auto_side dirs');
+check(common.atomic_write(auto_side_proc + '/net/ipv4/conf/all/rp_filter', '1\n', 0644) &&
+	common.atomic_write(auto_side_proc + '/net/ipv4/conf/all/send_redirects', '1\n', 0644) &&
+	common.atomic_write(auto_side_proc + '/net/ipv4/conf/br-lan/rp_filter', '1\n', 0644) &&
+	common.atomic_write(auto_side_proc + '/net/ipv4/conf/br-lan/send_redirects', '1\n', 0644),
+	'seed auto_side mock sysctl files');
+let res_auto_side = route.setup_routes({
+	ip_bin: '/sbin/ip',
+	uci_confdir: auto_side_dir,
+	uci_savedir: auto_side_dir + '/.uci',
+	proc_sys_root: auto_side_proc,
+	sysctl_backup_path: auto_side_bkp,
+	ubus_dump: {
+		interface: [
+			{
+				interface: 'lan',
+				up: true,
+				l3_device: 'br-lan',
+				'ipv4-address': [ { address: '192.168.1.2', mask: 24 } ],
+				route: [ { target: '0.0.0.0', mask: 0, nexthop: '192.168.1.1', metric: 0 } ]
+			}
+		]
+	},
+	runner: () => 0
+});
+check(res_auto_side.ok === true &&
+	res_auto_side.params.topology == 'side' &&
+	trim(fs.readfile(auto_side_proc + '/net/ipv4/conf/all/send_redirects') || '') == '0' &&
+	trim(fs.readfile(auto_side_proc + '/net/ipv4/conf/all/rp_filter') || '') == '1' &&
+	trim(fs.readfile(auto_side_proc + '/net/ipv4/conf/br-lan/send_redirects') || '') == '0' &&
+	trim(fs.readfile(auto_side_proc + '/net/ipv4/conf/br-lan/rp_filter') || '') == '2',
+	'setup_routes auto-detects side topology from ubus default route and tunes send_redirects/rp_filter');
+
 printf('test_route_manager.uc: %d assertions passed\n', passed);

@@ -5,6 +5,7 @@ import * as uci from 'uci';
 import * as ubus from 'ubus';
 import * as uloop from 'uloop';
 import * as common from 'nimbus.common';
+import * as net from 'nimbus.network';
 import * as cb from 'nimbus.config_builder';
 import * as cc from 'nimbus.config_composer';
 import * as lu from 'nimbus.list_updater';
@@ -91,6 +92,7 @@ function get_cfg() {
 		mock_core_check: ov.mock_core_check ?? null,
 		resolv_auto_path: ov.resolv_auto_path ?? getenv('NIMBUS_RESOLV_AUTO_PATH') ?? null,
 		ubus_dump: ov.ubus_dump ?? null,
+		proc_route_path: ov.proc_route_path ?? null,
 		wan_dns_servers: ov.wan_dns_servers ?? null
 	};
 }
@@ -244,6 +246,8 @@ function build_worker_opts(cfg) {
 		opts.resolv_auto_path = cfg.resolv_auto_path;
 	if (cfg.ubus_dump != null)
 		opts.ubus_dump = cfg.ubus_dump;
+	if (cfg.proc_route_path != null)
+		opts.proc_route_path = cfg.proc_route_path;
 	if (cfg.wan_dns_servers != null)
 		opts.wan_dns_servers = cfg.wan_dns_servers;
 	if (cfg.disable_ubus)
@@ -827,11 +831,54 @@ function format_access_summary(sa, nftset_bool, uci_cfg) {
 	};
 }
 
-function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_release_type, slot_ch, cnt, active_target, composer_summary, access_summary, cache_info) {
+function fetch_ubus_interface_dump(cfg) {
+	if (cfg.ubus_dump != null)
+		return cfg.ubus_dump;
+	if (cfg.disable_ubus)
+		return null;
+	let conn = get_ubus_conn(cfg);
+	if (!conn)
+		return null;
+	let dump = null;
+	try {
+		dump = conn.call('network.interface', 'dump');
+	} catch (e) {
+		dump = null;
+	}
+	if (dump == null) {
+		try {
+			shared_ubus.disconnect();
+		} catch (e) {
+		}
+		shared_ubus = null;
+		conn = get_ubus_conn(cfg);
+		if (conn) {
+			try {
+				dump = conn.call('network.interface', 'dump');
+			} catch (e) {
+				dump = null;
+			}
+		}
+	}
+	return dump;
+}
+
+function build_net_opts(cfg) {
+	return {
+		uci_confdir: cfg.uci_confdir,
+		uci_savedir: cfg.uci_savedir,
+		ubus_dump: fetch_ubus_interface_dump(cfg),
+		skip_ubus: true,
+		proc_route_path: cfg.proc_route_path ?? (cfg.ubus_dump == null && !cfg.disable_ubus)
+	};
+}
+
+function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_release_type, slot_ch, cnt, active_target, composer_summary, access_summary, cache_info, net_info) {
 	let g = uci_cfg?.global || {};
 	let p = uci_cfg?.proxy || {};
 	let d = uci_cfg?.dns || {};
 	let eff = (type(st?.effective) == 'object') ? st.effective : {};
+	let ninfo = (type(net_info) == 'object') ? net_info : {};
 	let active_kind = active_target?.ok ? active_target.kind : null;
 	let active_name = active_target?.ok ? active_target.name : '';
 
@@ -845,7 +892,7 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 		ok: true,
 		state: normalize_state_name(st?.state),
 		enabled: (g.enabled == '1'),
-		topology: (g.topology == 'side') ? 'side' : 'main',
+		topology: (ninfo.topology == 'side') ? 'side' : 'main',
 		proxy_mode: g.proxy_mode || 'tproxy_redirect',
 		fail_open: (g.fail_open == '1'),
 		active_profile: g.active_profile || '',
@@ -874,6 +921,9 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 			local_dns_source: eff.local_dns_source || 'none',
 			local_dns_server: eff.local_dns_server ?? null,
 			local_dns_interface: eff.local_dns_interface ?? null,
+			lan_interfaces: (type(ninfo.lan_interfaces) == 'array') ? ninfo.lan_interfaces : [],
+			lan_ifaces: (type(ninfo.lan_ifaces) == 'array') ? ninfo.lan_ifaces : [],
+			wan_interfaces: (type(ninfo.wan_interfaces) == 'array') ? ninfo.wan_interfaces : [],
 			inbound_sources: (type(eff.inbound_sources) == 'object')
 				? eff.inbound_sources
 				: { redirect: null, tproxy: null, tun: null },
@@ -1144,11 +1194,32 @@ const methods = {
 			}
 
 			let cache_info = read_cache_status(cfg);
+			let is_active_state = (st_name == 'running' || st_name == 'lockdown' || st_name == 'waiting');
+			let net_info = null;
+			if (is_active_state &&
+				(st?.topology == 'side' || st?.topology == 'main') &&
+				type(st?.effective?.lan_interfaces) == 'array' &&
+				type(st?.effective?.lan_ifaces) == 'array') {
+				net_info = {
+					topology: st.topology,
+					lan_interfaces: st.effective.lan_interfaces,
+					lan_ifaces: st.effective.lan_ifaces,
+					wan_interfaces: (type(st?.effective?.wan_interfaces) == 'array') ? st.effective.wan_interfaces : []
+				};
+			} else {
+				let nctx = net.resolve_context(uci_cfg, build_net_opts(cfg));
+				net_info = {
+					topology: (is_active_state && (st?.topology == 'side' || st?.topology == 'main')) ? st.topology : nctx.topology,
+					lan_interfaces: nctx.lan_interfaces,
+					lan_ifaces: nctx.lan_ifaces,
+					wan_interfaces: nctx.wan_interfaces
+				};
+			}
 
 			if (!need_nft && !need_ver && !need_nftset && !need_access && !need_composer) {
 				let cnt = cfg.mock_counters || {};
 				let acc_sum = format_access_summary(pre_access, cached_nftset, uci_cfg);
-				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_rel_type, slot_ch, cnt, active_target, pre_composer, acc_sum, cache_info);
+				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_rel_type, slot_ch, cnt, active_target, pre_composer, acc_sum, cache_info, net_info);
 			}
 
 			return dispatch_async_read(req, cfg, 'status_probe', {
@@ -1180,7 +1251,7 @@ const methods = {
 				let nftset_bool = cached_nftset ?? probe_res?.dnsmasq_nftset ?? false;
 				let acc_sum = format_access_summary(pre_access ?? probe_res?.access_summary, nftset_bool, uci_cfg);
 				let comp_sum = pre_composer ?? probe_res?.composer_summary ?? null;
-				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, ver, rel_type, slot_ch, cnt, active_target, comp_sum, acc_sum, cache_info);
+				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, ver, rel_type, slot_ch, cnt, active_target, comp_sum, acc_sum, cache_info, net_info);
 			});
 		}
 	},
@@ -3003,37 +3074,8 @@ const methods = {
 			let p = uci_cfg?.proxy || {};
 			let d = uci_cfg?.dns || {};
 
-			let ubus_dump = cfg.ubus_dump;
-			if (ubus_dump == null && !cfg.disable_ubus) {
-				let conn = get_ubus_conn(cfg);
-				if (conn) {
-					try {
-						ubus_dump = conn.call('network.interface', 'dump');
-					} catch (e) {
-						ubus_dump = null;
-					}
-					if (ubus_dump == null) {
-						try {
-							shared_ubus.disconnect();
-						} catch (e) {
-						}
-						shared_ubus = null;
-						conn = get_ubus_conn(cfg);
-						if (conn) {
-							try {
-								ubus_dump = conn.call('network.interface', 'dump');
-							} catch (e) {
-								ubus_dump = null;
-							}
-						}
-					}
-				}
-			}
 			let up_dns = cb.resolve_wan_upstream_dns(uci_cfg, {
-				uci_confdir: cfg.uci_confdir,
-				uci_savedir: cfg.uci_savedir,
-				ubus_dump: ubus_dump,
-				skip_ubus: true,
+				...build_net_opts(cfg),
 				resolv_auto_path: cfg.resolv_auto_path,
 				wan_dns_servers: cfg.wan_dns_servers
 			});

@@ -78,7 +78,7 @@
      - `!has_lan_proxy && has_traffic_block`：`ct mark & 0x10 != 0 return`（单条放行 `0x10`/`0x30`，残留 `0x20` 落入重评）；
      - `!has_lan_proxy && !has_traffic_block`：`ct mark & 0x30 == 0x10 return`（残留 `0x20`/`0x30` 均落入重评）。
 6. **Set 按生命周期精准裁剪与反超网投毒边界**：
-   - **动态接口集合**：`lan_ifaces`、`lan_v4`、`lan_v6` 始终声明；`wan_v4`、`wan_v6` 仅 `topology == 'main'` 时声明与匹配（供主路由拨号后 `hotplug` 热刷；旁路由恒空且 `reload_iface_sets` 已跳过，彻底省略）。主路由扫描 `wan_interfaces` 时，若 `ubus` 中存在 OpenWrt PPPoE 自动生成的 `<wname>_6` 动态 IPv6 接口且不在 `lan_interfaces` 内，自动纳入扫描，并在填充 `wan_v6` 时过滤链路本地 `fe80::/10` 地址/前缀（`@wan_v4` 与其余前缀原样保留）。
+   - **动态接口集合**：`lan_ifaces`、`lan_v4`、`lan_v6` 始终声明（`lan_interfaces` 留空时自动取 `fw4` `lan` Zone 接口，并聚合 `@<lan>` 或共享同一 `l3_device` 的别名接口如 `lan6` 填充 `lan_v4`/`lan_v6`）；`wan_v4`、`wan_v6` 仅自动识别为 `topology == 'main'` 时声明与匹配（供主路由拨号后 `hotplug` 热刷；旁路由恒空且 `reload_iface_sets` 已跳过，彻底省略）。主路由扫描由 `network.uc` 自动发现的 `wan_interfaces`（默认路由接口按 `metric` 排序 + `<wname>_6` + 同设备/`@<wan>` 启用中兄弟接口 + `fw4` 中 `name == 'wan'` 或「LAN 转发目标且 `masq='1'`」的非 LAN Zone；冷启动回退常规 UCI WAN 接口）并在填充 `wan_v6` 时过滤链路本地 `fe80::/10` 地址/前缀（`@wan_v4` 与其余前缀原样保留）。
    - **静态按需集合（先建链记录 `used_sets` 再精确声明）**：`reserved_v4` / `reserved_v6` 仅对应族存在实际链引用时声明；`fakeip_v4` / `fakeip_v6` 永不热刷，仅对应族非空且存在实际链引用时声明。
    - **IP 列表源与规则集合（`src_<id>_v4/v6`、`rule_<id>_v4/v6`、`rule_<id>_ports`）**：严格按实际被生成链引用（`used_sets`）声明，并由 `nft_manager.get_declared_src_sets()` 与 `list_updater.uc` 共享同一事实来源（`short_circuit_bypass`、纯设备阻断或仅单族/单协议 `output_*` 模式下彻底省略无引用集合且 `ip_sets_only` 零误刷）；IP 集合使用 `type ipv4_addr/ipv6_addr; flags interval; auto-merge;`；单端口/单区间规则直接内联而不声明 `rule_<id>_ports`，多端口集合按是否含区间（`-`）分别声明 `flags interval; auto-merge;` 或纯离散 `flags constant;`。远程与本地 `list_source` 强制最小前缀长度（IPv4 `>= 8`、IPv6 `>= 16`）与保留段/Fake-IP 双向重叠拦截；单条 `access_rule` 手填 IP/CIDR 禁止 `/0` 默认路由并清零主机位。同一 `list_source` 仅按其 `family`（`ipv4` 仅声明 `_v4`、`ipv6` 仅声明 `_v6`、`auto` 声明双族）实例化，零恒空异族集合且多规则引用零内存重复。
    - **动态域名集合（`dom_<id>_v4/v6`）**：为所有已启用的非 `block` `domain`/`domain_list` 规则始终声明双栈集合（与 `dnsmasq` `99-nimbus-acl.conf` 的 `nftset=` 严格对齐，避免 `dnsmasq` 触发 `ENOENT` 日志刷屏）；**严禁声明 `flags interval`**，固定使用纯内核哈希表 `type ipv4_addr/ipv6_addr; flags timeout; timeout 2h;`，实现 $O(1)$ 查找与内核自动过期回收。
@@ -91,7 +91,7 @@
     set lan_v4      { type ipv4_addr; flags interval; auto-merge; }
     set lan_v6      { type ipv6_addr; flags interval; auto-merge; }
 
-    # 仅 topology == 'main' 时声明（旁路由恒空且 reload_iface_sets 跳过，彻底省略）
+    # 仅自动识别为 topology == 'main' 时声明（旁路由恒空且 reload_iface_sets 跳过，彻底省略）
     # set wan_v4    { type ipv4_addr; flags interval; auto-merge; }
     # set wan_v6    { type ipv6_addr; flags interval; auto-merge; }
 
@@ -144,7 +144,7 @@ table inet nimbus {
         # 1. Fake-IP 优先保护通道（仅 fakeip_v4 非空时生成）
         # ip daddr @fakeip_v4 ct mark set ct mark & 0xffffffcf | 0x20 return
 
-        # 2. 内置保留段与主路由 WAN 公网地址绕行（@wan_v4 仅 topology == 'main' 时生成）
+        # 2. 内置保留段与主路由 WAN 公网地址绕行（@wan_v4 仅自动识别为 topology == 'main' 时生成）
         ip daddr @reserved_v4 ct mark set ct mark & 0xffffffcf | 0x10 return
         # ip daddr @wan_v4 ct mark set ct mark & 0xffffffcf | 0x10 return
 
@@ -316,7 +316,7 @@ table inet nimbus {
         meta nfproto ipv6 goto output_udp_eval_v6
     }
 
-    # 可选链：仅当 topology == 'side' 时生成
+    # 可选链：仅当自动识别为 topology == 'side' 时生成
     chain output_side_v6 {
         type filter hook output priority filter; policy accept;
         icmpv6 type nd-redirect oifname @lan_ifaces drop
@@ -339,7 +339,7 @@ table inet nimbus {
         # 仅 fakeip_v4 非空时生成：
         # ip daddr @fakeip_v4 counter name "lockdown_dropped" reject with icmpx type admin-prohibited
         ip daddr @reserved_v4 return
-        # 仅 topology == 'main' 时生成：
+        # 仅自动识别为 topology == 'main' 时生成：
         # ip daddr @wan_v4 return
 
         # 按顺序展开命中 IPv4 的启用 access_rule：
@@ -379,7 +379,7 @@ table inet nimbus {
 ### 2.5 Set 原子热更新事务格式
 
 #### IP 列表源热更新 (`/var/run/nimbus/list_sets.nft`)
-当远程或本地 `format='ip'` 的 `list_source` 内容更新而规则结构与源元数据（`family`/`format`）未变时，`list_updater.uc` 按 `state.json` 中当前已加载主表的运行态 `topology` 与 `effective.proxy_local` 调用 `nft_manager.get_declared_src_sets()` 获取主表实际声明的 `@src_<id>_v4` / `@src_<id>_v6` 集合名（天然与 `list_source.family`、`short_circuit_bypass` 及本机出站裁剪保持单一事实来源，且在 UCI 拓扑或 `proxy_local` 修改尚未重载服务前不会与当前运行态主表漂移），仅对实际存在的集合执行单事务 `flush set` + `add element` 热刷新，**不删表、不丢动态域名缓存、不触碰 `dnsmasq`、不重启 `sing-box`**：
+当远程或本地 `format='ip'` 的 `list_source` 内容更新而规则结构与源元数据（`family`/`format`）未变时，`list_updater.uc` 按 `state.json` 中当前已加载主表的运行态 `topology` 与 `effective.proxy_local` 调用 `nft_manager.get_declared_src_sets()` 获取主表实际声明的 `@src_<id>_v4` / `@src_<id>_v6` 集合名（天然与 `list_source.family`、`short_circuit_bypass` 及本机出站裁剪保持单一事实来源，且在运行态主表尚未随拓扑变更或 `proxy_local` 修改重载前不会与当前运行态主表漂移），仅对实际存在的集合执行单事务 `flush set` + `add element` 热刷新，**不删表、不丢动态域名缓存、不触碰 `dnsmasq`、不重启 `sing-box`**：
 ```nft
 flush set inet nimbus src_cn_ipv4_v4
 add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
@@ -387,7 +387,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 > 当存量源（`prev_meta.family != null`）的 `family` 发生漂移（或 `format` 变化触发域名重载）时跳过 `ip_sets_only` 直接全表重建，首次下载（`prev_meta == null`）保持 `ip_sets_only` 快速路径；若 `ip_sets_only` 因表/集合缺失回退全量重载，须先以 `ip_sets_only: false` 重新收集域名条目后再编译 `dnsmasq` 规则，防止回退误清 `domain_list`。
 
 #### 接口集合热更新 (`/var/run/nimbus/wan_sets.nft`)
-由 `hotplug.d/iface/90-nimbus` 触发，按 `state.json` 中当前已加载主表的运行态 `topology` 原子刷新 `lan_ifaces`、`lan_v4`、`lan_v6` 与主路由下的 `wan_v4`、`wan_v6`（即使在省略空 Hook 链的 `short_circuit_bypass` 模式下接口集合也始终保留，且在 UCI 拓扑修改尚未重载完成前不会误刷不匹配的 `wan_*`）；表缺失时重放 `rules.nft`（及 `list_sets.nft`）自愈，重放仍失败则按 `fail_open` 切入应急 Lockdown。
+由 `hotplug.d/iface/90-nimbus` 触发，按 `state.json` 中当前已加载主表的运行态 `topology` 原子刷新 `lan_ifaces`、`lan_v4`、`lan_v6` 与主路由下的 `wan_v4`、`wan_v6`（即使在省略空 Hook 链的 `short_circuit_bypass` 模式下接口集合也始终保留，且在检测到拓扑变化触发重载完成前不会误刷不匹配的 `wan_*`）；若非 `ifdown` 事件中重新识别的拓扑与运行态 `state.topology` 不一致，自动触发 `/etc/init.d/nimbus reload`。表缺失时重放 `rules.nft`（及 `list_sets.nft`）自愈，重放仍失败则按 `fail_open` 切入应急 Lockdown。
 
 ### 2.6 计数器读取规范（供 `rpcd` 状态页）
 仅执行轻量级 `nft -j list counters table inet nimbus` 直接解析表级具名计数器（`tcp_proxied` / `udp_proxied` / `acl_blocked` / `lockdown_dropped`），不回退扫描 `list table` 规则内联计数器。
@@ -396,9 +396,9 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 `nimbus` 严禁向 `table inet fw4` 注入代理链或访问控制 Set，也严禁修改 `/etc/config/firewall` 或 `/etc/config/dhcp`（除 6.1 节明确声明的受管 `dnsmasq` 上游接管外）。以下场景在启动/重载时执行只读检测并写入 `state.json` 的 `warnings`：
 - **LAN Zone `input` 策略**：跳过 `enabled='0'` 的 Zone，按 `sec.network` 与已解析物理 `sec.device` 双维度匹配，Zone 未声明 `option input` 时正确继承 `defaults.input`；若策略非 `ACCEPT` 或未归属任何 Zone 且 `defaults.input != 'ACCEPT'`，输出拦截提示。
 - **`fw4::syn_flood` 限速提示**：若 `defaults.syn_flood == '1'`，提示高并发 LAN TCP REDIRECT 流量经 `INPUT` 链可能触发 25/s burst 50 限速丢包。
-- **旁路由 `drop_invalid` 冲突提示**：`topology == 'side'` 下若 `defaults.drop_invalid == '1'` 且 `lan` Zone 未开 `masq='1'`，提示非对称直连 TCP 首包之后会被判 `ct state invalid` 丢弃。
+- **旁路由 `drop_invalid` 冲突提示**：自动识别为 `topology == 'side'` 下若 `defaults.drop_invalid == '1'` 且 `lan` Zone 未开 `masq='1'`，提示非对称直连 TCP 首包之后会被判 `ct state invalid` 丢弃。
 - **`dnsmasq` `dns_redirect='1'` 优先级冲突提示**：遍历所有未禁用（`disabled != '1'`）的 `dhcp.@dnsmasq[*]` Section，若 `dns_redirect == '1'`，提示系统生成的 `table inet dnsmasq`（`type nat hook prerouting priority dstnat + 5`）在 `-100` `nf_nat_inet_fn()` 内运行于 `prerouting_tcp`（`dstnat + 3`）之后、且早于 `prerouting_tproxy`（`dstnat + 4`），会导致代理设备出现 TCP:53 走 `sing-box` 而 UDP:53 被 `dnsmasq` 劫持的分裂行为并越权覆盖 `bypass`/`block` 设备 DNS 隔离，建议关闭 `dnsmasq` 的 `dns_redirect` 并统一使用 `nimbus.dns.hijack_lan_dns`。
-- **IPv6 DNS 劫持与 `dnsmasq --local-service` 冲突提示**：`hijack_lan_dns == '1'` 且内核启用 IPv6、`lan_v6` 为空、且实际服务 `lan_interfaces` 的未禁用 DNS 实例（跳过 `port='0'` 纯 DHCP 实例，并遵循 `notinterface` 优先于 `interface`）存在 `localservice != '0'` 时，提示非本机前缀的 IPv6 GUA DNS 劫持包将被 `dnsmasq` 静默丢弃（忽略仅绑定其他接口的独立 `dnsmasq` 实例）。
+- **IPv6 DNS 劫持与 `dnsmasq --local-service` 冲突提示**：`hijack_lan_dns == '1'` 且内核启用 IPv6、`lan_v6` 为空、且实际服务受管 `lan_interfaces` 的未禁用 DNS 实例（跳过 `port='0'` 纯 DHCP 实例，并遵循 `notinterface` 优先于 `interface`）存在 `localservice != '0'` 时，提示非本机前缀的 IPv6 GUA DNS 劫持包将被 `dnsmasq` 静默丢弃（忽略仅绑定其他接口的独立 `dnsmasq` 实例）。
 
 ---
 
@@ -424,7 +424,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 执行均为尽力而为（写入失败记录警告但不阻塞启动）：
 
 - **UDP 缓冲区优化**（通用）：仅在当前值小于 `4194304` 时提升 `net.core.rmem_max=4194304` 与 `net.core.wmem_max=4194304`。
-- **旁路由模式**（`topology == 'side'`）：
+- **旁路由模式**（自动识别为 `topology == 'side'`）：
   - 设置 `net.ipv4.conf.all.send_redirects=0` 与各 LAN 物理设备 `net.ipv4.conf.<dev>.send_redirects=0`；
   - **绝不修改 `net.ipv4.conf.all.rp_filter`**（防止削弱 WAN/VPN 严格 RPF）；仅当检测到 `all.rp_filter == '1'` 或 `<dev>.rp_filter == '1'` 时，利用 Linux `max(all, dev) = max(1, 2) = 2` 机制为对应 LAN 设备设置 `net.ipv4.conf.<dev>.rp_filter=2`（宽松模式兼容多 VLAN 旁路由），OpenWrt 默认 `0` 时保持不动；
   - 备份快照 `/var/run/nimbus/sysctl_backup.json` 支持重载/热插拔新增 LAN 接口时增量追加落盘，停用、切回 `main` 及包卸载 `prerm` 时完整还原。
@@ -539,9 +539,9 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
    - 若不存在：校验 `uci.dns.singbox_dns_port` 未与已有入站端口冲突后，追加 `{ "type": "direct", "tag": "nimbus-dns-in", "listen": "127.0.0.1", "listen_port": <uci.dns.singbox_dns_port> }`，并在 `cfg.route.rules` 最前端插入 `{ "inbound": ["nimbus-dns-in"], "action": "hijack-dns" }`。
 2. **`type: "local"` 上游 DNS 自动识别与防环路（所有 `dns.mode` 统一生效）**：
    - 检查 `cfg.dns.servers` 中是否包含 `type == "local"`（或旧格式 `address == "local"`）条目。统一通过 `resolve_wan_upstream_dns()` 自动探测 OpenWrt 上游 DNS：
-     - 读取 `ubus network.interface.dump` 中 `up === true` 的 `wan_interfaces` 的 `dns-server`，再扫描其他非回环 `up === true` 接口（`topology == 'main'` 时跳过 `lan_interfaces`，`topology == 'side'` 时读取 `lan` 上游），最后读取 `/tmp/resolv.conf.d/resolv.conf.auto`；
+     - 读取 `ubus network.interface.dump` 中 `up === true` 的自动发现 `wan_interfaces` 的 `dns-server`（按默认路由 `metric` 排序），再扫描其他非回环 `up === true` 接口（`topology == 'main'` 时跳过受管 `lan_interfaces` 及其别名接口如 `lan6`，`topology == 'side'` 时优先读取 LAN 及其别名接口上游），最后读取 `/tmp/resolv.conf.d/resolv.conf.auto`；
      - 严格过滤回环（`127.0.0.0/8`、`::1`）、未指定（`0.0.0.0`、`::`）、链路本地、多播、路由器自身全部接口 IP 以及无 IPv6 内核时的 IPv6 地址，优先选用首个安全 IPv4（否则安全 IPv6），同时记录来源接口名 `server_interface`；
-     - **已探测到安全上游 DNS**：将 `local` 条目运行期改写为 `{ "type": "udp", "server": <ip> }`（保留原 `tag`/`detour` 等字段，剥离 `prefer_go`/`address`/`address_resolver`/`strategy`），记录 `local_dns_source = 'wan'`、`local_dns_server = <ip>`、`local_dns_interface = <iface>`，**不产生误导性 Warning**；若 `global.topology == 'side'` 且选中的上游 DNS 位于当前 LAN 子网内，写入防主旁路由成环 `warning` 提示；
+     - **已探测到安全上游 DNS**：将 `local` 条目运行期改写为 `{ "type": "udp", "server": <ip> }`（保留原 `tag`/`detour` 等字段，剥离 `prefer_go`/`address`/`address_resolver`/`strategy`），记录 `local_dns_source = 'wan'`、`local_dns_server = <ip>`、`local_dns_interface = <iface>`，**不产生误导性 Warning**；若自动识别为 `topology == 'side'` 且选中的上游 DNS 位于当前 LAN 子网内，写入防主旁路由成环 `warning` 提示；
      - **暂未探测到安全上游 DNS**：
        - **离线校验/预览（`validate_only == true`）**：保留原生 `type: "local"` 原样通过 `sing-box check`，记录 `local_dns_source = 'pending'`、`waiting_upstream = true` 并附加只读提示，不阻断离线编辑与保存；
        - **实际启动/重载（`validate_only != true`）**：先以保留 `type: "local"` 的配置执行 `sing-box check` 确认配置本身无语法或结构错误（若配置有误则立即报错进入 Fail Handler）；校验通过后返回 `code: "E_WAIT_UPSTREAM"`、`waiting_upstream: true`，由 `supervisor.uc` 切入事件驱动 `waiting` 状态（退出码 `12`），待 `hotplug` 检测到上游 DNS 就绪后自动拉起。

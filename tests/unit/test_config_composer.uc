@@ -49,11 +49,8 @@ function make_composer_uci(active_id) {
 	return {
 		global: {
 			enabled: '1',
-			topology: 'main',
 			proxy_mode: 'tproxy_redirect',
 			fail_open: '0',
-			lan_interfaces: [ 'lan' ],
-			wan_interfaces: [ 'wan', 'wan6' ],
 			proxy_local: '0',
 			log_level: 'warn',
 			active_profile: active_id ?? 'main_comp'

@@ -105,6 +105,8 @@ run_live_transition() {
 	elif [ "$lt_rc" -eq 12 ]; then
 		stop_daemon_only
 		return 0
+	elif [ "$lt_rc" -eq 13 ]; then
+		return 1
 	fi
 
 	stop_daemon_only

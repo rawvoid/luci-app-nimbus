@@ -44,7 +44,7 @@ function waitForProcdReload(attemptsLeft) {
 	}).then(function(st) {
 		if (st && st.state === 'preparing' && attemptsLeft > 0)
 			return waitForProcdReload(attemptsLeft - 1);
-		if (st && st.state === 'lockdown' && st.last_error)
+		if (st && st.last_error)
 			nimbusApi.notifyError(st.last_error);
 		else if (st && st.state === 'waiting')
 			nimbusApi.notifyWarning(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
@@ -134,7 +134,7 @@ return view.extend({
 		o.default = 'tproxy_redirect';
 
 		o = sGlobal.option(form.Flag, 'fail_open', _('Fail-Open on Error'),
-			_('When disabled (default), service failure switches to Fail-Closed Lockdown blocking non-bypass LAN forwarding while keeping router SSH/LuCI reachable.'));
+			_('When disabled (default), runtime crashes preserve existing proxy rules in-place and boot/startup failures engage a static guard blocking LAN forwarding and LAN DNS while keeping router SSH/LuCI reachable. Live reload validation errors keep the healthy service running.'));
 		o.default = '0';
 		o.rmempty = false;
 
@@ -249,7 +249,7 @@ return view.extend({
 		sDns.addremove = false;
 
 		var oDnsMode = sDns.option(form.ListValue, 'mode', _('DNS Mode'),
-			_('Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to "Do Not Manage".'));
+			_('Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to "Do Not Manage". Select "dnsmasq -> Local sing-box DNS" for strict zero DNS leak protection.'));
 		oDnsMode.value('none', _('Do Not Manage (Keep Existing dnsmasq)'));
 		oDnsMode.value('dnsmasq_singbox', _('dnsmasq -> Local sing-box DNS'));
 		oDnsMode.value('dnsmasq_custom', _('dnsmasq -> Custom Upstreams'));

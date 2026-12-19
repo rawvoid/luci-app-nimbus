@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+
+START=18
+
+boot() {
+	[ -x /etc/init.d/nimbus ] && /etc/init.d/nimbus enabled || return 0
+
+	enabled=0
+	fail_open=0
+	config_load nimbus
+	config_get_bool enabled global enabled 0
+	config_get_bool fail_open global fail_open 0
+	[ "$enabled" -eq 1 ] && [ "$fail_open" -eq 0 ] || return 0
+
+	[ -x /usr/bin/ucode ] && [ -f /usr/share/nimbus/supervisor.uc ] || return 0
+	/usr/bin/ucode -S -L /usr/share/nimbus /usr/share/nimbus/supervisor.uc --boot-guard >/dev/null 2>&1 || true
+}

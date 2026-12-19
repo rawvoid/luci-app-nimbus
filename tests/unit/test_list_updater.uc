@@ -441,7 +441,7 @@ check(rel_locked.ok === false && rel_locked.code == common.ERR_LOCKED,
 	'reload_access_control returns E_LOCKED when nimbus.lock is held');
 common.release_lock(held_fh);
 
-// 9. reload_access_control surfaces nft -f failure & preserves emergency_lockdown
+// 9. reload_access_control surfaces nft -f failure & preserves static_guard
 check(common.write_state({ state: 'running', access: { enabled: true, v4_count: 99 } }, state_file),
 	'seed running state before nft reload failure test');
 let rel_fail = lu.reload_access_control(null, {
@@ -457,20 +457,37 @@ check(common.read_state(state_file)?.access?.v4_count == 99,
 
 check(common.write_state({
 	state: 'lockdown',
-	emergency_lockdown: true,
+	static_guard: true,
 	access: { enabled: true, v4_count: 0, v6_count: 0, domain_count: 0 }
-}, state_file), 'seed emergency_lockdown state');
-let emg_reload_calls = 0;
-let rel_emg = lu.reload_access_control(null, {
+}, state_file), 'seed static_guard lockdown state');
+let sg_reload_calls = 0;
+let rel_sg = lu.reload_access_control(null, {
 	...list_opts,
 	nft_dry_run: false,
 	nft_runner: () => {
-		emg_reload_calls++;
-		return { rc: 1, output: 'should not run nft during emergency_lockdown' };
+		sg_reload_calls++;
+		return { rc: 1, output: 'should not run nft during static_guard' };
 	}
 });
-check(rel_emg.ok === true && rel_emg.hot_reloaded === false && emg_reload_calls == 0,
-	'reload_access_control skips live nft reload during emergency_lockdown');
+check(rel_sg.ok === true && rel_sg.hot_reloaded === false && sg_reload_calls == 0,
+	'reload_access_control skips live nft reload during static_guard lockdown');
+
+check(common.write_state({
+	state: 'waiting',
+	static_guard: true,
+	fail_open: false,
+	access: { enabled: true, v4_count: 0, v6_count: 0, domain_count: 0 }
+}, state_file), 'seed static_guard waiting state');
+let rel_wait_sg = lu.reload_access_control(null, {
+	...list_opts,
+	nft_dry_run: false,
+	nft_runner: () => {
+		sg_reload_calls++;
+		return { rc: 1, output: 'should not run nft during waiting static_guard' };
+	}
+});
+check(rel_wait_sg.ok === true && rel_wait_sg.hot_reloaded === false && sg_reload_calls == 0,
+	'reload_access_control skips live nft reload during waiting state');
 
 // 10. get_access_status, find_rules_using_list, and supernet CIDR poisoning protection
 let acc_st = lu.get_access_status(null, list_opts);

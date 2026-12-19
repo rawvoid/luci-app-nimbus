@@ -88,6 +88,10 @@ if [ -x /etc/init.d/rpcd ]; then
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 fi
 
+if [ -x /etc/init.d/nimbus ] && /etc/init.d/nimbus enabled >/dev/null 2>&1; then
+	[ -x /etc/init.d/nimbus-guard ] && /etc/init.d/nimbus-guard enable >/dev/null 2>&1 || true
+fi
+
 if [ "$${PKG_UPGRADE:-0}" = "1" ] && [ -x /etc/init.d/nimbus ]; then
 	enabled=$$(uci -q get nimbus.global.enabled 2>/dev/null || echo 0)
 	if [ "$$enabled" = "1" ]; then
@@ -107,6 +111,7 @@ define Package/nimbus/install
 
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/nimbus $(1)/etc/init.d/nimbus
+	$(INSTALL_BIN) ./files/etc/init.d/nimbus-guard $(1)/etc/init.d/nimbus-guard
 
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/90-nimbus $(1)/etc/hotplug.d/iface/90-nimbus

@@ -1705,11 +1705,17 @@ msgstr "sing-box 原生 API 连接凭据"
 msgid "Clash API Credentials"
 msgstr "Clash API 连接凭据"
 
+msgid "Fail-Closed Static Guard Active:"
+msgstr "Fail-Closed 静态防泄漏护栏已启用："
+
+msgid "LAN forwarding and LAN DNS queries are blocked to prevent IP and DNS leaks. Router management (SSH and LuCI) and router-local internet access remain available for recovery."
+msgstr "已阻断局域网公网转发与局域网 DNS 查询以防 IP 与 DNS 泄漏；路由器管理（SSH 与 LuCI）及本机联网恢复通道保持畅通。"
+
 msgid "Fail-Closed Lockdown Active:"
 msgstr "Fail-Closed 安全锁定已触发:"
 
-msgid "Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible."
-msgstr "非直连放行的局域网转发流量已被阻断以防止真实 IP 泄漏，路由器本机管理（SSH 与 LuCI）仍可正常访问。"
+msgid "Existing proxy firewall rules remain enforced to prevent IP leaks (bypassed traffic continues directly). Router management (SSH and LuCI) remains accessible."
+msgstr "已原地保留代理防火墙规则以防真实 IP 泄漏（直连规则照常放行），路由器本机管理（SSH 与 LuCI）仍可正常访问。"
 
 msgid "Router DNS Notice:"
 msgstr "路由器本机 DNS 提示:"
@@ -1978,8 +1984,8 @@ msgstr "TPROXY + Redirect（TCP REDIRECT + UDP TPROXY）"
 msgid "Fail-Open on Error"
 msgstr "故障回落直连 (Fail-Open)"
 
-msgid "When disabled (default), service failure switches to Fail-Closed Lockdown blocking non-bypass LAN forwarding while keeping router SSH/LuCI reachable."
-msgstr "关闭时（默认），服务异常将自动切入 Fail-Closed 阻断锁定态，拦截非直连放行的局域网转发流量，同时始终保留路由器 SSH/LuCI 管理访问。"
+msgid "When disabled (default), runtime crashes preserve existing proxy rules in-place and boot/startup failures engage a static guard blocking LAN forwarding and LAN DNS while keeping router SSH/LuCI reachable. Live reload validation errors keep the healthy service running."
+msgstr "关闭时（默认），运行期崩溃将原地保留代理规则防泄漏，开机与启动失败将挂载静态护栏阻断局域网公网转发及局域网 DNS（保留路由器 SSH/LuCI 管理）；在线重载校验失败则保持健康旧服务继续运行。"
 
 msgid "Invalid interface name \"%s\": must be 1–64 characters matching [A-Za-z0-9_.+-]."
 msgstr "无效的接口名称“%s”：长度须为 1–64 个字符，且仅包含 [A-Za-z0-9_.+-]。"
@@ -2047,8 +2053,8 @@ msgstr "DNS 托管"
 msgid "DNS Mode"
 msgstr "DNS 模式"
 
-msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\"."
-msgstr "接管前自动备份原始 dnsmasq 设置，停止服务或切回“不接管”时自动还原。"
+msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\". Select \"dnsmasq -> Local sing-box DNS\" for strict zero DNS leak protection."
+msgstr "接管前自动备份原始 dnsmasq 设置，停止服务或切回“不接管”时自动还原。如需严格防 DNS 泄漏，请选择“dnsmasq -> 本机 sing-box DNS”。"
 
 msgid "Do Not Manage (Keep Existing dnsmasq)"
 msgstr "不接管（保持现有 dnsmasq 配置）"
@@ -2092,8 +2098,8 @@ msgstr "当前配置使用了 \"local\" 上游 DNS，但 OpenWrt 网络接口尚
 msgid "Fail-Closed Guard Active:"
 msgstr "Fail-Closed 防泄漏护栏已启用："
 
-msgid "Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
-msgstr "等待期间已拦截非直连局域网转发流量，确保 WAN 刚通时零直连泄漏；路由器管理访问（SSH 与 LuCI）保持畅通。"
+msgid "LAN forwarding and LAN DNS queries are held closed while waiting so no IP or DNS leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
+msgstr "等待期间已阻断局域网公网转发与局域网 DNS 查询，确保 WAN 刚通时零 IP 与 DNS 泄漏；路由器管理访问（SSH 与 LuCI）保持畅通。"
 
 msgid "Waiting for OpenWrt interface DNS"
 msgstr "等待 OpenWrt 接口下发 DNS"

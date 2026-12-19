@@ -911,13 +911,19 @@ check(ps_nocheck.ok === true && ps_nocheck.checked === false &&
 	fs.stat(profiles_dir + '/nocheck.json') != null,
 	'profile_save with validate=false saves valid JSON without running sing-box check');
 
-// Test status normalizes internal fail_open=1 state="error" -> "stopped"
-check(common.write_state({ state: 'error', last_error: 'crash exhausted', warnings: [] }, state_file),
-	'seed state=error');
+// Test status exposes static_guard boolean and normalizes unknown state -> "stopped"
+check(common.write_state({ state: 'lockdown', static_guard: true, last_error: 'boot guard error', warnings: [] }, state_file),
+	'seed static_guard lockdown state');
 rpc_cfg.skip_nft = true;
+let st_sg = call_rpc('status', {});
+check(st_sg.ok === true && st_sg.state == 'lockdown' && st_sg.static_guard === true && st_sg.last_error == 'boot guard error',
+	'status exposes static_guard=true in lockdown state');
+
+check(common.write_state({ state: 'error', last_error: 'crash exhausted', warnings: [] }, state_file),
+	'seed unknown state=error');
 let st_err = call_rpc('status', {});
-check(st_err.ok === true && st_err.state == 'stopped' && st_err.last_error == 'crash exhausted',
-	'status normalizes state="error" to "stopped" while preserving last_error');
+check(st_err.ok === true && st_err.state == 'stopped' && st_err.static_guard === false && st_err.last_error == 'crash exhausted',
+	'status normalizes unknown state="error" to "stopped" with static_guard=false while preserving last_error');
 
 // 12. Test Multi-Instance Composer RPCs, profile_preview, as_config=false sources, and reference protection
 rpc_cfg.bin_dir = null;

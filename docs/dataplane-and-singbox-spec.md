@@ -50,11 +50,11 @@
 2. **原子替换主表、未变更快速跳过与动态状态（域名 IP + 具名计数器）无损保留**：
    - 每次全量加载 `/var/run/nimbus/rules.nft` 时，文件顶部固定使用 `table inet nimbus` + `delete table inet nimbus` 两行幂等原子重建事务。`/var/run/nimbus/rules.nft` 始终持久化不含运行态动态元素与计数值的规范化结构脚本（供等价性比对与 `hotplug` `replay_rules_file` 自愈使用）。
    - **未变更快速跳过（No-Op Skip）**：`apply_rules` 先生成规范化结构脚本并与上一次提交的 `rules.nft` 比对；若完全一致且内核中 `table inet nimbus` 已存在（同时未指定 `force_apply`、`reset_counters`、`exclude_dom_sets` 或显式快照覆盖），直接跳过 `nft -f` 重建。
-   - **防客户端 DNS 缓存期漏匹配（Terse 预筛选快照）**：在执行删表重建（含 `running <-> lockdown` 切换）前，`snapshot_dynamic_dom_sets` 先通过轻量级 `nft -j -t list sets table inet nimbus`（`terse` 模式，零元素导出，绝不导出大型静态区间集合）预筛选当前表中实际存在的 `dom_<rule_id>_v4/v6` 集合名，再仅对目标 `dom_*` 集合逐个执行 `nft -j list set inet nimbus <name>` 导出尚未过期的元素及剩余 `expires` 秒数，并在新表声明中以 `<ip> timeout 2h expires <N>s` 原地回填。
-   - **具名计数器跨重载保留**：重建已有表前（除非新启动或重启服务传入 `reset_counters: true`），`nft_manager.uc` 先快照非零表级具名计数器（`tcp_proxied`、`udp_proxied`、`acl_blocked`、`lockdown_dropped`），并在新表加载脚本中以 `counter <name> { packets <P> bytes <B> }` 原地恢复，避免规则热重载或状态切换清零累计流量统计。
+   - **防客户端 DNS 缓存期漏匹配（Terse 预筛选快照）**：在执行删表重建前，`snapshot_dynamic_dom_sets` 先通过轻量级 `nft -j -t list sets table inet nimbus`（`terse` 模式，零元素导出，绝不导出大型静态区间集合）预筛选当前表中实际存在的 `dom_<rule_id>_v4/v6` 集合名，再仅对目标 `dom_*` 集合逐个执行 `nft -j list set inet nimbus <name>` 导出尚未过期的元素及剩余 `expires` 秒数，并在新表声明中以 `<ip> timeout 2h expires <N>s` 原地回填。
+   - **具名计数器跨重载保留**：重建已有表前（除非新启动或重启服务传入 `reset_counters: true`），`nft_manager.uc` 先快照非零表级具名计数器（`tcp_proxied`、`udp_proxied`、`acl_blocked`），并在新表加载脚本中以 `counter <name> { packets <P> bytes <B> }` 原地恢复，避免规则热重载清零累计流量统计。
 3. **前置 `prerouting_acl` 首包裁决链 + 后置 `prerouting_tproxy` + 2-bit 状态机 + 按协议族分链架构（避开 `nf_nat_inet_fn()` `-100` 合流陷阱）**：
-   - **按协议族拆分子链**：`acl_traffic_eval`、`forward_lockdown_eval`、`output_tcp` 与 `output_udp` 均按地址族拆分为 `*_v4` / `*_v6` 子链，入口用 2 条内联 `meta nfproto ipv4/ipv6 goto ...` 分发（2–4 项小分支严禁使用 `vmap`，因为 Linux 6.12 内联 `nft_cmp_fast_eval` 严格快于构造匿名哈希 Set `__map%d` 的 `vmap` 查找），将首包异族错配开销降至零。
-   - **省略无业务需求的空 Hook 链**：无对应业务路径时不注册对应基础 Hook 链（如 `short_circuit_bypass` 时省略 `prerouting_acl`/`prerouting_dns`/`prerouting_tcp`/`forward_acl`/`forward_lockdown`，即使 `has_output_udp` 为真也仅保留 `prerouting_tproxy` 承载 `lo` 回流；`!need_traffic_eval` 时省略 `prerouting_dns`；无 LAN 代理路径时省略 `prerouting_tcp`；仅 `has_lan_proxy || has_output_udp` 时生成 `prerouting_tproxy`，且仅 `has_output_udp` 时另行生成 3 行共享子链 `acl_proxy_udp`，无本机 UDP 代理时直接内联至 `prerouting_tproxy` 链尾），但始终保留 `lan_ifaces`/`lan_v4`/`lan_v6`（主路由含 `wan_v4`/`wan_v6`）、活跃非 `block` 域名规则的 `dom_<id>_v4/v6` 及 4 个具名计数器，保障 `hotplug` `reload_iface_sets()`、`dnsmasq` `nftset=`、`table_exists()` 与 `get_counters()` 始终正常。
+   - **按协议族拆分子链**：`acl_traffic_eval`、`output_tcp` 与 `output_udp` 均按地址族拆分为 `*_v4` / `*_v6` 子链，入口用 2 条内联 `meta nfproto ipv4/ipv6 goto ...` 分发（2–4 项小分支严禁使用 `vmap`，因为 Linux 6.12 内联 `nft_cmp_fast_eval` 严格快于构造匿名哈希 Set `__map%d` 的 `vmap` 查找），将首包异族错配开销降至零。
+   - **省略无业务需求的空 Hook 链**：无对应业务路径时不注册对应基础 Hook 链（如 `short_circuit_bypass` 时省略 `prerouting_acl`/`prerouting_dns`/`prerouting_tcp`/`forward_acl`，即使 `has_output_udp` 为真也仅保留 `prerouting_tproxy` 承载 `lo` 回流；`!need_traffic_eval` 时省略 `prerouting_dns`；无 LAN 代理路径时省略 `prerouting_tcp`；仅 `has_lan_proxy || has_output_udp` 时生成 `prerouting_tproxy`，且仅 `has_output_udp` 时另行生成 3 行共享子链 `acl_proxy_udp`，无本机 UDP 代理时直接内联至 `prerouting_tproxy` 链尾），但始终保留 `lan_ifaces`/`lan_v4`/`lan_v6`（主路由含 `wan_v4`/`wan_v6`）、活跃非 `block` 域名规则的 `dom_<id>_v4/v6` 及 3 个主表具名计数器，保障 `hotplug` `reload_iface_sets()`、`dnsmasq` `nftset=`、`table_exists()` 与 `get_counters()` 始终正常。
    - **`prerouting_acl`（`type filter hook prerouting priority dstnat - 10`，`-110`）** 为局域网流量的**唯一访问控制求值链**（仅 `!short_circuit_bypass` 时生成），严格早于 `nf_nat_register_fn()` 注册 `-100` `nf_nat_inet_fn()` 调度器与 `fw4::dstnat`（`-100`）；在无活跃设备规则且 `lan_device_mode == 'default_proxy'` 时，将 4 态缓存 `ct mark` 放行规则直接前置到 `ct direction reply return` 之后、`meta mark $OUTBOUND_MARK return` 与 `ct state invalid,untracked return` 之前，使全部已标流（`0x10`/`0x20`/`0x30`）在链首提前返回（`ct == NULL` 经 `NFT_BREAK` 落入紧随其后的 `ct state invalid,untracked return`，避免无有效 conntrack 时跌入全表线性扫描 `acl_traffic_eval`）；链尾统一完成设备规则（若有）、Fake-IP 保护、保留段/LAN/WAN 绕行、用户有序 `access_rule` 与 `access.default_policy` 求值，并将裁决**内联**写入 `ct mark` 掩码 `0x30`（`0x10`=直连、`0x20`=代理、`0x30`=阻断，不触发 UDP TPROXY）。
    - `prerouting_dns`（可选，仅 `hijack_lan_dns == '1' && need_traffic_eval` 时生成）位于 `dstnat + 1`（`-99`，在 `-100` `nf_nat_inet_fn()` 内位于 `fw4::dstnat` 之后、`prerouting_tcp` 之前）；一旦匹配外部 `:53` 并重定向至路由器 `:53`，即建立 NAT 绑定并自动短路后续 `prerouting_tcp` 与 `prerouting_tproxy`。
    - **`prerouting_tcp`（`type nat hook prerouting priority dstnat + 3`，`-97`）** 仅在 `has_lan_proxy` 时生成，在 `-100` `nf_nat_inet_fn()` 内紧随 `fw4::dstnat`（`-100`）与 `prerouting_dns`（`-99`）执行，先以 `ct mark & 0x30 != 0x20 return` 早退非代理新建 TCP 流，再校验 `ct status dnat return`，最后以单条双栈规则 `meta l4proto tcp counter name "tcp_proxied" redirect to :$REDIRECT_PORT` 完成重定向。
@@ -83,7 +83,7 @@
    - **IP 列表源与规则集合（`src_<id>_v4/v6`、`rule_<id>_v4/v6`、`rule_<id>_ports`）**：严格按实际被生成链引用（`used_sets`）声明，并由 `nft_manager.get_declared_src_sets()` 与 `list_updater.uc` 共享同一事实来源（`short_circuit_bypass`、纯设备阻断或仅单族/单协议 `output_*` 模式下彻底省略无引用集合且 `ip_sets_only` 零误刷）；IP 集合使用 `type ipv4_addr/ipv6_addr; flags interval; auto-merge;`；单端口/单区间规则直接内联而不声明 `rule_<id>_ports`，多端口集合按是否含区间（`-`）分别声明 `flags interval; auto-merge;` 或纯离散 `flags constant;`。远程与本地 `list_source` 强制最小前缀长度（IPv4 `>= 8`、IPv6 `>= 16`）与保留段/Fake-IP 双向重叠拦截；单条 `access_rule` 手填 IP/CIDR 禁止 `/0` 默认路由并清零主机位。同一 `list_source` 仅按其 `family`（`ipv4` 仅声明 `_v4`、`ipv6` 仅声明 `_v6`、`auto` 声明双族）实例化，零恒空异族集合且多规则引用零内存重复。
    - **动态域名集合（`dom_<id>_v4/v6`）**：为所有已启用的非 `block` `domain`/`domain_list` 规则始终声明双栈集合（与 `dnsmasq` `99-nimbus-acl.conf` 的 `nftset=` 严格对齐，避免 `dnsmasq` 触发 `ENOENT` 日志刷屏）；**严禁声明 `flags interval`**，固定使用纯内核哈希表 `type ipv4_addr/ipv6_addr; flags timeout; timeout 2h;`，实现 $O(1)$ 查找与内核自动过期回收。
 
-### 2.2 公共 Set 与具名计数器定义（双态共享）
+### 2.2 公共 Set 与具名计数器定义（`tproxy_redirect` 主表）
 
 ```nft
     # 始终声明（保障 hotplug reload_iface_sets 与表探测/计数器兼容）
@@ -120,7 +120,6 @@
     counter tcp_proxied {}
     counter udp_proxied {}
     counter acl_blocked {}
-    counter lockdown_dropped {}
 ```
 
 ### 2.3 状态一：`tproxy_redirect` 模式规则骨架
@@ -324,54 +323,38 @@ table inet nimbus {
 }
 ```
 
-### 2.4 状态二：`lockdown` 阻断态规则骨架（`fail_open == '0'` 异常时）
+### 2.4 状态二：极简静态护栏骨架（`static_guard`，开机空档 / `waiting` / 启动失败）
 
-仅 Hook `forward` 链（**不拦截 `input` 链**），完全复用同一套有序设备控制与流量规则表，仅将原本走代理（`policy == 'proxy'` 及非空 Fake-IP）的动作映射为 `counter name "lockdown_dropped" reject`，而原本命中 `policy == 'block'` 的规则继续计入 `acl_blocked` 拒绝，命中 `policy == 'bypass'` 的规则继续 `return` 直连放行；若处于 `short_circuit_bypass`（全部局域网流量直连放行），则省略 `forward_lockdown` 链，避免注册空 `forward` Hook：
+运行期 `sing-box` 崩溃耗尽重试时，因为 `tproxy_redirect` 主表本身已具备天然 Fail-Closed 特性（TCP 重定向无监听端口即刻回 `RST`、UDP `tproxy` 无透明 socket 落入末尾 `drop`、其余协议由 `forward_acl` 拦截、且 `output_tcp`/`output_udp` 同步保护 `proxy_local='1'`），因此**原地保留运行态 `table inet nimbus`、`table 100` 路由与 `dnsmasq` 不变（`static_guard=false`）**，不再生成第二套复杂 ACL 规则表。
+
+仅当尚无健康运行表且 `fail_open == '0'`（`S18` 开机前置空档、`waiting` 等待上游 DNS、非运行态启动失败、或主表意外缺失且重放失败）时，原子加载以下零外部依赖的极简静态护栏（`static_guard=true`）：
+- **`input_guard_dns`**：仅拦截非回环（`iifname != "lo"`）且非回包（`ct direction != reply`）的 `TCP/UDP 53` DNS 查询，彻底杜绝 LAN 经 `dnsmasq` 泄漏 DNS 至运营商；同时始终放行路由器 SSH/LuCI/DHCP 管理流量与本机 `lo` 解析（使路由器自身可在线下载内核/订阅自救，无需篡改 `/etc/config/dhcp`）。
+- **`forward_guard`**：放行回包/DNAT、ICMPv6 NDP/基础差错及私网段（IPv6 仅放行 `fd00::/8` ULA，排除 `fc00::/18` Fake-IP），其余公网转发全部立即 `reject`（TCP 发 `tcp reset`，其余发 `icmpx type admin-prohibited`）。
 
 ```nft
 table inet nimbus
 delete table inet nimbus
 
 table inet nimbus {
-    # [保留公共 Set（含主路由 wan_*）、按需规则 Set（含迁移回填的动态域名 Set）与具名计数器声明]
+    counter lockdown_dropped {}
 
-    chain forward_lockdown_eval_v4 {
-        # 仅 fakeip_v4 非空时生成：
-        # ip daddr @fakeip_v4 counter name "lockdown_dropped" reject with icmpx type admin-prohibited
-        ip daddr @reserved_v4 return
-        # 仅自动识别为 topology == 'main' 时生成：
-        # ip daddr @wan_v4 return
-
-        # 按顺序展开命中 IPv4 的启用 access_rule：
-        #   policy='bypass' -> return
-        #   policy='block'  -> counter name "acl_blocked" reject with icmpx type admin-prohibited
-        #   policy='proxy'  -> counter name "lockdown_dropped" reject with icmpx type admin-prohibited
-
-        # 默认策略兜底：default_policy=='bypass' -> 省略尾部 return 自然落出；'block' -> acl_blocked reject；'proxy' -> lockdown_dropped reject
-        counter name "lockdown_dropped" reject with icmpx type admin-prohibited
-    }
-    chain forward_lockdown_eval_v6 {
-        # 同 forward_lockdown_eval_v4，仅包含 IPv6 集合与规则
-        ip6 daddr @reserved_v6 return
-        counter name "lockdown_dropped" reject with icmpx type admin-prohibited
-    }
-    chain forward_lockdown_eval {
-        meta nfproto ipv4 goto forward_lockdown_eval_v4
-        meta nfproto ipv6 goto forward_lockdown_eval_v6
+    chain input_guard_dns {
+        type filter hook input priority filter - 1; policy accept;
+        iifname "lo" return
+        ct direction reply return
+        meta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset
+        meta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited
     }
 
-    # 可选链：short_circuit_bypass 时省略
-    chain forward_lockdown {
+    chain forward_guard {
         type filter hook forward priority filter - 1; policy accept;
-        iifname != @lan_ifaces return
         ct status dnat return
         ct direction reply return
-        ip daddr @lan_v4 return
-        ip6 daddr @lan_v6 return
         meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return
-
-        # 设备规则：bypass -> return；block -> counter name "acl_blocked" reject...；proxy -> goto forward_lockdown_eval
-        # 未命中按 lan_device_mode：default_bypass -> return；default_proxy -> goto forward_lockdown_eval
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+        ip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return
+        meta l4proto tcp counter name "lockdown_dropped" reject with tcp reset
+        counter name "lockdown_dropped" reject with icmpx type admin-prohibited
     }
 }
 ```
@@ -387,10 +370,10 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 > 当存量源（`prev_meta.family != null`）的 `family` 发生漂移（或 `format` 变化触发域名重载）时跳过 `ip_sets_only` 直接全表重建，首次下载（`prev_meta == null`）保持 `ip_sets_only` 快速路径；若 `ip_sets_only` 因表/集合缺失回退全量重载，须先以 `ip_sets_only: false` 重新收集域名条目后再编译 `dnsmasq` 规则，防止回退误清 `domain_list`。
 
 #### 接口集合热更新 (`/var/run/nimbus/wan_sets.nft`)
-由 `hotplug.d/iface/90-nimbus` 触发，按 `state.json` 中当前已加载主表的运行态 `topology` 原子刷新 `lan_ifaces`、`lan_v4`、`lan_v6` 与主路由下的 `wan_v4`、`wan_v6`（即使在省略空 Hook 链的 `short_circuit_bypass` 模式下接口集合也始终保留，且在检测到拓扑变化触发重载完成前不会误刷不匹配的 `wan_*`）；若非 `ifdown` 事件中重新识别的拓扑与运行态 `state.topology` 不一致，自动触发 `/etc/init.d/nimbus reload`。表缺失时重放 `rules.nft`（及 `list_sets.nft`）自愈，重放仍失败则按 `fail_open` 切入应急 Lockdown。
+由 `hotplug.d/iface/90-nimbus` 触发：静态护栏态（`static_guard == true`）仅检查主表缺失并重放/重建静态护栏；`running` 与原地保表 `lockdown`（`static_guard != true`）按 `state.json` 中当前已加载主表的运行态 `topology` 原子刷新 `lan_ifaces`、`lan_v4`、`lan_v6` 与主路由下的 `wan_v4`、`wan_v6`（即使在省略空 Hook 链的 `short_circuit_bypass` 模式下接口集合也始终保留，且在检测到拓扑变化触发重载完成前不会误刷不匹配的 `wan_*`）；`running` 态下若非 `ifdown` 事件中重新识别的拓扑与运行态 `state.topology` 不一致，自动触发 `/etc/init.d/nimbus reload`。表缺失时重放 `rules.nft`（及 `list_sets.nft`）自愈，重放仍失败则按 `fail_open` 降级加载极简静态护栏或清表。
 
 ### 2.6 计数器读取规范（供 `rpcd` 状态页）
-仅执行轻量级 `nft -j list counters table inet nimbus` 直接解析表级具名计数器（`tcp_proxied` / `udp_proxied` / `acl_blocked` / `lockdown_dropped`），不回退扫描 `list table` 规则内联计数器。
+仅执行轻量级 `nft -j list counters table inet nimbus` 直接解析表级具名计数器（`running` 主表声明 `tcp_proxied` / `udp_proxied` / `acl_blocked`；静态护栏声明 `lockdown_dropped`），不回退扫描 `list table` 规则内联计数器。
 
 ### 2.7 `fw4` / `dnsmasq` 边界只读诊断
 `nimbus` 严禁向 `table inet fw4` 注入代理链或访问控制 Set，也严禁修改 `/etc/config/firewall` 或 `/etc/config/dhcp`（除 6.1 节明确声明的受管 `dnsmasq` 上游接管外）。以下场景在启动/重载时执行只读检测并写入 `state.json` 的 `warnings`：
@@ -432,7 +415,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 ### 3.3 清理、换表防孤儿与自愈
 
 - **换表防孤儿与幂等清理**：将最近一次应用的 `route_table` 持久化于 `/var/run/nimbus/route_state.json`。修改 `proxy.route_table` 重载、手动停止或卸载时，连同旧表与当前表一并循环执行 `ip -4/-6 rule del lookup <T>` 与 `ip -4/-6 route flush table <T>`。
-- **热插拔自愈**：`hotplug.d/iface/90-nimbus` 触发时，若 `state.json` 处于 `running` 态，校验 `ip -4/-6 rule show` 中是否存在 `fwmark $PROXY_MARK` + `lookup $ROUTE_TABLE` 以及对应 `local` 路由（IPv6 在 `ip -6 route show table <T>` 为空时自动回退检 `ip -6 route show table all` 匹配 `local ... table <T>`，同时兼容 `ip-full` 与 BusyBox `ip`），缺失则自动补回。
+- **热插拔自愈**：`hotplug.d/iface/90-nimbus` 触发时，若 `state.json` 处于 `running` 态或原地保表 `lockdown`（`static_guard != true`），校验 `ip -4/-6 rule show` 中是否存在 `fwmark $PROXY_MARK` + `lookup $ROUTE_TABLE` 以及对应 `local` 路由（IPv6 在 `ip -6 route show table <T>` 为空时自动回退检 `ip -6 route show table all` 匹配 `local ... table <T>`，同时兼容 `ip-full` 与 BusyBox `ip`），缺失则自动补回。
 
 ---
 
@@ -707,12 +690,14 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 2. **主动停机、缓存回写、等待退出与异常崩溃区分**：
    - 通过 `uloop.signal` 捕获 `SIGTERM` / `SIGINT`：置 `stopping = true`，向 `sing-box` 发送 `SIGTERM`（最多等待 5 秒后发送 `SIGKILL`），按自身 PID 校验清理 `sing-box.pid`（严禁误删新启动实例的 PID）后干净退出，**不触发** Fail Handler；`init.d/nimbus` 声明 `procd_set_param term_timeout 10` 确保 `procd` 不提前 `SIGKILL` 监督器。
    - `init.d/nimbus` 在 `service_stopped()`（`rc.common` 保证在 `procd_kill` 之后无条件执行）中先调用 `supervisor.uc --wait-exit >/dev/null || true`（`ucode` 内部 `sleep(50)` 轮询最多 6s，避免 BusyBox `sleep` 不支持小数及 `restart` 并发抢端口），随后执行 `supervisor.uc --stop >/dev/null`（保留 stderr 诊断输出并向上传递拆表/还原异常退出码，卸载钩子 `prerm` 另行兜底非阻塞）。`cmd_stop()` 先以 `10s` 超时尝试获取互斥锁：若停机前 `state` 为 `running`，先执行 `cache.db` 持久化回写（确认进程已退出、未配置显式绝对 `cache_file.path`、`SHA256` 相对 `/etc/nimbus/cache.db` 有变化且目标闪存剩余空间可查且 `>= 文件体积 + 512 KiB` 时原子回写权限 `0600`；回写成功或内容已一致时清理 `/var/run/nimbus/cache.db` 释放 `tmpfs`），再正常持锁完成拆表、清路由与还原 `dnsmasq` 后统一写入一次最终 `state: "stopped"`；仅在锁超时无锁强制拆机（`!lock_fh`）时先于拆机前提前写入 `state: "stopped"` 以阻断并发 `hotplug` 自愈或唤醒重入，并在拆机完成后再次写入最终状态与全部警告/错误并返回非零退出码，严禁停机留残。`delete_table()` 仅在主原子 `delete table` 返回正退出码（`res.rc > 0`，如内核 `EBUSY`；绝不在负值超时或 spawn 失败如 `-9` 时重入）时，追加仅含 `flush table inet nimbus\n`（不写 `table inet nimbus\n`，绝不凭空创建僵尸空表）的独立事务清空规则，使现有基础链回落至 `policy accept`，且所有 `res.rc != 0` 均向上返回 `{ ok: false }`。
-3. **崩溃重试窗口、锁竞争退出码与 Fail Handler**：
+3. **崩溃重试窗口、开机前置护栏、退出码与 Fail Handler**：
+   - `/etc/init.d/nimbus-guard`（`START=18`，早于 `S19dnsmasq` 与 `S20network`）在开机阶段检查 `/etc/init.d/nimbus enabled`、`global.enabled == '1'` 且 `fail_open != '1'` 后调用 `supervisor.uc --boot-guard`，抢先载入极简静态护栏并写入 `state: "preparing"`、`static_guard: true`，彻底消除开机空档期泄漏窗口。
    - 若非 `stopping` 下 `sing-box` 异常退出，内部维护重试窗口（默认阈值 `60s`、退避 `1s`、最多重试 `3` 次）：窗口内瞬时崩溃直接拉起并更新 `sing-box.pid`，期间防火墙表与路由保持在线零泄漏。
-   - 连续崩溃耗尽重试上限时，清理 `sing-box.pid`，获取锁并调用统一 Fail Handler（`fail_open='0'` 切换为 `LOCKDOWN`；`fail_open='1'` 删表清路由并还原 `dnsmasq`）后主动退出，由 `procd` 保持停止态不再拉起。
+   - 连续崩溃耗尽重试上限时，清理 `sing-box.pid`，获取锁并调用统一 Fail Handler（`fail_open='0'` 时原地保留现行 `tproxy_redirect` 表、`table 100` 路由与 `dnsmasq` 并写入 `state: "lockdown"`、`static_guard: false`，若主表缺失则降级加载极简静态护栏；`fail_open='1'` 删表清路由并还原 `dnsmasq`，写入 `state: "stopped"` 与 `last_error`）后主动退出，由 `procd` 保持停止态不再拉起。
    - `--prepare-reload` / `--prepare-restart` 在互斥锁超时时返回独立退出码 `11`（不调用 Fail Handler）：`init.d/nimbus` 跳过 `procd_kill` 保护健康运行中的 `sing-box`，`luci.nimbus.uc` 将 `rc=11` 映射为 `E_LOCKED` 交由前端自动重试。
-   - `--prepare-start` / `--prepare-reload` / `--prepare-restart` 在配置通过 `sing-box check` 校验但 `type: "local"` 尚无可用上游 DNS 时返回退出码 `12`：按 `fail_open` 加载护栏（`fail_open='0'` 加载 `lockdown` forward 护栏，`fail_open='1'` 不阻断）并写入 `state: "waiting"`，`init.d/nimbus` 立即正常返回 `0`（不拉起 `procd` 进程、不阻塞开机），等待 `hotplug` 唤醒启动。
-   - `init.d/nimbus` 显式覆写 `restart()` 与 `reload_service()` 共享在线切换逻辑：`restart()` 通过 `--prepare-restart` 原子刷新规则（`reset_counters: true`）并在成功后仅执行 `procd_kill` + `--wait-exit` + `--persist-cache`（在 `nimbus.lock` 保护下按需回写 `cache.db` 并保留内存副本供新实例直接复用）停止旧进程再重新 `start`，不调用 `stop` / `service_stopped()`，避免删表引发 Fail-Closed 泄漏窗口；校验失败或进入 `waiting` 时同样保留 `table inet nimbus` 护栏并仅停止旧进程。
+   - `--prepare-reload` / `--prepare-restart` 在当前存在健康运行中的 `sing-box`（`old_state.state == 'running'` 且 PID 存活）且新配置前置校验（接口校验、缺失内核、`sing-box check`）失败时，**不触碰已生效的规则表、路由与 `dnsmasq`**，仅写入 `last_error` 并返回退出码 `13`：`init.d/nimbus` 跳过 `stop_daemon_only` 直接返回 `1`，保持旧服务无中断、零泄漏运行。
+   - `--prepare-start` / `--prepare-reload` / `--prepare-restart` 在配置通过 `sing-box check` 校验但 `type: "local"` 尚无可用上游 DNS 时返回退出码 `12`：按 `fail_open` 处理（`fail_open='0'` 加载极简静态护栏、清路由并还原 `dnsmasq`，写入 `state: "waiting"`、`static_guard: true`；`fail_open='1'` 清表清路由还原 `dnsmasq`，写入 `state: "waiting"`、`static_guard: false`），`init.d/nimbus` 立即正常返回 `0`（不拉起 `procd` 进程、不阻塞开机），等待 `hotplug` 唤醒启动。
+   - `init.d/nimbus` 显式覆写 `restart()` 与 `reload_service()` 共享在线切换逻辑：`restart()` 通过 `--prepare-restart` 原子刷新规则（`reset_counters: true`）并在成功后仅执行 `procd_kill` + `--wait-exit` + `--persist-cache`（在 `nimbus.lock` 保护下按需回写 `cache.db` 并保留内存副本供新实例直接复用）停止旧进程再重新 `start`，不调用 `stop` / `service_stopped()`，避免删表引发 Fail-Closed 泄漏窗口；前置预检失败（`rc=13`）或锁忙（`rc=11`）时跳过 `stop_daemon_only` 保护健康旧进程；进入 `waiting`（`rc=12`）或数据面应用失败时则保留护栏并停止旧进程。
 4. **日志滞回截断轮转**：
    - 注册 `30s` 周期 `uloop.timer` 检查 `/var/log/nimbus.log` 大小：当体积超过 `524288` 字节（`512KB`）时，就地截取末尾 `262144` 字节（`256KB`，并对齐至首个 `\n` 完整行首），通过原地回写 + `f.truncate()` 完成截断；利用 `sing-box` 原生 `O_APPEND` 打开日志文件的特性，杜绝管道转发开销、空洞文件及删除 inode 导致的内存泄漏。
 

@@ -77,7 +77,7 @@ function format_counter_decl(name, ctrs) {
 function has_nonzero_counters(ctrs) {
 	if (type(ctrs) != 'object')
 		return false;
-	for (let cname in [ 'tcp_proxied', 'udp_proxied', 'acl_blocked', 'lockdown_dropped' ]) {
+	for (let cname in [ 'tcp_proxied', 'udp_proxied', 'acl_blocked' ]) {
 		let entry = ctrs[cname];
 		if (type(entry) == 'array' && (to_nonneg_int(entry[0]) > 0 || to_nonneg_int(entry[1]) > 0))
 			return true;
@@ -657,7 +657,6 @@ function build_rules_plan(uci_cfg, opts) {
 	let topology = (options.topology == 'side' || options.topology == 'main')
 		? options.topology
 		: net.resolve_context(uci_cfg, options).topology;
-	let is_lockdown = (lc(trim('' + (options.mode || 'tproxy_redirect'))) == 'lockdown');
 
 	let proxy_local_raw = options.proxy_local ?? g.proxy_local ?? '0';
 	let proxy_local = (proxy_local_raw == '1' || proxy_local_raw === 1 || proxy_local_raw === true);
@@ -705,58 +704,6 @@ function build_rules_plan(uci_cfg, opts) {
 
 	let chains = [];
 	let used_sets = {};
-
-	if (is_lockdown) {
-		let lock_proxy_v = 'counter name "lockdown_dropped" reject with icmpx type admin-prohibited';
-		let lock_block_v = 'counter name "acl_blocked" reject with icmpx type admin-prohibited';
-		let lock_verdicts = { bypass: 'return', proxy: lock_proxy_v, block: lock_block_v };
-
-		if (need_traffic_eval) {
-			append_eval_dispatch_chains(chains, 'forward_lockdown_eval', fakeip_v4, fakeip_v6, {
-				fakeip_verdict: lock_proxy_v,
-				bypass_prefixes: lan_bypass_prefixes,
-				bypass_verdict: 'return',
-				acl_rules: acl_rules,
-				verdicts: lock_verdicts,
-				default_verdict: (default_policy == 'bypass') ? null : lock_verdicts[default_policy]
-			}, used_sets);
-		}
-
-		if (!short_circuit_bypass) {
-			push(chains, '');
-			push(chains, '\tchain forward_lockdown {');
-			push(chains, '\t\ttype filter hook forward priority filter - 1; policy accept;');
-			push(chains, '\t\tiifname != @lan_ifaces return');
-			push(chains, '\t\tct status dnat return');
-			push(chains, '\t\tct direction reply return');
-			push(chains, '\t\tip daddr @lan_v4 return');
-			push(chains, '\t\tip6 daddr @lan_v6 return');
-			push(chains, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
-			emit_device_rules(chains, dev_rules, {
-				bypass: 'return',
-				proxy: 'goto forward_lockdown_eval',
-				block: lock_block_v
-			});
-			push(chains, (lan_mode == 'default_bypass') ? '\t\treturn' : '\t\tgoto forward_lockdown_eval');
-			push(chains, '\t}');
-		}
-
-		if (topology == 'side') {
-			push(chains, '');
-			push(chains, '\tchain output_side_v6 {');
-			push(chains, '\t\ttype filter hook output priority filter; policy accept;');
-			push(chains, '\t\ticmpv6 type nd-redirect oifname @lan_ifaces drop');
-			push(chains, '\t}');
-		}
-
-		return {
-			chains: chains,
-			used_sets: used_sets,
-			acl_rules: acl_rules,
-			fakeip_v4: fakeip_v4,
-			fakeip_v6: fakeip_v6
-		};
-	}
 
 	// === Running state: tproxy_redirect ===
 	function has_output_proxy_for(l4, fam) {
@@ -1209,7 +1156,6 @@ function generate_rules(opts) {
 	push(out, format_counter_decl('tcp_proxied', preserved_counters));
 	push(out, format_counter_decl('udp_proxied', preserved_counters));
 	push(out, format_counter_decl('acl_blocked', preserved_counters));
-	push(out, format_counter_decl('lockdown_dropped', preserved_counters));
 
 	for (let line in plan.chains)
 		push(out, line);
@@ -1664,8 +1610,7 @@ function apply_rules(opts) {
 			preserved_counters = {
 				tcp_proxied: [ c.tcp_packets, c.tcp_bytes ],
 				udp_proxied: [ c.udp_packets, c.udp_bytes ],
-				acl_blocked: [ c.acl_blocked_packets, c.acl_blocked_bytes ],
-				lockdown_dropped: [ c.lockdown_rejected_packets, c.lockdown_rejected_bytes ]
+				acl_blocked: [ c.acl_blocked_packets, c.acl_blocked_bytes ]
 			};
 		}
 	}
@@ -1720,7 +1665,7 @@ function apply_rules(opts) {
 	return { ok: true, unchanged: false, rules: live_script, output_path: out_path };
 }
 
-function build_emergency_lockdown_rules() {
+function build_static_guard_rules() {
 	return join('\n', [
 		'table inet nimbus',
 		'delete table inet nimbus',
@@ -1728,13 +1673,22 @@ function build_emergency_lockdown_rules() {
 		'table inet nimbus {',
 		'\tcounter lockdown_dropped {}',
 		'',
-		'\tchain forward_lockdown {',
+		'\tchain input_guard_dns {',
+		'\t\ttype filter hook input priority filter - 1; policy accept;',
+		'\t\tiifname "lo" return',
+		'\t\tct direction reply return',
+		'\t\tmeta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset',
+		'\t\tmeta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited',
+		'\t}',
+		'',
+		'\tchain forward_guard {',
 		'\t\ttype filter hook forward priority filter - 1; policy accept;',
 		'\t\tct status dnat return',
 		'\t\tct direction reply return',
 		'\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return',
 		'\t\tip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return',
-		'\t\tip6 daddr { fc00::/7, fe80::/10, ff00::/8 } return',
+		'\t\tip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return',
+		'\t\tmeta l4proto tcp counter name "lockdown_dropped" reject with tcp reset',
 		'\t\tcounter name "lockdown_dropped" reject with icmpx type admin-prohibited',
 		'\t}',
 		'}',
@@ -1742,9 +1696,9 @@ function build_emergency_lockdown_rules() {
 	]);
 }
 
-function apply_emergency_lockdown(opts) {
+function apply_static_guard(opts) {
 	let options = opts || {};
-	let script = build_emergency_lockdown_rules();
+	let script = build_static_guard_rules();
 	let out_path = options.output_path || common.RULES_NFT_FILE;
 
 	if (options.dry_run === true) {
@@ -1752,10 +1706,10 @@ function apply_emergency_lockdown(opts) {
 			return {
 				ok: false,
 				code: common.ERR_INTERNAL,
-				error: sprintf('failed to write emergency lockdown rules to %s', out_path)
+				error: sprintf('failed to write static guard rules to %s', out_path)
 			};
 		}
-		return { ok: true, rules: script, output_path: out_path, emergency: true };
+		return { ok: true, rules: script, output_path: out_path, static_guard: true };
 	}
 
 	let tmp_path = common.next_tmp_path(out_path);
@@ -1763,7 +1717,7 @@ function apply_emergency_lockdown(opts) {
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
-			error: sprintf('failed to stage emergency lockdown rules at %s', tmp_path)
+			error: sprintf('failed to stage static guard rules at %s', tmp_path)
 		};
 	}
 
@@ -1777,7 +1731,7 @@ function apply_emergency_lockdown(opts) {
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
-			error: length(res.output) > 0 ? res.output : sprintf('nft emergency lockdown exited with code %d', res.rc),
+			error: length(res.output) > 0 ? res.output : sprintf('nft static guard exited with code %d', res.rc),
 			rules: script,
 			output_path: out_path
 		};
@@ -1788,7 +1742,7 @@ function apply_emergency_lockdown(opts) {
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
-			error: sprintf('failed to commit emergency lockdown rules to %s', out_path),
+			error: sprintf('failed to commit static guard rules to %s', out_path),
 			rules: script,
 			output_path: out_path
 		};
@@ -1806,12 +1760,7 @@ function apply_emergency_lockdown(opts) {
 			fs.unlink(wan_sets_path);
 	}
 
-	return { ok: true, rules: script, output_path: out_path, emergency: true };
-}
-
-function apply_lockdown(opts) {
-	let options = { ...(opts || {}), mode: 'lockdown' };
-	return apply_rules(options);
+	return { ok: true, rules: script, output_path: out_path, static_guard: true };
 }
 
 function delete_table(opts) {
@@ -2205,10 +2154,9 @@ export {
 	snapshot_dynamic_dom_sets,
 	get_declared_src_sets,
 	generate_rules,
-	build_emergency_lockdown_rules,
+	build_static_guard_rules,
 	apply_rules,
-	apply_lockdown,
-	apply_emergency_lockdown,
+	apply_static_guard,
 	replay_rules_file,
 	table_exists,
 	delete_table,

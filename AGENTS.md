@@ -72,8 +72,10 @@
    - 后续 v1.1 引入 `tun` 模式时，亦禁止写入已废弃的 `inet4_address` / `inet6_address`（1.10 废弃、1.12 移除）、`gso`（1.11 废弃、1.13 移除）及 `stack`（1.15 废弃、预计 1.17 移除；省略 `stack` 在 1.11–1.15+ 均合法），且必须强制 `auto_route: false`。
    - Fake-IP 网段由 `config_builder.uc` 自动识别并优先导流，禁止误将其纳入绕行集合。
 7. **安全默认基线（默认 Fail-Closed）**：
-   - `fail_open` 默认为 `'0'`。服务异常、内核崩溃耗尽重启、配置校验失败或重载失败时，严禁静默清空规则导致非直连放行流量直连泄漏真实 IP，必须切入 `lockdown` 阻断态。
-   - `lockdown` 仅 Hook `forward` 链，**必须始终放行 LAN 侧访问路由器的 `input` 管理流量**（SSH、LuCI、DHCP、ICMP/ICMPv6）。
+   - `fail_open` 默认为 `'0'`。只要 `global.enabled='1'`，全程遵守零 IP 泄漏与零 DNS 泄漏基线（严格防 DNS 泄漏需开启 `dns.mode='dnsmasq_singbox'`）：
+     - **在线重载预检失败**：拒绝无效新配置，保留健康的旧 `sing-box`、旧规则表与旧 `dnsmasq` 继续运行并报错，严禁杀健康进程制造断网；
+     - **运行期崩溃耗尽重试**：原地保表锁定（保留已生效的 `tproxy_redirect` 表、`table 100` 路由与 `dnsmasq`，`static_guard=false`），零切换间隙阻断代理流量且保留直连分流与路由器管理；
+     - **开机前置空档（`/etc/init.d/nimbus-guard`，`START=18`）、`waiting` 等待上游或非运行态启动失败**：加载极简静态护栏（`static_guard=true`，`input_guard_dns` 仅拦截非 `lo` 端口 `53` + `forward_guard` 阻断公网转发），既阻断 LAN IP/DNS 泄漏，又始终放行路由器 SSH/LuCI 管理与本机 `lo` 自救解析。
    - 用户手动停止服务时，干净卸载防火墙表、清理策略路由、还原 `dnsmasq` 并转入 `stopped`。
 
 ---
@@ -95,6 +97,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │   └── files/
 │       ├── etc/config/nimbus
 │       ├── etc/init.d/nimbus
+│       ├── etc/init.d/nimbus-guard
 │       ├── etc/uci-defaults/99-nimbus
 │       ├── etc/hotplug.d/iface/90-nimbus
 │       ├── lib/upgrade/keep.d/nimbus
@@ -106,7 +109,7 @@ luci-app-nimbus/                         # Git 仓库根目录（OpenWrt Feed �
 │           ├── rpc_worker.uc            # rpcd 异步子进程统一任务执行入口
 │           ├── config_composer.uc       # 多套配置蓝图编排、多订阅节点筛选提取与合成
 │           ├── config_builder.uc        # 配置合成、入站复用/补齐、Fake-IP 与双 API 探测
-│           ├── nft_manager.uc           # 独立表生成、统一访问控制管道、双态切换、Set 原子热更新与计数器解析
+│           ├── nft_manager.uc           # 独立表生成、统一访问控制管道、极简静态护栏、Set 原子热更新与计数器解析
 │           ├── route_manager.uc         # IPv4/IPv6 策略路由与 sysctl 调优
 │           ├── dns_manager.uc           # dnsmasq UCI 备份/接管/还原与访问控制域名编译
 │           ├── core_manager.uc          # GitHub Release 拉取、架构映射与校验替换

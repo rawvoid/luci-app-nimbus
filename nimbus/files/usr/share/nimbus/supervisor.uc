@@ -22,6 +22,7 @@ const LOCK_TIMEOUT_MS = 5000;
 const LOCK_STOP_TIMEOUT_MS = 10000;
 const LOCK_EXIT_CODE = 11;
 const WAIT_UPSTREAM_EXIT_CODE = 12;
+const PRESERVE_LIVE_FAIL_EXIT_CODE = 13;
 const CACHE_SPACE_RESERVE_BYTES = 524288;
 
 function env_int(name, fallback) {
@@ -336,7 +337,7 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 
 	let payload = {
 		state: state_name,
-		emergency_lockdown: false,
+		static_guard: false,
 		enabled: (g.enabled == '1'),
 		topology: (bctx.topology == 'side' || bctx.topology == 'main')
 			? bctx.topology
@@ -484,117 +485,58 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		}
 		: old_state?.core;
 
-	if (!fail_open) {
-		let acc_model = lu.collect_access_model(uci_cfg, {
-			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir,
-			local_dir: paths.local_lists_dir,
-			cache_dir: paths.cache_lists_dir,
-			state_file: paths.state_file
-		});
+	let active_target = common.resolve_active_target(uci_cfg, {
+		composers_dir: paths.composers_dir,
+		profiles_dir: paths.profiles_dir
+	});
+	let active_kind = active_target.ok ? active_target.kind : null;
+	let base_state = {
+		...old_state,
+		enabled: (uci_cfg?.global?.enabled == '1'),
+		topology: net_ctx.topology,
+		active_profile: uci_cfg?.global?.active_profile || '',
+		active_kind: active_kind,
+		active_name: active_target.ok ? active_target.name : '',
+		composer: (active_kind == 'composer') ? (bctx?.composer ?? old_state?.composer ?? null) : null,
+		core: next_core,
+		effective: next_effective,
+		apis: next_apis,
+		fail_open: fail_open,
+		updated_at: time()
+	};
 
-		let pre_lock_dns = dns.compile_acl_dns(uci_cfg, {
-			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir,
-			net_ctx: net_ctx,
-			source_entries: acc_model.source_entries,
-			dnsmasq_bin: paths.dnsmasq_bin,
-			dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
-			resolv_auto_path: paths.resolv_auto_path,
-			wan_dns_servers: paths.wan_dns_servers
-		});
-		let lock_exclude_dom = dns.diff_dom_rule_sigs(
-			old_state?.dom_rule_sigs,
-			pre_lock_dns.ok ? pre_lock_dns.dom_rule_sigs : {}
+	if (!fail_open) {
+		let keep_in_place = (
+			!is_waiting &&
+			extra.allow_in_place === true &&
+			old_state.state == 'running' &&
+			old_state.static_guard !== true &&
+			(paths.nft_dry_run || paths.nft_check_only || nft.table_exists({ nft_bin: paths.nft_bin }))
 		);
 
-		let lock_res = nft.apply_lockdown({
-			uci: uci_cfg,
-			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir,
-			net_ctx: net_ctx,
-			topology: net_ctx.topology,
-			fakeip_v4: eff_fakeip?.ipv4,
-			fakeip_v6: eff_fakeip?.ipv6,
-			exclude_dom_sets: lock_exclude_dom,
-			source_entries: acc_model.source_entries,
-			output_path: paths.rules_file,
-			list_sets_file: paths.list_sets_file,
-			wan_sets_file: paths.wan_sets_file,
-			nft_bin: paths.nft_bin,
-			dry_run: paths.nft_dry_run,
-			check_only: paths.nft_check_only
-		});
-
-		let lockdown_ok = (lock_res.ok === true);
-		let used_emergency = false;
-		let final_error = is_waiting ? null : reason;
-		let nftset_cap = old_state?.access?.dnsmasq_nftset ?? false;
-
-		let sync_dns_in_lockdown = (has_dom_sets) => {
-			let force_nftset = has_dom_sets ? paths.dnsmasq_has_nftset : false;
-			let precomp = has_dom_sets ? pre_lock_dns : null;
-			let dres = null;
-			if (uci_cfg?.dns?.mode == 'dnsmasq_singbox') {
-				dres = dns.apply_dns(uci_cfg, {
-					effective_dns_port: eff_dns_port,
-					fakeip: eff_fakeip,
-					net_ctx: net_ctx,
-					source_entries: acc_model.source_entries,
-					precompiled: precomp,
-					uci_confdir: paths.uci_confdir,
-					uci_savedir: paths.uci_savedir,
-					backup_path: paths.dns_backup_file,
-					acl_conf_dir: paths.acl_conf_dir,
-					dnsmasq_bin: paths.dnsmasq_bin,
-					dnsmasq_init: paths.dnsmasq_init,
-					dnsmasq_has_nftset: force_nftset,
-					resolv_auto_path: paths.resolv_auto_path,
-					wan_dns_servers: paths.wan_dns_servers,
-					skip_reload: paths.skip_dns_reload,
-					dry_run: paths.nft_dry_run
-				});
+		if (keep_in_place) {
+			let eff_dns_mode = old_state?.effective?.dns_mode || uci_cfg?.dns?.mode;
+			if (eff_dns_mode == 'dnsmasq_singbox') {
+				let dns_warn = 'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq';
+				if (index(warnings, dns_warn) < 0)
+					push(warnings, dns_warn);
 			}
-			if (!dres || dres.code == common.ERR_NOT_FOUND) {
-				dres = dns.sync_acl_dns(uci_cfg, {
-					uci_confdir: paths.uci_confdir,
-					uci_savedir: paths.uci_savedir,
-					net_ctx: net_ctx,
-					source_entries: acc_model.source_entries,
-					precompiled: precomp,
-					acl_conf_dir: paths.acl_conf_dir,
-					dnsmasq_bin: paths.dnsmasq_bin,
-					dnsmasq_init: paths.dnsmasq_init,
-					dnsmasq_has_nftset: force_nftset,
-					resolv_auto_path: paths.resolv_auto_path,
-					wan_dns_servers: paths.wan_dns_servers,
-					skip_reload: paths.skip_dns_reload,
-					dry_run: paths.nft_dry_run
-				});
-			}
-			return dres;
-		};
-
-		let lock_dom_sigs = {};
-		if (lockdown_ok) {
-			let dres = sync_dns_in_lockdown(true);
-			if (type(dres?.dom_rule_sigs) == 'object')
-				lock_dom_sigs = dres.dom_rule_sigs;
-			if (type(dres?.dnsmasq_nftset) == 'bool')
-				nftset_cap = dres.dnsmasq_nftset;
-			if (type(dres?.warnings) == 'array') {
-				for (let dw in dres.warnings) {
-					if (index(warnings, dw) < 0)
-						push(warnings, dw);
-				}
-			}
+			let live_topo = (old_state.topology == 'side' || old_state.topology == 'main')
+				? old_state.topology
+				: net_ctx.topology;
+			common.write_state({
+				...base_state,
+				state: 'lockdown',
+				static_guard: false,
+				topology: live_topo,
+				effective: (type(old_state.effective) == 'object') ? old_state.effective : next_effective,
+				access: old_state.access || default_access_summary(uci_cfg, old_state.access),
+				dom_rule_sigs: (type(old_state.dom_rule_sigs) == 'object') ? old_state.dom_rule_sigs : {},
+				warnings: warnings,
+				last_error: reason
+			}, paths.state_file);
 		} else {
-			common.log_msg(
-				'error',
-				sprintf('primary lockdown rules failed (%s); falling back to static emergency lockdown', lock_res.error || 'unknown error'),
-				paths.log_file
-			);
-			let emg_res = nft.apply_emergency_lockdown({
+			let guard_res = nft.apply_static_guard({
 				output_path: paths.rules_file,
 				list_sets_file: paths.list_sets_file,
 				wan_sets_file: paths.wan_sets_file,
@@ -602,71 +544,39 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				dry_run: paths.nft_dry_run,
 				check_only: paths.nft_check_only
 			});
-			if (emg_res.ok === true) {
-				lockdown_ok = true;
-				used_emergency = true;
-				sync_dns_in_lockdown(false);
-				let emg_warn = sprintf(
-					'primary lockdown rules failed (%s); emergency static fail-closed forward block is active',
-					lock_res.error || 'nft error'
-				);
-				if (index(warnings, emg_warn) < 0)
-					push(warnings, emg_warn);
+			let guard_ok = (guard_res.ok === true);
+			let final_error = is_waiting ? null : reason;
+
+			if (!paths.skip_routes)
+				route.cleanup_routes(make_route_opts(uci_cfg, paths));
+
+			if (guard_ok) {
+				let dns_res = maybe_restore_dns(paths);
+				if (type(dns_res) == 'object' && dns_res.ok === false) {
+					let dns_err = sprintf('failed to restore dnsmasq while entering static guard: %s', dns_res.error || 'dns error');
+					common.log_msg('warn', dns_err, paths.log_file);
+					if (index(warnings, dns_err) < 0)
+						push(warnings, dns_err);
+				}
 			} else {
 				final_error = sprintf(
-					'%s (CRITICAL: failed to apply both primary and emergency lockdown rules: %s)',
+					'%s (CRITICAL: failed to apply static guard rules: %s)',
 					reason,
-					emg_res.error || lock_res.error || 'nft error'
+					guard_res.error || 'nft error'
 				);
 				common.log_msg('error', final_error, paths.log_file);
 			}
+
+			common.write_state({
+				...base_state,
+				state: guard_ok ? (is_waiting ? 'waiting' : 'lockdown') : 'stopped',
+				static_guard: guard_ok,
+				access: default_access_summary(uci_cfg, old_state.access),
+				dom_rule_sigs: {},
+				warnings: warnings,
+				last_error: final_error
+			}, paths.state_file);
 		}
-
-		if (!paths.skip_routes)
-			route.cleanup_routes(make_route_opts(uci_cfg, paths));
-
-		if (lockdown_ok && !is_waiting && uci_cfg?.dns?.mode == 'dnsmasq_singbox') {
-			let dns_warn = 'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq';
-			if (index(warnings, dns_warn) < 0)
-				push(warnings, dns_warn);
-		}
-		if (lockdown_ok && !is_waiting && common.is_proxy_local(uci_cfg)) {
-			let pl_warn = 'LOCKDOWN active while global.proxy_local="1": forward_lockdown blocks non-bypass LAN forwarding only and does not filter router-local outbound traffic';
-			if (index(warnings, pl_warn) < 0)
-				push(warnings, pl_warn);
-		}
-
-		let active_target = common.resolve_active_target(uci_cfg, {
-			composers_dir: paths.composers_dir,
-			profiles_dir: paths.profiles_dir
-		});
-		let active_kind = active_target.ok ? active_target.kind : null;
-		let lock_summary = used_emergency
-			? { ...default_access_summary(uci_cfg, old_state.access), v4_count: 0, v6_count: 0, domain_count: 0 }
-			: { ...acc_model.summary, dnsmasq_nftset: (nftset_cap === true) };
-
-		let target_state = lockdown_ok ? (is_waiting ? 'waiting' : 'lockdown') : 'error';
-		let next_state = {
-			...old_state,
-			state: target_state,
-			emergency_lockdown: (lockdown_ok && used_emergency),
-			enabled: (uci_cfg?.global?.enabled == '1'),
-			topology: net_ctx.topology,
-			active_profile: uci_cfg?.global?.active_profile || '',
-			active_kind: active_kind,
-			active_name: active_target.ok ? active_target.name : '',
-			composer: (active_kind == 'composer') ? (bctx?.composer ?? old_state?.composer ?? null) : null,
-			core: next_core,
-			effective: next_effective,
-			apis: next_apis,
-			fail_open: false,
-			access: lock_summary,
-			dom_rule_sigs: (lockdown_ok && !used_emergency) ? lock_dom_sigs : {},
-			warnings: warnings,
-			last_error: final_error,
-			updated_at: time()
-		};
-		common.write_state(next_state, paths.state_file);
 	} else {
 		fs.unlink(paths.list_sets_file);
 		fs.unlink(paths.wan_sets_file);
@@ -692,32 +602,15 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				push(warnings, dns_err);
 		}
 
-		let active_target = common.resolve_active_target(uci_cfg, {
-			composers_dir: paths.composers_dir,
-			profiles_dir: paths.profiles_dir
-		});
-		let active_kind = active_target.ok ? active_target.kind : null;
-		let next_state = {
-			...old_state,
-			state: is_waiting ? 'waiting' : 'error',
-			emergency_lockdown: false,
-			enabled: (uci_cfg?.global?.enabled == '1'),
-			topology: net_ctx.topology,
-			active_profile: uci_cfg?.global?.active_profile || '',
-			active_kind: active_kind,
-			active_name: active_target.ok ? active_target.name : '',
-			composer: (active_kind == 'composer') ? (bctx?.composer ?? old_state?.composer ?? null) : null,
-			core: next_core,
-			effective: next_effective,
-			apis: next_apis,
-			fail_open: true,
+		common.write_state({
+			...base_state,
+			state: is_waiting ? 'waiting' : 'stopped',
+			static_guard: false,
 			access: default_access_summary(uci_cfg, old_state.access),
 			dom_rule_sigs: {},
 			warnings: warnings,
-			last_error: is_waiting ? null : reason,
-			updated_at: time()
-		};
-		common.write_state(next_state, paths.state_file);
+			last_error: is_waiting ? null : reason
+		}, paths.state_file);
 	}
 
 	if (!existing_lock && lock_fh)
@@ -740,6 +633,58 @@ function enter_waiting_upstream(bres, paths, existing_lock, uci_cfg, old_state, 
 	});
 }
 
+function record_preserved_live_error(reason, paths, old_state) {
+	common.log_msg('error', sprintf('live reload precheck failed (preserving running service): %s', reason), paths.log_file);
+	let next_state = {
+		...(old_state || {}),
+		state: 'running',
+		static_guard: false,
+		last_error: reason,
+		updated_at: time()
+	};
+	common.write_state(next_state, paths.state_file);
+	return PRESERVE_LIVE_FAIL_EXIT_CODE;
+}
+
+function cmd_boot_guard(paths) {
+	let lock_ms = env_int('NIMBUS_LOCK_TIMEOUT_MS', LOCK_TIMEOUT_MS);
+	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
+	if (!lock_fh)
+		return 0;
+
+	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
+	let g = uci_cfg?.global || {};
+	if (g.enabled != '1' || g.fail_open == '1') {
+		common.release_lock(lock_fh);
+		return 0;
+	}
+
+	let old_state = common.read_state(paths.state_file) || {};
+	if (old_state.state == 'running' && common.is_pid_alive(paths.pid_file)) {
+		common.release_lock(lock_fh);
+		return 0;
+	}
+
+	let gres = nft.apply_static_guard({
+		output_path: paths.rules_file,
+		list_sets_file: paths.list_sets_file,
+		wan_sets_file: paths.wan_sets_file,
+		nft_bin: paths.nft_bin,
+		dry_run: paths.nft_dry_run,
+		check_only: paths.nft_check_only
+	});
+	if (gres.ok) {
+		let st = build_state_payload('preparing', uci_cfg, {}, null, [], null, null, old_state, paths);
+		st.static_guard = true;
+		common.write_state(st, paths.state_file);
+	} else {
+		common.log_msg('error', sprintf('boot guard failed to load static rules: %s', gres.error || 'nft error'), paths.log_file);
+	}
+
+	common.release_lock(lock_fh);
+	return gres.ok ? 0 : 1;
+}
+
 function cmd_prepare_start(paths, mode) {
 	let is_reload = (mode == 'reload');
 	let is_live_transition = (mode == 'reload' || mode == 'restart');
@@ -756,28 +701,38 @@ function cmd_prepare_start(paths, mode) {
 		common.release_lock(lock_fh);
 		return 10;
 	}
+
+	let has_healthy_live = (is_live_transition && old_state.state == 'running' && common.is_pid_alive(paths.pid_file));
+
 	let lan_chk = net.validate_lan_interfaces(uci_cfg);
 	if (!lan_chk.ok) {
-		execute_fail_handler(lan_chk.error, paths, lock_fh, { preserve_live_pid: is_live_transition });
+		let rc = has_healthy_live
+			? record_preserved_live_error(lan_chk.error, paths, old_state)
+			: (execute_fail_handler(lan_chk.error, paths, lock_fh, { preserve_live_pid: is_live_transition }), 1);
 		common.release_lock(lock_fh);
-		return 1;
+		return rc;
 	}
 	let old_hash = old_state.config_hash || common.sha256_file(paths.config_file);
 	let core_bin = resolve_core_bin(paths, uci_cfg);
 	if (!core_bin) {
-		execute_fail_handler('No active sing-box core configured; please select or install one in Core Management', paths, lock_fh, { preserve_live_pid: is_live_transition });
+		let err_msg = 'No active sing-box core configured; please select or install one in Core Management';
+		let rc = has_healthy_live
+			? record_preserved_live_error(err_msg, paths, old_state)
+			: (execute_fail_handler(err_msg, paths, lock_fh, { preserve_live_pid: is_live_transition }), 1);
 		common.release_lock(lock_fh);
-		return 1;
+		return rc;
 	}
 
 	let net_ctx = resolve_runtime_network(uci_cfg, paths, null);
 	if (!is_live_transition) {
-		common.write_state(build_state_payload('preparing', uci_cfg, {
+		let prep_state = build_state_payload('preparing', uci_cfg, {
 			topology: net_ctx.topology,
 			...extract_net_effective(net_ctx),
 			core_bin: core_bin,
 			bin_sha256: old_state?.core?.bin_sha256 ?? null
-		}, old_hash, [], null, null, old_state, paths), paths.state_file);
+		}, old_hash, [], null, null, old_state, paths);
+		prep_state.static_guard = (old_state.static_guard === true);
+		common.write_state(prep_state, paths.state_file);
 	}
 
 	let build_opts = {
@@ -805,6 +760,7 @@ function cmd_prepare_start(paths, mode) {
 			bres = cb.build_config(build_opts);
 		} else {
 			enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition, net_ctx);
+			has_healthy_live = false;
 			// Re-check once after applying standby guard while still holding nimbus.lock so a
 			// concurrent hotplug ifup that timed out on nimbus.lock cannot cause a lost wakeup.
 			net_ctx = resolve_runtime_network(uci_cfg, paths, null);
@@ -824,9 +780,12 @@ function cmd_prepare_start(paths, mode) {
 			common.release_lock(lock_fh);
 			return WAIT_UPSTREAM_EXIT_CODE;
 		}
-		execute_fail_handler(bres.error || 'configuration validation failed', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
+		let err_msg = bres.error || 'configuration validation failed';
+		let rc = has_healthy_live
+			? record_preserved_live_error(err_msg, paths, old_state)
+			: (execute_fail_handler(err_msg, paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx }), 1);
 		common.release_lock(lock_fh);
-		return 1;
+		return rc;
 	}
 
 	let ver_str = bres.context?.core_version || null;
@@ -913,7 +872,6 @@ function cmd_prepare_start(paths, mode) {
 		acl_direct_dns: pre_acl_direct_dns,
 		exclude_dom_sets: reload_exclude_dom,
 		source_entries: acc_model.source_entries,
-		mode: 'tproxy_redirect',
 		reset_counters: !(is_reload && old_state.state == 'running'),
 		group_file: paths.group_file,
 		output_path: paths.rules_file,
@@ -1054,7 +1012,7 @@ function cmd_stop(paths) {
 		common.write_state({
 			...old_state,
 			state: 'stopped',
-			emergency_lockdown: false,
+			static_guard: false,
 			enabled: (uci_cfg?.global?.enabled == '1'),
 			active_profile: uci_cfg?.global?.active_profile || '',
 			active_kind: active_kind,
@@ -1170,17 +1128,17 @@ function cmd_hotplug(paths, hotplug_action) {
 		}
 	}
 
-	if (st.emergency_lockdown === true) {
+	if (st.static_guard === true || st.state == 'waiting') {
 		if (!paths.nft_dry_run && !paths.nft_check_only && !nft.table_exists({ nft_bin: paths.nft_bin })) {
 			let st_rules = fs.stat(paths.rules_file);
 			let healed = false;
 			if (st_rules && st_rules.type == 'file') {
-				common.log_msg('warn', 'hotplug detected missing emergency lockdown table; replaying rules.nft', paths.log_file);
+				common.log_msg('warn', 'hotplug detected missing static guard table; replaying rules.nft', paths.log_file);
 				healed = (nft.replay_rules_file(paths.rules_file, { nft_bin: paths.nft_bin }).ok === true);
 			}
 			if (!healed) {
-				common.log_msg('warn', 'hotplug emergency rules.nft missing or replay failed; rebuilding static emergency lockdown', paths.log_file);
-				nft.apply_emergency_lockdown({ output_path: paths.rules_file, nft_bin: paths.nft_bin });
+				common.log_msg('warn', 'hotplug static guard rules.nft missing or replay failed; rebuilding static guard', paths.log_file);
+				nft.apply_static_guard({ output_path: paths.rules_file, nft_bin: paths.nft_bin });
 			}
 		}
 		common.release_lock(lock_fh);
@@ -1248,7 +1206,7 @@ function cmd_hotplug(paths, hotplug_action) {
 	let need_acl_reload = false;
 	if (hotplug_action != 'ifdown' &&
 		detected_ctx.topology != live_topology &&
-		(st.state == 'running' || (st.state == 'lockdown' && uci_cfg?.global?.enabled == '1'))) {
+		st.state == 'running') {
 		common.log_msg('info', sprintf('hotplug detected topology change (%s -> %s); triggering reload', live_topology, detected_ctx.topology), paths.log_file);
 		need_full_reload = true;
 	}
@@ -1267,7 +1225,7 @@ function cmd_hotplug(paths, hotplug_action) {
 		}
 	}
 
-	if (!need_full_reload && st.state == 'running' && !paths.skip_routes) {
+	if (!need_full_reload && (st.state == 'running' || st.state == 'lockdown') && !paths.skip_routes) {
 		route.ensure_routes(make_route_opts(uci_cfg, paths, {
 			topology: live_topology,
 			net_ctx: live_net_ctx
@@ -1331,7 +1289,7 @@ function run_supervisor_daemon(paths) {
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
 	let bin_path = resolve_core_bin(paths, uci_cfg);
 	if (!bin_path) {
-		execute_fail_handler('No active sing-box core configured; please select or install one in Core Management', paths, null);
+		execute_fail_handler('No active sing-box core configured; please select or install one in Core Management', paths, null, { allow_in_place: true });
 		return 1;
 	}
 	let gomemlimit = getenv('GOMEMLIMIT') || compute_gomemlimit(uci_cfg?.global?.gomemlimit);
@@ -1436,14 +1394,14 @@ function run_supervisor_daemon(paths) {
 					'sing-box crashed repeatedly (%d retries exhausted within %ds, last exit code %d)',
 					max_retries, retry_window_sec, exit_code
 				);
-				execute_fail_handler(reason, paths, null);
+				execute_fail_handler(reason, paths, null, { allow_in_place: true });
 				uloop.end();
 			}
 		);
 
 		if (!child_proc) {
 			cleanup_timers();
-			execute_fail_handler(sprintf('failed to spawn sing-box binary: %s', bin_path), paths, null);
+			execute_fail_handler(sprintf('failed to spawn sing-box binary: %s', bin_path), paths, null, { allow_in_place: true });
 			uloop.end();
 			return;
 		}
@@ -1516,7 +1474,7 @@ function run_supervisor_daemon(paths) {
 			system([ '/bin/kill', '-TERM', '' + child_pid ]);
 		if (!stopping) {
 			let msg = err?.message || ('' + err) || 'unknown runtime error';
-			execute_fail_handler(sprintf('supervisor unexpected error: %s', msg), paths, null);
+			execute_fail_handler(sprintf('supervisor unexpected error: %s', msg), paths, null, { allow_in_place: true });
 			return 1;
 		}
 		unlink_own_pid(paths.pid_file, child_pid);
@@ -1539,9 +1497,11 @@ else if (cmd == '--wait-exit')
 	exit(cmd_wait_exit(paths));
 else if (cmd == '--persist-cache')
 	exit(cmd_persist_cache(paths));
+else if (cmd == '--boot-guard')
+	exit(cmd_boot_guard(paths));
 else if (cmd == '--hotplug')
 	exit(cmd_hotplug(paths, ARGV[1] || ''));
 else if (cmd == '--fail-handler')
-	exit((execute_fail_handler(ARGV[1] || 'service error', paths, null), 0));
+	exit((execute_fail_handler(ARGV[1] || 'service error', paths, null, { allow_in_place: true }), 0));
 else
 	exit(run_supervisor_daemon(paths));

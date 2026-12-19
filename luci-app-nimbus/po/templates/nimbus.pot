@@ -1700,10 +1700,16 @@ msgstr ""
 msgid "Clash API Credentials"
 msgstr ""
 
+msgid "Fail-Closed Static Guard Active:"
+msgstr ""
+
+msgid "LAN forwarding and LAN DNS queries are blocked to prevent IP and DNS leaks. Router management (SSH and LuCI) and router-local internet access remain available for recovery."
+msgstr ""
+
 msgid "Fail-Closed Lockdown Active:"
 msgstr ""
 
-msgid "Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible."
+msgid "Existing proxy firewall rules remain enforced to prevent IP leaks (bypassed traffic continues directly). Router management (SSH and LuCI) remains accessible."
 msgstr ""
 
 msgid "Router DNS Notice:"
@@ -1973,7 +1979,7 @@ msgstr ""
 msgid "Fail-Open on Error"
 msgstr ""
 
-msgid "When disabled (default), service failure switches to Fail-Closed Lockdown blocking non-bypass LAN forwarding while keeping router SSH/LuCI reachable."
+msgid "When disabled (default), runtime crashes preserve existing proxy rules in-place and boot/startup failures engage a static guard blocking LAN forwarding and LAN DNS while keeping router SSH/LuCI reachable. Live reload validation errors keep the healthy service running."
 msgstr ""
 
 msgid "Invalid interface name \"%s\": must be 1–64 characters matching [A-Za-z0-9_.+-]."
@@ -2042,7 +2048,7 @@ msgstr ""
 msgid "DNS Mode"
 msgstr ""
 
-msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\"."
+msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\". Select \"dnsmasq -> Local sing-box DNS\" for strict zero DNS leak protection."
 msgstr ""
 
 msgid "Do Not Manage (Keep Existing dnsmasq)"
@@ -2087,7 +2093,7 @@ msgstr ""
 msgid "Fail-Closed Guard Active:"
 msgstr ""
 
-msgid "Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
+msgid "LAN forwarding and LAN DNS queries are held closed while waiting so no IP or DNS leaks when WAN comes up. Router management (SSH and LuCI) remains accessible."
 msgstr ""
 
 msgid "Waiting for OpenWrt interface DNS"

@@ -283,7 +283,8 @@ return view.extend({
 		function renderAlerts(st) {
 			var nodes = [];
 			var eff = st.effective || {};
-			var isLockdownDns = (st.state === 'lockdown' && eff.dns_mode === 'dnsmasq_singbox');
+			var isStaticGuard = (st.static_guard === true);
+			var isLockdownDns = (st.state === 'lockdown' && !isStaticGuard && eff.dns_mode === 'dnsmasq_singbox');
 			var isWaiting = (st.state === 'waiting');
 			var logsUrl = L.url('admin', 'services', 'nimbus', 'logs');
 
@@ -299,28 +300,29 @@ return view.extend({
 					waitChildren.push(E('p', {}, [
 						E('strong', {}, _('Fail-Closed Guard Active:')),
 						' ',
-						E('span', {}, _('Non-bypass LAN forwarding is held closed while waiting so no traffic leaks when WAN comes up. Router management (SSH and LuCI) remains accessible.'))
+						E('span', {}, _('LAN forwarding and LAN DNS queries are held closed while waiting so no IP or DNS leaks when WAN comes up. Router management (SSH and LuCI) remains accessible.'))
 					]));
-					if (eff.dns_mode === 'dnsmasq_singbox') {
-						waitChildren.push(E('p', {}, [
-							E('strong', {}, _('Router DNS Notice:')),
-							' ',
-							E('span', {}, _('DNS mode is set to "dnsmasq_singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
-						]));
-					}
 				}
 				nodes.push(E('div', { 'class': 'alert-message warning' }, waitChildren));
 			}
 
 			if (st.state === 'lockdown') {
 				var lockChildren = [
-					E('p', {}, [
-						E('strong', {}, _('Fail-Closed Lockdown Active:')),
-						' ',
-						E('span', {}, _('Non-bypass LAN forwarding traffic is blocked to prevent IP leaks. Router management (SSH and LuCI) remains accessible.')),
-						' ',
-						E('a', { 'href': logsUrl }, _('View Logs'))
-					])
+					E('p', {}, isStaticGuard
+						? [
+							E('strong', {}, _('Fail-Closed Static Guard Active:')),
+							' ',
+							E('span', {}, _('LAN forwarding and LAN DNS queries are blocked to prevent IP and DNS leaks. Router management (SSH and LuCI) and router-local internet access remain available for recovery.')),
+							' ',
+							E('a', { 'href': logsUrl }, _('View Logs'))
+						]
+						: [
+							E('strong', {}, _('Fail-Closed Lockdown Active:')),
+							' ',
+							E('span', {}, _('Existing proxy firewall rules remain enforced to prevent IP leaks (bypassed traffic continues directly). Router management (SSH and LuCI) remains accessible.')),
+							' ',
+							E('a', { 'href': logsUrl }, _('View Logs'))
+						])
 				];
 				if (isLockdownDns) {
 					lockChildren.push(E('p', {}, [
@@ -650,26 +652,31 @@ return view.extend({
 
 		function renderCounters(st) {
 			var state = st.state || 'stopped';
-			if (state === 'stopped') {
+			if (state === 'stopped' || (state === 'waiting' && st.fail_open) || (state === 'preparing' && !st.static_guard)) {
 				countersBox.style.display = 'none';
 				dom.content(countersBox, []);
 				return;
 			}
 
 			var cnt = st.counters || {};
-			var rows = [
-				[ _('TCP Proxied'), _('%d packets (%s)').format(cnt.tcp_packets || 0, nimbusApi.formatBytes(cnt.tcp_bytes || 0)) ],
-				[ _('UDP Proxied'), _('%d packets (%s)').format(cnt.udp_packets || 0, nimbusApi.formatBytes(cnt.udp_bytes || 0)) ],
-				[ _('Access Control Blocked'), _('%d packets (%s)').format(cnt.acl_blocked_packets || 0, nimbusApi.formatBytes(cnt.acl_blocked_bytes || 0)) ]
-			];
-			if ((cnt.tun_packets || 0) > 0 || (cnt.tun_bytes || 0) > 0) {
-				rows.splice(2, 0, [
-					_('TUN Proxied'),
-					_('%d packets (%s)').format(cnt.tun_packets || 0, nimbusApi.formatBytes(cnt.tun_bytes || 0))
-				]);
-			}
-			if (state === 'lockdown' || (cnt.lockdown_rejected_packets || 0) > 0)
+			var rows = [];
+			if (st.static_guard === true) {
 				rows.push([ _('Lockdown Rejected'), _('%d packets').format(cnt.lockdown_rejected_packets || 0) ]);
+			} else {
+				rows = [
+					[ _('TCP Proxied'), _('%d packets (%s)').format(cnt.tcp_packets || 0, nimbusApi.formatBytes(cnt.tcp_bytes || 0)) ],
+					[ _('UDP Proxied'), _('%d packets (%s)').format(cnt.udp_packets || 0, nimbusApi.formatBytes(cnt.udp_bytes || 0)) ],
+					[ _('Access Control Blocked'), _('%d packets (%s)').format(cnt.acl_blocked_packets || 0, nimbusApi.formatBytes(cnt.acl_blocked_bytes || 0)) ]
+				];
+				if ((cnt.tun_packets || 0) > 0 || (cnt.tun_bytes || 0) > 0) {
+					rows.splice(2, 0, [
+						_('TUN Proxied'),
+						_('%d packets (%s)').format(cnt.tun_packets || 0, nimbusApi.formatBytes(cnt.tun_bytes || 0))
+					]);
+				}
+				if ((cnt.lockdown_rejected_packets || 0) > 0)
+					rows.push([ _('Lockdown Rejected'), _('%d packets').format(cnt.lockdown_rejected_packets || 0) ]);
+			}
 
 			countersBox.style.display = '';
 			dom.content(countersBox, [

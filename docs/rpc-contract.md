@@ -47,6 +47,7 @@
 {
   "ok": true,
   "state": "running",
+  "static_guard": false,
   "enabled": true,
   "topology": "main",
   "proxy_mode": "tproxy_redirect",
@@ -157,7 +158,7 @@
   "warnings": []
 }
 ```
-> `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`cache.source` 枚举值：`"runtime"` | `"persisted"` | `"none"`，`cache.size` 单位为字节。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。v1.0 中 `proxy_mode` 固定为 `"tproxy_redirect"`，`effective.tun_iface`、`effective.inbound_sources.tun` 与 `counters.tun_packets`/`tun_bytes` 保持 `null`/`0`（预留供 v1.1 扩展）。
+> `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`static_guard` 为 `true` 表示当前 `table inet nimbus` 挂载的是 20 行极简静态护栏（阻断 LAN 公网转发与非 `lo` `:53` DNS，不接管 `dnsmasq`，路由器本机可自救）；在 `lockdown` 且 `static_guard == false` 时表示运行期崩溃后的原地保表锁定。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`cache.source` 枚举值：`"runtime"` | `"persisted"` | `"none"`，`cache.size` 单位为字节。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。v1.0 中 `proxy_mode` 固定为 `"tproxy_redirect"`，`effective.tun_iface`、`effective.inbound_sources.tun` 与 `counters.tun_packets`/`tun_bytes` 保持 `null`/`0`（预留供 v1.1 扩展）。
 
 ### 2.2 `api_secret`（写）
 仅在前端用户点击“打开 / 复制控制面板连接配置”时按需调用，从 `/var/run/nimbus/config.json`（`0600`）实时读取探测到的明文 API `secret`。
@@ -182,7 +183,7 @@
 }
 ```
 > `action` 枚举值：`"start"` | `"stop"` | `"restart"` | `"reload"`。
-- **响应**：`{ "ok": true, "state": "running" }`（若因配置使用 `type: "local"` 而上游 DNS 尚未就绪进入等待态，返回 `{ "ok": true, "state": "waiting" }`；若因配置或内核失败切入 `lockdown`，返回 `ok: false, code: "E_VALIDATE_FAILED", state: "lockdown", error: "..."`）。
+- **响应**：`{ "ok": true, "state": "running" }`（若因配置使用 `type: "local"` 而上游 DNS 尚未就绪进入等待态，返回 `{ "ok": true, "state": "waiting" }`；若健康运行中重载/重启预检失败，保持原服务 `state: "running"` 并返回 `ok: false, code: "E_VALIDATE_FAILED", state: "running", error: "..."`；若非运行态启动失败切入 `lockdown`，返回 `ok: false, code: "E_VALIDATE_FAILED", state: "lockdown", error: "..."`）。
 
 ### 2.4 `log_read`（只读）
 读取 `/var/log/nimbus.log` 尾部日志。
@@ -588,7 +589,7 @@
 
 ## 4. 访问控制与列表源管理接口（纯 RPC 驱动，100% 内核态热更新）
 
-所有访问控制修改均不触碰 `/var/run/nimbus/config.json`、不重启 `sing-box`；当服务处于 `running`、`lockdown` 或 `fail_open='0'` 的 `waiting` 态时通过后台异步 Worker（`rpc_worker.uc`）原子刷新 `table inet nimbus`，并通过文本内容直接比对按需同步 `dnsmasq`（`99-nimbus-acl.conf` 内容未变时不触碰）。
+所有访问控制修改均不触碰 `/var/run/nimbus/config.json`、不重启 `sing-box`；当服务处于 `running` 或原地保表 `lockdown`（`static_guard != true`）态时通过后台异步 Worker（`rpc_worker.uc`）原子刷新 `table inet nimbus`，并通过文本内容直接比对按需同步 `dnsmasq`（`99-nimbus-acl.conf` 内容未变时不触碰）；处于极简静态护栏（`static_guard == true`）或 `stopped` 态时仅落盘与更新缓存，待服务恢复 `running` 时统一生效。
 
 ### 4.1 `access_status`（只读，缓存未命中异步非阻塞派发）
 返回全局 `access` 策略、`dnsmasq` `nftset` 编译能力探测结果、按优先级排序的全部 `access_rule` 与 `lan_device` 条目，以及全部 `list_source` 统计与被引用关系（命中 `/var/run/nimbus/access_cache.json` 时直接返回，未命中时经 `uloop.process` 派发 `rpc_worker.uc` 异步统计并回填缓存）。

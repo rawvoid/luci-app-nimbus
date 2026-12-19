@@ -69,7 +69,7 @@
   - **运行时依赖**：`ucode`、`ucode-mod-fs`、`ucode-mod-uci`、`ucode-mod-ubus`、`ucode-mod-uloop`、`rpcd-mod-ucode`、`nftables-json`（强依赖，用于 `nft -j`；不兼容 `nftables-nojson`）、`ip-full`（通过 OpenWrt `ALTERNATIVES` 优先级 `300` 与 `ip-tiny` 无冲突共存，规避 OpenWrt 25.12 `apk` 虚拟 `+ip` 解析歧义）、`ca-bundle`、`curl`。
   - **内核模块依赖**：`kmod-nft-core`、`kmod-nft-fib`（支持 `fib daddr type local`）、`kmod-nft-nat`、`kmod-nft-tproxy`。
 - **卸载清理钩子（`Package/nimbus/prerm`）**：包卸载/移除前停止 `nimbus` 服务，删除 `table inet nimbus`、清空策略路由、从快照无损还原 `dnsmasq`，并移除 `/etc/crontabs/root` 中所有 `nimbus` 定时任务。
-- **安装/升级钩子（`Package/nimbus/postinst`）**：在真实路由环境（非 `IPKG_INSTROOT` 镜像构建）下通过 `/etc/init.d/rpcd reload` 无损刷新 `rpcd-mod-ucode` 插件；在 OpenWrt 25.12+ `apk` 升级场景（不触发 `prerm`）下，若 `nimbus.global.enabled='1'` 则执行 `/etc/init.d/nimbus restart` 确保监督器加载新版 `ucode` 模块。
+- **安装/升级钩子（`Package/nimbus/postinst`）**：在真实路由环境（非 `IPKG_INSTROOT` 镜像构建）下通过 `/etc/init.d/rpcd reload` 无损刷新 `rpcd-mod-ucode` 插件；若 `nimbus` 已启用开机自启则同步启用 `/etc/init.d/nimbus-guard`（确保升级用户具备 `START=18` 开机前置护栏）；在 OpenWrt 25.12+ `apk` 升级场景（不触发 `prerm`）下，若 `nimbus.global.enabled='1'` 则执行 `/etc/init.d/nimbus restart` 确保监督器加载新版 `ucode` 模块。
 
 ### 2.2 `luci-app-nimbus`（前端交互包）
 - **职责**：LuCI 客户端 JS 视图、菜单路由（`menu.d`）、最小权限 ACL（`acl.d`）及多语言包（`luci-i18n-nimbus-zh-cn` 等）。
@@ -117,7 +117,8 @@
 状态机运行态上下文记录于 `/var/run/nimbus/state.json`。
 
 ```text
-                      [用户启用 / 系统开机]
+                 [开机 S18 nimbus-guard (enabled=1 & fail_open=0): 先挂极简静态护栏]
+                      [用户启用 / 系统开机 S99]
      +---------+  ---------------------------->  +-----------+
      | STOPPED |                                 | PREPARING |
      +---------+  <----------------------------  +-----+-----+
@@ -125,20 +126,20 @@
           |                                           | 1. 合成运行期 config.json
           |                                           | 2. 执行 sing-box check
           |                                           | 3a. 配置合法但 type="local" 尚无上游 DNS
-          |                                           |     -> WAITING (hotplug 唤醒)
+          |                                           |     -> WAITING (静态护栏, hotplug 唤醒)
           |                                           | 3b. 就绪 -> procd 拉起 supervisor.uc
-          |                                           | 3c. 校验失败 -> FAIL HANDLER
+          |                                           | 3c. 启动失败 -> FAIL HANDLER (静态护栏)
           |                                           v
           |  [用户手动停止 (SIGTERM)]   +-----------+  <-- [hotplug ifup/ifupdate] --  +---------+
           +-----------------------------|  RUNNING  |                                  | WAITING |
           |  (停进程、删表、清路由、    +-----+-----+  -------------------------------> +----+----+
           |   还原 dnsmasq)                   |  ^     (重载时上游 DNS 未就绪)              |
           |                                   |  |                                          |
-          |         访问控制热更新 (无状态切换)|  | 重载成功 (配置/内核/上游 DNS 变更)       |
-          |         [nft -f / dnsmasq 差分同步]|  |                                          |
+          |   访问控制热更新 / 重载预检失败   |  | 重载成功 (配置/内核/上游 DNS 变更)       |
+          |   [原地保留健康旧进程与规则]      |  |                                          |
           |                                   |  |               (用户手动停止) ------------+
           |     supervisor.uc 内核重启耗尽 /  v  |
-          |     配置重载校验失败       +-----------------------+
+          |     启动失败               +-----------------------+
           +---------------------------|     FAIL HANDLER      |
            (fail_open = 1: 直连恢复)   +-----------+-----------+
                                                    | (fail_open = 0, 默认)
@@ -147,25 +148,31 @@
                                           |    LOCKDOWN     |
                                           | (Kill Switch)   |
                                           +-----------------+
-                                            仅 Hook forward 链,
-                                            阻断非直连放行 LAN 转发,
-                                            始终放行路由器管理
+                                            运行崩溃: 原地保表 (static_guard=false)
+                                            启动失败: 极简静态护栏 (static_guard=true,
+                                                      拦 LAN 转发与 LAN :53, 放行管理与 lo)
 ```
 
 ### 4.1 状态转换与原子动作
 
 | **转换场景** | **`sing-box` 进程（经 `supervisor.uc`）** | **`table inet nimbus`** | **策略路由** | **`dnsmasq`** |
 | :--- | :--- | :--- | :--- | :--- |
-| **`STOPPED -> PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`，保留未过期动态域名 IP） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 按需备份原 UCI、生成 `tmpfs` 访问控制域名片段（`dnsmasq --test` 预检）并同步接管配置 |
-| **`PREPARING -> WAITING`（配置合法且含 `type="local"` DNS，但 OpenWrt 尚无上游 DNS）** | 不启动 `sing-box`（`--prepare-start`/`--prepare-reload`/`--prepare-restart` 返回退出码 `12`，`init.d` 立即正常退出不阻塞开机） | `fail_open='0'` 时原子加载 `lockdown` forward 护栏防 WAN 刚通瞬间泄漏（始终放行路由器管理）；`fail_open='1'` 时清表不阻断 | 清理代理策略路由 | `fail_open='0'` 且 `dns.mode='dnsmasq_singbox'` 时维持防泄漏隔离；`fail_open='1'` 时无损还原 |
+| **开机前置空档（`S18 nimbus-guard`，早于 `S20network`）** | 不启动 `sing-box`；仅当 `nimbus` 已启用开机自启且 `enabled='1'`、`fail_open='0'` 时由 `--boot-guard` 写入 `state: "preparing"`、`static_guard: true` | 原子加载 20 行极简静态护栏（`input_guard_dns` 拦非 `lo` `:53` + `forward_guard` 拦公网转发；放行 SSH/LuCI/DHCP/私网） | 无 | 不触碰（本机 `lo` 可正常解析） |
+| **`STOPPED/PREPARING -> RUNNING`** | 合成 `/var/run/nimbus/config.json` 并执行 `sing-box check`；校验通过后由 `procd` 拉起 `supervisor.uc`（不开 `procd respawn`），写入真实 PID 至 `sing-box.pid` | 原子加载 `running` 规则表（`nft -f`，保留未过期动态域名 IP，`static_guard: false`） | 加载表 `100` 双栈 `local` 路由指向 `lo` | 按需备份原 UCI、生成 `tmpfs` 访问控制域名片段（`dnsmasq --test` 预检）并同步接管配置 |
+| **`PREPARING -> WAITING`（配置合法且含 `type="local"` DNS，但 OpenWrt 尚无上游 DNS）** | 不启动 `sing-box`（返回退出码 `12`，`init.d` 立即正常退出不阻塞开机） | `fail_open='0'` 时原子加载极简静态护栏（`static_guard: true`，同时阻断 LAN 公网转发与 LAN `:53` DNS 泄漏）；`fail_open='1'` 时清表不阻断 | 清理代理策略路由 | 保持未接管或按需无损还原（LAN `:53` 由 `input_guard_dns` 阻断，路由器本机 `lo` DNS 正常） |
 | **`WAITING -> RUNNING`（`hotplug` 检测到上游 DNS 就绪）** | `90-nimbus` 触发 `supervisor.uc --hotplug` 以 `NIMBUS_HOTPLUG_WAKEUP=1 /etc/init.d/nimbus reload` 原子校验并拉起服务（若期间已被并发唤醒或手动停止则跳过） | 原子切换为 `running` 规则表 | 加载表 `100` 双栈 `local` 路由 | 同步接管配置与直连域名规则 |
+| **`RUNNING` 在线重载/重启预检失败** | **保留健康运行中的旧 `sing-box` 进程不杀**（`--prepare-reload`/`--prepare-restart` 写入 `last_error` 后返回退出码 `13`，`init.d` 跳过 `stop_daemon_only` 并返回非零错误） | **维持原 `running` 表不变** | **维持不变** | **维持不变** |
 | **`RUNNING` 访问控制与列表源更新** | **不重启、零感知** | IP 列表源变更走单事务 `nft -f` 刷新 `@src_<id>_v4/v6`；规则结构变更原子重建规则表并自动保留存量动态域名 Set | 不变 | `99-nimbus-acl.conf` 文本内容直接比对未变时不触碰；变化时经 `--test` 预检后重启生效 |
-| **`RUNNING` 期间内核瞬时崩溃（`supervisor.uc` 重试窗口内）** | `supervisor.uc` 按退避策略自动重新拉起并更新 `sing-box.pid` | 维持 `running` 规则不撤除（流量指向无监听本机端口，零泄漏窗口） | 维持 | 维持 |
-| **进入 `LOCKDOWN`（`fail_open=0`，启动失败 / 崩溃耗尽 / 重载校验失败）** | `supervisor.uc` 清理 `sing-box.pid`、调用 Fail Handler 后退出（不触发 `procd respawn`） | 原子切换为 `lockdown` 表（复用同一套有序规则：直连放行、代理与阻断一律 `reject`，保留动态域名 Set；不拦截 `input`，LAN 管理流量始终可达） | 清理代理策略路由 | 维持现状，不回退至 ISP DNS（直连域名规则经直连 DNS 仍可正常解析） |
-| **故障回落直连（`fail_open=1`）** | 已退出或停止，`sing-box.pid` 已清理 | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
-| **用户手动停止（含 `WAITING` 态停止）** | `procd` 向 `supervisor.uc` 发送 `SIGTERM`；`supervisor.uc` 标记主动停机并转发 `SIGTERM` 给 `sing-box`，不触发 Fail Handler | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
+| **`RUNNING` 期间内核瞬时崩溃（`supervisor.uc` 重试窗口内）** | `supervisor.uc` 按退避策略自动重新拉起并更新 `sing-box.pid` | 维持 `running` 规则不撤除（TCP 重定向死端口回 RST、UDP `tproxy` 落 `drop`，零泄漏窗口） | 维持 | 维持 |
+| **运行期崩溃耗尽进入 `LOCKDOWN`（原地保表，`fail_open=0`，`static_guard=false`）** | `supervisor.uc` 清理 `sing-box.pid`、写入 `state: "lockdown"` 后退出（不触发 `procd respawn`） | **原地保留现有 `tproxy_redirect` 表不动**（零换表间隙，直连继续放行、代理 TCP/UDP/本机出站全阻断、SSH/LuCI 可达；若主表意外缺失则降级加载极简静态护栏） | **维持表 `100` 路由**（保障 `proxy_local='1'` 本机 UDP 亦零泄漏） | **维持现状不回退**（`dns.mode='dnsmasq_singbox'` 下继续防 DNS 泄漏） |
+| **非运行态启动失败进入 `LOCKDOWN`（静态护栏，`fail_open=0`，`static_guard=true`）** | 无运行中 `sing-box` 进程，写入 `state: "lockdown"`、`static_guard: true` 与 `last_error` | 原子加载 20 行极简静态护栏（`input_guard_dns` + `forward_guard`：阻断 LAN 公网转发与 LAN `:53` DNS，放行 SSH/LuCI/DHCP/私网与路由器本机 `lo`） | 清理代理策略路由 | 不接管或无损还原（路由器本机可直接解析 GitHub 下载内核/修复订阅，同时 LAN 零 DNS 泄漏） |
+| **故障回落直连（`fail_open=1`）** | 已退出或停止，`sing-box.pid` 已清理 | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载，状态转入 `stopped` 并保留 `last_error` |
+| **用户手动停止（含 `WAITING` / `LOCKDOWN` / `PREPARING` 停止）** | `procd` 向 `supervisor.uc` 发送 `SIGTERM`；`supervisor.uc` 标记主动停机并转发 `SIGTERM` 给 `sing-box`，不触发 Fail Handler | 执行 `nft delete table inet nimbus` | 清理表 `100` 及对应 `ip rule` | 清理 `99-nimbus-acl.conf`，从快照无损还原 `dnsmasq` UCI 并重载 |
 
-> **关于 `LOCKDOWN` + `dns.mode='dnsmasq_singbox'` 的本机 DNS 说明**：`LOCKDOWN` 期间保持 `dnsmasq` 指向本机 `sing-box`（`noresolv='1'`）可彻底防止 LAN 侧 DNS 泄漏至运营商。其副作用是路由器本机 `/etc/resolv.conf` 同样指向 `127.0.0.1` (`dnsmasq`)，因此在 `LOCKDOWN` 状态下路由器自身无法解析外部域名（无法直接从 GitHub 拉取新内核或订阅）。前端 `overview` 页的 `LOCKDOWN` 告警横幅必须明确提示：如需通过网络修复或切换直连，请先点击“停止服务”还原 `dnsmasq`。
+> **关于严格零 DNS 泄漏与本机恢复的说明**：
+> - **严格防 DNS 泄漏必须开启 `dns.mode='dnsmasq_singbox'`**（否则 `dns.mode='none'` 下正常运行与原地保表期 `dnsmasq` 均使用系统上游 DNS）。
+> - 在 **原地保表 `LOCKDOWN`（`static_guard=false`）+ `dns.mode='dnsmasq_singbox'`** 下，`dnsmasq` 保持指向本机 `sing-box`（`noresolv='1'`）以彻底防止 LAN 侧 DNS 泄漏至运营商；其副作用是路由器本机 `/etc/resolv.conf` 亦指向 `127.0.0.1`，如需路由器自身联网下载内核或更新订阅，请先点击“停止服务”还原 `dnsmasq`。
+> - 在 **极简静态护栏（`static_guard=true`，开机空档 / `waiting` / 启动失败）** 下，LAN 侧 `:53` 与外网转发均被 `nftables` 直接拒止（零 IP/DNS 泄漏），而 `dnsmasq` 保持未接管/已还原且 `input_guard_dns` 放行 `lo`，因此路由器自身可直接在线下载 `sing-box` 内核或拉取订阅自救（如 `sysupgrade` 升级固件后）。
 
 ---
 
@@ -207,12 +214,13 @@
      - 每 30s 通过 `uloop.timer` 检查 `/var/log/nimbus.log`：超过 512KB 时就地截断保留尾部 256KB（对齐换行边界），配合 `sing-box` 原生 `O_APPEND` 打开模式避免管道转发开销与空洞文件。
 - **异常回调**：启动校验失败或 `supervisor.uc` 重试耗尽时，统一调用 Fail Handler 按 `fail_open` 执行切入 `LOCKDOWN` 或回落直连。
 - **进程身份与双防环路（`UID=0` + `GID=nimbus`）**：`nimbus` 包通过 `USERID:=nimbus:nimbus`（并在 `uci-defaults` / `postinst` 经 `/lib/functions.sh` 的 `group_add_next nimbus` 兜底兼容 `apk` 升级）创建专用 `nimbus` 组；`init.d/nimbus` 在该组存在时仅声明 `procd_set_param group "nimbus"`（不降 `user`，保留 `UID=0` 与 `CAP_NET_ADMIN`，零 `procd-ujail`/`libcap` 依赖），由 `nft_manager.uc` 在 `output` 链注入 `meta skgid <gid> return` 叠加 `meta mark $OUTBOUND_MARK return`。
-- **智能差异化重载（`reload_service`）与无删表原子重启（`restart`）**：`init.d` 通过 `procd_add_reload_trigger "nimbus"` 响应 UCI 变更，并由共享的在线切换路径同时驱动 `reload_service`（`--prepare-reload`）与 `restart`（`--prepare-restart`）。两者均先校验合成 `/var/run/nimbus/config.json` 并按**先策略路由、后防火墙规则**顺序原子替换 `table inet nimbus`，全程不触发 `service_stopped()` / `nft delete table`，彻底消除重启期间的 Fail-Closed 泄漏窗口；互斥锁超时时统一返回退出码 `11` 并跳过 `procd_kill` 保护健康运行中的进程。差异仅在于：`reload_service` 在 `config.json` 哈希、内核二进制、`GOMEMLIMIT` 与运行进程有效 `Gid` 均未变化时返回 `10` 跳过重启 `sing-box` 并保留计数器；`restart` 则重置计数器并在准备完成后仅停止旧守护进程（`procd_kill` + `--wait-exit` + `--persist-cache`）再拉起全新 `sing-box` 实例。
+- **智能差异化重载（`reload_service`）与无删表原子重启（`restart`）**：`init.d` 通过 `procd_add_reload_trigger "nimbus"` 响应 UCI 变更，并由共享的在线切换路径同时驱动 `reload_service`（`--prepare-reload`）与 `restart`（`--prepare-restart`）。当健康运行中的服务在新配置预检阶段（接口校验、缺失内核、`sing-box check`）失败时，仅写入 `last_error` 并返回退出码 `13`，`init.d` 跳过 `stop_daemon_only` 原地保护健康的旧进程与规则不中断；互斥锁超时时统一返回退出码 `11` 同样跳过 `procd_kill`。校验通过后按**先策略路由、后防火墙规则**顺序原子替换 `table inet nimbus`，全程不触发 `service_stopped()` / `nft delete table`，彻底消除重启期间的 Fail-Closed 泄漏窗口。差异仅在于：`reload_service` 在 `config.json` 哈希、内核二进制、`GOMEMLIMIT` 与运行进程有效 `Gid` 均未变化时返回 `10` 跳过重启 `sing-box` 并保留计数器；`restart` 则重置计数器并在准备完成后仅停止旧守护进程（`procd_kill` + `--wait-exit` + `--persist-cache`）再拉起全新 `sing-box` 实例。
 
 ### 6.3 `hotplug.d/iface/90-nimbus` 事件自愈与上游 DNS 感知
 监听网络接口的 `ifup` / `ifupdate` / `ifdown` 事件（透传 `${ACTION:-}` 至 `supervisor.uc --hotplug`）：
-- **WAN/WAN6 与 LAN 接口/前缀变更及拓扑切换感知**：`hotplug` 刷新集合时固定遵循 `state.json` 中当前已加载主表的运行态 `topology`（防止主表重建前误刷不匹配的 `wan_*`），主路由模式提取最新自动发现的公网 `wan_v4` / `wan_v6`，所有模式均刷新受管 `lan_interfaces`（及其别名接口）的最新 `lan_ifaces` 设备集合与 `lan_v4` / `lan_v6` 前缀，执行单事务 `nft -f` 原子刷新对应 Set，不重启 `sing-box`。若非 `ifdown` 事件导致实时重新识别的拓扑与当前运行态 `state.topology` 不一致（如在线切换主/旁路由形态），自动在释放互斥锁后触发 `/etc/init.d/nimbus reload` 平滑收敛。若检测到 `table inet nimbus` 已被外部清空，自动重放 `/var/run/nimbus/rules.nft`（及最新 `/var/run/nimbus/list_sets.nft` 与 `/var/run/nimbus/wan_sets.nft`）完成主表自愈。
-- **策略路由自愈**：当 `state.json` 处于 `running` 态时，检查 `ip -4/-6 rule` 与表 `100` 路由是否被 `netifd` 重载清除，缺失则自动补回。
+- **极简静态护栏自愈（`static_guard == true`）**：处于 `waiting`（`fail_open='0'`）或静态护栏 `lockdown` 时，不执行接口集合刷新与拓扑重载，仅检查 `table inet nimbus` 是否缺失，缺失时重放 `rules.nft` 或重建静态护栏；`preparing`（含 `S18` 开机前置护栏期）直接跳过避免与 `S99nimbus` 启动竞态。
+- **WAN/WAN6 与 LAN 接口/前缀变更及拓扑切换感知（`running` 与原地保表 `lockdown`）**：`hotplug` 刷新集合时固定遵循 `state.json` 中当前已加载主表的运行态 `topology`（防止主表重建前误刷不匹配的 `wan_*`），主路由模式提取最新自动发现的公网 `wan_v4` / `wan_v6`，所有模式均刷新受管 `lan_interfaces`（及其别名接口）的最新 `lan_ifaces` 设备集合与 `lan_v4` / `lan_v6` 前缀，执行单事务 `nft -f` 原子刷新对应 Set，不重启 `sing-box`。若检测到 `table inet nimbus` 已被外部清空，自动重放 `/var/run/nimbus/rules.nft`（及最新 `/var/run/nimbus/list_sets.nft` 与 `/var/run/nimbus/wan_sets.nft`）完成主表自愈，重放失败则按 `fail_open` 降级加载静态护栏或清表。仅在 `running` 态下，若非 `ifdown` 事件导致实时重新识别的拓扑与当前运行态 `state.topology` 不一致，自动在释放互斥锁后触发 `/etc/init.d/nimbus reload` 平滑收敛。
+- **策略路由自愈**：当处于 `running` 态或原地保表 `lockdown`（`static_guard != true`）时，检查 `ip -4/-6 rule` 与表 `100` 路由是否被 `netifd` 重载清除，缺失则自动补回。
 - **`waiting -> running` 自动拉起**：当 `state.json` 处于 `waiting` 态且 `global.enabled == '1'` 时，若非 `ifdown` 事件且探测到安全上游 DNS 已就绪，自动执行 `NIMBUS_HOTPLUG_WAKEUP=1 /etc/init.d/nimbus reload` 完成唤醒（`supervisor.uc --prepare-reload` 在互斥锁内二次确认仍处于 `waiting` 态，避免双栈并发重复启动或拉起已被用户手动停止的服务）。
 - **运行态上游 DNS 变更自动重载**：当 `state.json` 处于 `running` 态且 `sing-box` 的 `type: "local"` 上游或访问控制直连域名依赖接口上游 DNS 时，若非 `ifdown` 事件（`ifup`/`ifupdate`）带来新的上游 IP 且与当前运行值不同，自动平滑重载（`ifdown` 瞬断期间保持运行不抖动）。
 

@@ -549,7 +549,7 @@ function format_init_action_error(st_after, action, rc, extra) {
 	let next_state = normalize_state_name(st_after?.state);
 	if (rc == 11)
 		return fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress', extra);
-	if (rc != 0 || (action != 'stop' && (next_state == 'lockdown' || st_after?.state == 'error'))) {
+	if (rc != 0 || (action != 'stop' && next_state == 'lockdown')) {
 		return fail(
 			common.ERR_VALIDATE_FAILED,
 			st_after?.last_error || sprintf('service %s failed (exit %d)', action, rc),
@@ -891,6 +891,7 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 	return {
 		ok: true,
 		state: normalize_state_name(st?.state),
+		static_guard: (st?.static_guard === true),
 		enabled: (g.enabled == '1'),
 		topology: (ninfo.topology == 'side') ? 'side' : 'main',
 		proxy_mode: g.proxy_mode || 'tproxy_redirect',
@@ -1153,7 +1154,12 @@ const methods = {
 
 			let st_name = normalize_state_name(st?.state);
 			let cached_nftset = resolve_cached_nftset(cfg);
-			let has_nft_table = (st_name == 'running' || st_name == 'lockdown' || (st_name == 'waiting' && st?.fail_open !== true));
+			let has_nft_table = (
+				st_name == 'running' ||
+				st_name == 'lockdown' ||
+				(st_name == 'waiting' && st?.fail_open !== true) ||
+				(st_name == 'preparing' && st?.static_guard === true)
+			);
 			let need_nft = has_nft_table && !cfg.skip_nft && !cfg.mock_counters;
 			let need_ver = core_installed && (core_ver == null) && !cfg.skip_core_probe;
 			let need_nftset = (cached_nftset == null);
@@ -1183,7 +1189,8 @@ const methods = {
 			};
 			let pre_access = null;
 			let need_access = false;
-			if ((st_name == 'running' || st_name == 'lockdown' || st_name == 'waiting') && type(st?.access) == 'object' && exists(st.access, 'rule_count')) {
+			if ((st_name == 'running' || (st_name == 'lockdown' && st?.static_guard !== true)) &&
+				type(st?.access) == 'object' && exists(st.access, 'rule_count')) {
 				pre_access = st.access;
 			} else {
 				let cached_acc = lu.try_get_cached_access_summary(uci_cfg, access_opts);

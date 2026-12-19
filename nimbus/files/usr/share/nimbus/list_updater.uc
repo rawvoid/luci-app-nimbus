@@ -1072,9 +1072,7 @@ function reload_access_control(uci_cfg, opts) {
 	let model = collect_access_model(uci_data, options);
 	let st = common.read_state(state_path) || {};
 
-	let is_emg_lockdown = ((st.state == 'lockdown' || st.state == 'waiting') && st.emergency_lockdown === true && options.force_reload !== true);
-	let is_waiting_guarded = (st.state == 'waiting' && st.fail_open !== true);
-	let has_live_table = ((st.state == 'running' || st.state == 'lockdown' || is_waiting_guarded) && !is_emg_lockdown);
+	let has_live_table = (st.state == 'running' || (st.state == 'lockdown' && st.static_guard !== true));
 	let service_active = (options.force_reload === true) || has_live_table;
 
 	let hot_reloaded = false;
@@ -1086,7 +1084,6 @@ function reload_access_control(uci_cfg, opts) {
 	let latest_acl_direct_dns = st?.effective?.acl_direct_dns ?? null;
 
 	if (service_active) {
-		let mode = (st.state == 'lockdown' || st.state == 'waiting') ? 'lockdown' : 'tproxy_redirect';
 		let runtime_ctx = build_runtime_ctx_from_state(st);
 		let live_topology = options.topology ?? ((has_live_table && (st.topology == 'side' || st.topology == 'main')) ? st.topology : null);
 		let live_proxy_local = options.proxy_local ?? ((has_live_table && type(st?.effective?.proxy_local) == 'bool') ? st.effective.proxy_local : null);
@@ -1094,7 +1091,6 @@ function reload_access_control(uci_cfg, opts) {
 		if (options.ip_sets_only === true) {
 			let declared_src = model.access.enabled
 				? nft.get_declared_src_sets(uci_data, {
-					mode: mode,
 					topology: live_topology,
 					proxy_local: live_proxy_local,
 					context: runtime_ctx,
@@ -1200,7 +1196,7 @@ function reload_access_control(uci_cfg, opts) {
 					push(merged_exclude_dom, ds);
 			}
 
-			let pre_direct_dns = (mode == 'tproxy_redirect' && uci_data?.dns?.mode == 'dnsmasq_singbox' && pre_compiled.uses_direct_dns === true)
+			let pre_direct_dns = (uci_data?.dns?.mode == 'dnsmasq_singbox' && pre_compiled.uses_direct_dns === true)
 				? (pre_compiled.direct_dns || dns.resolve_direct_dns_for_acl(uci_data, dns_opts))
 				: null;
 			let nres = nft.apply_rules({
@@ -1214,7 +1210,6 @@ function reload_access_control(uci_cfg, opts) {
 				acl_direct_dns: pre_direct_dns,
 				exclude_dom_sets: merged_exclude_dom,
 				source_entries: model.source_entries,
-				mode: mode,
 				group_file: options.group_file,
 				output_path: options.rules_file || common.RULES_NFT_FILE,
 				list_sets_path: options.list_sets_path || common.LIST_SETS_NFT_FILE,

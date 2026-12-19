@@ -64,10 +64,12 @@ function assert_rules_invariants(rules, mode, combo_desc, topo, has_fakeip) {
 		check(index(rules, 'set fakeip_v4 {') >= 0 && index(rules, 'set fakeip_v6 {') >= 0,
 			'non-empty fakeip declares fakeip_v4/fakeip_v6 sets: ' + combo_desc);
 	}
-	for (let cname in [ 'tcp_proxied', 'udp_proxied', 'acl_blocked', 'lockdown_dropped' ]) {
+	for (let cname in [ 'tcp_proxied', 'udp_proxied', 'acl_blocked' ]) {
 		check(index(rules, 'counter ' + cname + ' {}') >= 0,
 			sprintf('declares named counter %s: %s', cname, combo_desc));
 	}
+	check(index(rules, 'counter lockdown_dropped {}') < 0,
+		'tproxy_redirect omits unused lockdown_dropped counter: ' + combo_desc);
 	check(index(rules, '0x40') < 0,
 		'does not pollute ct mark 0x40: ' + combo_desc);
 
@@ -83,50 +85,33 @@ function assert_rules_invariants(rules, mode, combo_desc, topo, has_fakeip) {
 		}
 	}
 
-	if (mode == 'lockdown') {
-		check(index(rules, 'chain forward_lockdown {') >= 0 &&
-			index(rules, 'chain forward_lockdown_eval_v4 {') >= 0 &&
-			index(rules, 'chain forward_lockdown_eval_v6 {') >= 0 &&
-			index(rules, 'chain forward_lockdown_eval {') >= 0,
-			'lockdown has forward_lockdown and family-split eval chains: ' + combo_desc);
-		check(index(rules, 'type filter hook forward priority filter - 1; policy accept;') >= 0,
-			'lockdown hooks forward only: ' + combo_desc);
-		let has_bad_output = (index(rules, 'chain output_tcp {') >= 0 ||
-			index(rules, 'chain output_udp {') >= 0 ||
-			index(rules, 'chain output_lockdown {') >= 0);
-		check(index(rules, 'hook input') < 0 && index(rules, 'hook prerouting') < 0 && !has_bad_output,
-			'lockdown never hooks input/prerouting or user output filtering: ' + combo_desc);
-		check(index(rules, 'meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return') >= 0,
-			'lockdown preserves essential icmpv6 errors and NDP while blocking arbitrary echo leaks: ' + combo_desc);
-	} else {
-		check(index(rules, 'chain prerouting_acl {') >= 0 && index(rules, 'chain prerouting_tcp {') >= 0 &&
-			index(rules, 'chain prerouting_tproxy {') >= 0 &&
-			index(rules, 'chain tproxy_udp_v4 {') < 0 &&
-			index(rules, 'chain tproxy_udp_v6 {') < 0 &&
-			index(rules, 'chain acl_mark_proxy {') < 0 &&
-			index(rules, 'chain acl_traffic_eval_v4 {') >= 0 &&
-			index(rules, 'chain acl_traffic_eval_v6 {') >= 0 &&
-			index(rules, 'chain acl_traffic_eval {') >= 0,
-			'tproxy_redirect has unified prerouting_acl, prerouting_tcp, prerouting_tproxy (no tproxy_udp_* or acl_mark_proxy), and family-split eval chains: ' + combo_desc);
-		check(index(rules, 'type filter hook prerouting priority dstnat - 10; policy accept;') >= 0,
-			'prerouting_acl runs at priority dstnat - 10 (before nf_nat_inet_fn @ -100): ' + combo_desc);
-		check(index(rules, 'type nat hook prerouting priority dstnat + 3; policy accept;') >= 0,
-			'prerouting_tcp runs at priority dstnat + 3 after prerouting_acl: ' + combo_desc);
-		check(index(rules, 'type filter hook prerouting priority dstnat + 4; policy accept;') >= 0,
-			'prerouting_tproxy runs at priority dstnat + 4 (after nf_nat_inet_fn @ -100): ' + combo_desc);
-		check(index(rules, 'ct status dnat return') >= 0 &&
-			index(rules, 'fib daddr type { local, broadcast, multicast, anycast } return') >= 0,
-			'prerouting_acl/prerouting_tproxy protect dnat and local/broadcast/multicast/anycast destinations: ' + combo_desc);
-		check(index(rules, 'ct mark set ct mark | ') < 0,
-			'ct mark updates always clear 0x30 mask (& 0xffffffcf) before bitwise OR: ' + combo_desc);
-	}
+	check(index(rules, 'chain prerouting_acl {') >= 0 && index(rules, 'chain prerouting_tcp {') >= 0 &&
+		index(rules, 'chain prerouting_tproxy {') >= 0 &&
+		index(rules, 'chain tproxy_udp_v4 {') < 0 &&
+		index(rules, 'chain tproxy_udp_v6 {') < 0 &&
+		index(rules, 'chain acl_mark_proxy {') < 0 &&
+		index(rules, 'chain acl_traffic_eval_v4 {') >= 0 &&
+		index(rules, 'chain acl_traffic_eval_v6 {') >= 0 &&
+		index(rules, 'chain acl_traffic_eval {') >= 0,
+		'tproxy_redirect has unified prerouting_acl, prerouting_tcp, prerouting_tproxy (no tproxy_udp_* or acl_mark_proxy), and family-split eval chains: ' + combo_desc);
+	check(index(rules, 'type filter hook prerouting priority dstnat - 10; policy accept;') >= 0,
+		'prerouting_acl runs at priority dstnat - 10 (before nf_nat_inet_fn @ -100): ' + combo_desc);
+	check(index(rules, 'type nat hook prerouting priority dstnat + 3; policy accept;') >= 0,
+		'prerouting_tcp runs at priority dstnat + 3 after prerouting_acl: ' + combo_desc);
+	check(index(rules, 'type filter hook prerouting priority dstnat + 4; policy accept;') >= 0,
+		'prerouting_tproxy runs at priority dstnat + 4 (after nf_nat_inet_fn @ -100): ' + combo_desc);
+	check(index(rules, 'ct status dnat return') >= 0 &&
+		index(rules, 'fib daddr type { local, broadcast, multicast, anycast } return') >= 0,
+		'prerouting_acl/prerouting_tproxy protect dnat and local/broadcast/multicast/anycast destinations: ' + combo_desc);
+	check(index(rules, 'ct mark set ct mark | ') < 0,
+		'ct mark updates always clear 0x30 mask (& 0xffffffcf) before bitwise OR: ' + combo_desc);
 }
 
 // 1. Exhaustive matrix validation with real `nft -c -f`:
-// {main, side} x {tproxy_redirect, lockdown} x {proxy_local=0,1} x
+// {main, side} x {tproxy_redirect} x {proxy_local=0,1} x
 // {default_policy=proxy,bypass,block} x {lan_device_mode=default_proxy,default_bypass}
 let topologies = [ 'main', 'side' ];
-let modes = [ 'tproxy_redirect', 'lockdown' ];
+let modes = [ 'tproxy_redirect' ];
 let proxy_locals = [ '0', '1' ];
 let default_policies = [ 'proxy', 'bypass', 'block' ];
 let lan_modes = [ 'default_proxy', 'default_bypass' ];
@@ -268,24 +253,46 @@ for (let topo in topologies) {
 								index(m_tp, '\t\tdrop\n\t}') >= 0,
 								'proxy_local=0 omits output chains & acl_proxy_udp and inlines 3-line TPROXY+drop at prerouting_tproxy tail: ' + desc);
 						}
-					} else {
-						// Lockdown mode inherits device & traffic rules cleanly
-						check(index(res.rules, 'ether saddr aa:bb:cc:dd:ee:01 return') >= 0 &&
-							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:02 goto forward_lockdown_eval') >= 0 &&
-							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:03 counter name "acl_blocked" reject with icmpx type admin-prohibited') >= 0 &&
-							index(res.rules, 'dom_r_list_dom_v4') < 0 &&
-							index(res.rules, 'set rule_r_ip_port_ports {') < 0 &&
-							index(res.rules, 'ip daddr @src_cn_ipv4_v4 return') >= 0 &&
-							index(res.rules, 'ip daddr @rule_r_ip_port_v4 tcp dport 8443 counter name "acl_blocked" reject') >= 0 &&
-							index(res.rules, 'ip daddr @rule_r_ip_v4 counter name "lockdown_dropped" reject') >= 0,
-							'lockdown inherits bypass (->return), block (->acl_blocked), and proxy (->lockdown_dropped) rules with inlined single port and without domain-block IP sets: ' + desc);
 					}
 				}
 			}
 		}
 	}
 }
-check(matrix_count == 48, 'tested all 48 primary Access Control matrix combinations');
+check(matrix_count == 24, 'tested all 24 primary Access Control matrix combinations');
+
+// 1b. Static guard validation with real `nft -c -f` and live load + counter check
+let sg_check = nft.apply_static_guard({
+	nft_bin: nft_bin,
+	check_only: true,
+	output_path: work_dir + '/static_guard_check.nft'
+});
+let sg_in = extract_chain(sg_check.rules, 'input_guard_dns');
+let sg_fwd = extract_chain(sg_check.rules, 'forward_guard');
+check(sg_check.ok === true && sg_check.static_guard === true &&
+	index(sg_check.rules, 'counter lockdown_dropped {}') >= 0 &&
+	index(sg_in, 'type filter hook input priority filter - 1; policy accept;') >= 0 &&
+	index(sg_in, 'iifname "lo" return') >= 0 &&
+	index(sg_in, 'ct direction reply return') >= 0 &&
+	index(sg_in, 'meta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset') >= 0 &&
+	index(sg_in, 'meta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited') >= 0 &&
+	index(sg_fwd, 'type filter hook forward priority filter - 1; policy accept;') >= 0 &&
+	index(sg_fwd, 'ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return') >= 0 &&
+	index(sg_fwd, 'ip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return') >= 0 &&
+	index(sg_fwd, 'fc00::/7') < 0 &&
+	index(sg_fwd, 'meta l4proto tcp counter name "lockdown_dropped" reject with tcp reset') >= 0 &&
+	index(sg_fwd, 'counter name "lockdown_dropped" reject with icmpx type admin-prohibited') >= 0,
+	'static guard passes nft -c -f, blocks non-lo DNS:53 and public forwarding (excluding fc00::/18 Fake-IP), and preserves router management/lo');
+
+let sg_live = nft.apply_static_guard({
+	nft_bin: nft_bin,
+	output_path: work_dir + '/static_guard_live.nft'
+});
+let sg_ctrs = nft.get_counters({ nft_bin: nft_bin });
+check(sg_live.ok === true && nft.table_exists({ nft_bin: nft_bin }) === true &&
+	sg_ctrs.ok === true && sg_ctrs.lockdown_rejected_packets == 0,
+	'static guard loads live into kernel and exposes lockdown_dropped counter');
+check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up live static guard test table');
 
 // 2. Priority ordering (First-Match Wins), access.enabled='0' fallback, and default_bypass short-circuit
 let order_res = nft.apply_rules({
@@ -391,17 +398,6 @@ check(type(snap_after.dom_r_apple_v4) == 'array' && length(snap_after.dom_r_appl
 	index(snap_after.dom_r_apple_v6[0], '2620:149:af0::10') == 0,
 	'dynamic dnsmasq-populated domain IPs survive full table inet nimbus rebuild without DNS cache miss');
 
-// Also verify lockdown transition preserves dom_r_apple_v4 so domain bypass continues working during lockdown!
-let live_dom_lockdown = nft.apply_lockdown({
-	nft_bin: nft_bin,
-	output_path: work_dir + '/live_dom_lockdown.nft',
-	uci: dom_uci_2
-});
-let snap_lockdown = nft.snapshot_dynamic_dom_sets({ nft_bin: nft_bin });
-check(live_dom_lockdown.ok === true &&
-	length(snap_lockdown.dom_r_apple_v4 || []) == 1 &&
-	index(snap_lockdown.dom_r_apple_v4[0], '17.253.144.10') == 0,
-	'transition to lockdown also preserves dynamic domain set elements');
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up live dom snapshot test table');
 
 // 4. Dual-stack hijack_lan_dns + proxy_local, hijack_lan_dns (block & bypass device exclusion), and network context hardening
@@ -1074,24 +1070,6 @@ check(index(ev4_blk, '@fakeip_v4') >= 0 && index(ev4_blk, '@src_cn_v4_v4') >= 0 
 	index(out_udp_v6_blk, '@src_cn_v6_v6') >= 0 && index(out_udp_v6_blk, '@src_cn_v4') < 0,
 	'acl_traffic_eval_v4/v6 and output_tcp/udp_eval_v4/v6 isolate IPv4/IPv6 single-family sets cleanly');
 
-// Also verify single-family isolation in forward_lockdown_eval_v4/v6
-let fam_lock = nft.apply_rules({
-	nft_bin: nft_bin,
-	check_only: true,
-	output_path: work_dir + '/fam_side_lock.nft',
-	mode: 'lockdown',
-	topology: 'side',
-	uci: fam_uci,
-	source_entries: fam_sources,
-	fakeip_v4: [ '198.18.0.0/15' ]
-});
-let lke4 = extract_chain(fam_lock.rules, 'forward_lockdown_eval_v4');
-let lke6 = extract_chain(fam_lock.rules, 'forward_lockdown_eval_v6');
-check(fam_lock.ok === true &&
-	index(lke4, '@fakeip_v4') >= 0 && index(lke4, '@src_cn_v4_v4') >= 0 && index(lke4, '@src_cn_v6') < 0 &&
-	index(lke6, '@fakeip_v6') < 0 && index(lke6, '@src_cn_v6_v6') >= 0 && index(lke6, '@src_cn_v4') < 0,
-	'forward_lockdown_eval_v4/v6 isolate IPv4/IPv6 single-family sets and non-empty fakeip cleanly');
-
 // Check prerouting_acl (-110) & prerouting_tproxy (-96) ordering when no active lan_device rules & proxy_local=1:
 let fam_pre = extract_chain(fam_res.rules, 'prerouting_acl');
 let p_iif = index(fam_pre, 'iifname != @lan_ifaces return');
@@ -1284,7 +1262,7 @@ check(out_udp_v6_only.ok === true &&
 	index(out_u6_tproxy, 'iifname != @lan_ifaces') < 0,
 	'udp-only v6-only output proxy omits output_tcp/prerouting_acl/reserved_v4/DHCPv4 and enforces meta nfproto != ipv6 return with lo-only prerouting_tproxy');
 
-// Pure device-block mode (default_bypass + block device only, no proxy device) in both tproxy_redirect and lockdown
+// Pure device-block mode (default_bypass + block device only, no proxy device)
 let pure_dev_blk_uci = {
 	global: {},
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_bypass' }
@@ -1293,29 +1271,16 @@ let pure_dev_blk_run = nft.apply_rules({
 	nft_bin: nft_bin,
 	check_only: true,
 	output_path: work_dir + '/pure_dev_blk_run.nft',
-	mode: 'tproxy_redirect',
-	uci: pure_dev_blk_uci,
-	lan_devices: [ { enabled: '1', mac: 'aa:bb:cc:dd:ee:09', policy: 'block' } ]
-});
-let pure_dev_blk_lock = nft.apply_rules({
-	nft_bin: nft_bin,
-	check_only: true,
-	output_path: work_dir + '/pure_dev_blk_lock.nft',
-	mode: 'lockdown',
 	uci: pure_dev_blk_uci,
 	lan_devices: [ { enabled: '1', mac: 'aa:bb:cc:dd:ee:09', policy: 'block' } ]
 });
 let pdb_fwd = extract_chain(pure_dev_blk_run.rules, 'forward_acl');
-let pdb_lock = extract_chain(pure_dev_blk_lock.rules, 'forward_lockdown');
-check(pure_dev_blk_run.ok === true && pure_dev_blk_lock.ok === true &&
+check(pure_dev_blk_run.ok === true &&
 	index(pure_dev_blk_run.rules, 'chain acl_traffic_eval {') < 0 &&
 	index(pure_dev_blk_run.rules, 'chain prerouting_tcp {') < 0 &&
 	index(pure_dev_blk_run.rules, 'set reserved_v4 {') < 0 &&
-	index(pdb_fwd, 'ct mark & 0x30 != 0x30 return') >= 0 &&
-	index(pure_dev_blk_lock.rules, 'chain forward_lockdown_eval {') < 0 &&
-	index(pure_dev_blk_lock.rules, 'set reserved_v4 {') < 0 &&
-	index(pdb_lock, 'ether saddr aa:bb:cc:dd:ee:09 counter name "acl_blocked" reject') >= 0,
-	'pure device-block mode omits traffic eval & reserved_* while enforcing device block in both running and lockdown');
+	index(pdb_fwd, 'ct mark & 0x30 != 0x30 return') >= 0,
+	'pure device-block mode omits traffic eval & reserved_* while enforcing device block');
 
 // Device-only block (no traffic-level block) keeps forward_acl block guard while acl_lan_proxy still re-evaluates stale 0x30 marks
 let dev_blk_only = nft.apply_rules({
@@ -1396,29 +1361,11 @@ check(out_tcp_only.ok === true &&
 	index(out_tcp_only.rules, 'set rule_r_blk_ip_v4 {') < 0,
 	'tcp-only v4-only output proxy adds meta nfproto != ipv4 return and omits output_udp, tproxy_udp, prerouting_acl, reserved_v6, and unreferenced port/block sets');
 
-// Lockdown with default_policy=bypass omits dead trailing return in forward_lockdown_eval_v4/v6
-let lock_byp = nft.apply_rules({
-	nft_bin: nft_bin,
-	check_only: true,
-	output_path: work_dir + '/lock_bypass_default.nft',
-	mode: 'lockdown',
-	uci: {
-		global: {},
-		access: { enabled: '1', default_policy: 'bypass', lan_device_mode: 'default_proxy' }
-	}
-});
-let lock_byp_v4 = extract_chain(lock_byp.rules, 'forward_lockdown_eval_v4');
-check(lock_byp.ok === true &&
-	index(lock_byp_v4, 'ip daddr @wan_v4 return\n\t}') >= 0 &&
-	index(lock_byp_v4, '\t\treturn\n\t}') < 0,
-	'lockdown with default_policy=bypass omits trailing bare return in forward_lockdown_eval subchains');
-
 // proxy_local=1 + default_policy=bypass + no fakeip + no proxy rules omits output_tcp/output_udp entirely
 let out_none = nft.apply_rules({
 	nft_bin: nft_bin,
 	check_only: true,
 	output_path: work_dir + '/out_none.nft',
-	mode: 'tproxy_redirect',
 	proxy_local: '1',
 	uci: {
 		global: { proxy_local: '1' },
@@ -1431,23 +1378,22 @@ check(out_none.ok === true &&
 	index(out_none.rules, 'chain prerouting_acl {') < 0,
 	'proxy_local=1 with no local proxy targets omits output_tcp, output_udp, and prerouting_acl');
 
-// short_circuit_bypass in lockdown omits forward_lockdown AND supports live hotplug reload_iface_sets()
-let sc_lock_uci = {
+// short_circuit_bypass omits empty Hook chains AND supports live hotplug reload_iface_sets()
+let sc_live_uci = {
 	global: {},
 	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_bypass' }
 };
-let sc_lock = nft.apply_rules({
+let sc_live = nft.apply_rules({
 	nft_bin: nft_bin,
-	output_path: work_dir + '/sc_lockdown.nft',
-	mode: 'lockdown',
-	uci: sc_lock_uci
+	output_path: work_dir + '/sc_live.nft',
+	uci: sc_live_uci
 });
-check(sc_lock.ok === true &&
-	index(sc_lock.rules, 'chain forward_lockdown {') < 0 &&
-	index(sc_lock.rules, 'set lan_ifaces {') >= 0 &&
-	index(sc_lock.rules, 'set wan_v4 {') >= 0,
-	'short_circuit_bypass lockdown omits forward_lockdown while retaining iface sets');
-let sc_hotplug = nft.reload_iface_sets(sc_lock_uci, {
+check(sc_live.ok === true &&
+	index(sc_live.rules, 'chain prerouting_acl {') < 0 &&
+	index(sc_live.rules, 'set lan_ifaces {') >= 0 &&
+	index(sc_live.rules, 'set wan_v4 {') >= 0,
+	'short_circuit_bypass omits prerouting_acl while retaining iface sets');
+let sc_hotplug = nft.reload_iface_sets(sc_live_uci, {
 	nft_bin: nft_bin,
 	output_path: work_dir + '/sc_wan_sets.nft',
 	lan_ifaces: [ 'br-lan' ],

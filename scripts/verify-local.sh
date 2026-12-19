@@ -234,7 +234,7 @@ run_container_checks() {
 printf '[container] sing-box version:\n'
 /usr/local/bin/sing-box version
 
-printf '[container] verifying baseline table inet nimbus probes (tproxy_redirect + lockdown) ...\n'
+printf '[container] verifying baseline table inet nimbus probes (tproxy_redirect + static_guard) ...\n'
 cat << 'EOF' > /tmp/nimbus-probe-tproxy.nft
 table inet nimbus
 delete table inet nimbus
@@ -242,7 +242,6 @@ table inet nimbus {
     counter tcp_proxied {}
     counter udp_proxied {}
     counter acl_blocked {}
-    counter lockdown_dropped {}
     set lan_ifaces {
         type ifname
         elements = { "br-lan" }
@@ -314,22 +313,21 @@ table inet nimbus
 delete table inet nimbus
 table inet nimbus {
     counter lockdown_dropped {}
-    set lan_ifaces {
-        type ifname
-        elements = { "br-lan" }
+    chain input_guard_dns {
+        type filter hook input priority filter - 1; policy accept;
+        iifname "lo" return
+        ct direction reply return
+        meta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset
+        meta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited
     }
-    set src_cn_v4 {
-        type ipv4_addr
-        flags interval
-        auto-merge
-    }
-    chain forward_lockdown {
+    chain forward_guard {
         type filter hook forward priority filter - 1; policy accept;
-        iifname != @lan_ifaces return
-        meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return
         ct status dnat return
         ct direction reply return
-        ip daddr @src_cn_v4 return
+        meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+        ip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return
+        meta l4proto tcp counter name "lockdown_dropped" reject with tcp reset
         counter name "lockdown_dropped" reject with icmpx type admin-prohibited
     }
 }

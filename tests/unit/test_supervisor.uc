@@ -1677,4 +1677,68 @@ check(hp_sync_rc == 0 && hp_sync_st?.state == 'running' &&
 	index(hp_sync_st?.effective?.wan_interfaces || [], 'wwan') >= 0,
 	'supervisor --hotplug ifup updates state.json effective.wan_interfaces when a new WAN appears');
 
+// 23. NIMBUS_RUNTIME_DIR alone isolates all runtime files, work_dir, and cache.db
+function run_sup_isolated(arg, env) {
+	let code_out = null;
+	uloop.process(
+		'/usr/bin/ucode',
+		[ '-S', '-L', nimbus_lib, sup_script, arg ],
+		env,
+		(c) => {
+			code_out = c;
+			uloop.end();
+		}
+	);
+	uloop.run();
+	return code_out;
+}
+
+let iso_dir = work_dir + '/runtime_dir_iso';
+let iso_persist_cache = work_dir + '/runtime_dir_iso_persist.db';
+check(common.ensure_dir(iso_dir, 0755), 'create iso_dir');
+let had_default_state = (fs.stat(common.STATE_FILE) != null);
+let had_default_pid = (fs.stat(common.PID_FILE) != null);
+let iso_env = {
+	PATH: getenv('PATH') || '/usr/sbin:/usr/bin:/sbin:/bin',
+	NIMBUS_RUNTIME_DIR: iso_dir + '/',
+	NIMBUS_UCI_CONFDIR: conf_dir,
+	NIMBUS_UCI_SAVEDIR: save_dir,
+	NIMBUS_BIN_PATH: recheck_sb,
+	NIMBUS_PROFILE_PATH: wait_profile,
+	NIMBUS_LOCAL_LISTS_DIR: local_lists_dir,
+	NIMBUS_CACHE_LISTS_DIR: cache_lists_dir,
+	NIMBUS_CRONTAB_FILE: crontab_file,
+	NIMBUS_GROUP_FILE: default_group_file,
+	NIMBUS_LOG_FILE: iso_dir + '/nimbus.log',
+	NIMBUS_CHECK_DIR: iso_dir + '/check',
+	NIMBUS_DNS_BACKUP_FILE: iso_dir + '/dns_backup.json',
+	NIMBUS_PERSIST_CACHE_FILE: iso_persist_cache,
+	NIMBUS_RESOLV_AUTO_PATH: recheck_resolv,
+	NIMBUS_UBUS_DUMP_FILE: recheck_ubus,
+	NIMBUS_NFT_DRY_RUN: '1',
+	NIMBUS_SKIP_ROUTES: '1',
+	NIMBUS_SKIP_DNS_RELOAD: '1',
+	NIMBUS_SKIP_CRON_SYNC: '1'
+};
+check(run_sup_isolated('--prepare-start', iso_env) == 0 &&
+	common.read_state(iso_dir + '/state.json')?.state == 'running' &&
+	fs.stat(iso_dir + '/config.json') != null &&
+	fs.stat(iso_dir + '/rules.nft') != null &&
+	fs.stat(iso_dir + '/nimbus.lock') != null &&
+	fs.stat(iso_dir + '/core.stamp') != null,
+	'NIMBUS_RUNTIME_DIR alone isolates state/config/rules/lock/core.stamp even with trailing slash');
+check(common.atomic_write(iso_dir + '/cache.db', 'ISO_CACHE_V1', 0600), 'seed isolated cache.db');
+check(run_sup_isolated('--persist-cache', iso_env) == 0 &&
+	fs.readfile(iso_persist_cache) == 'ISO_CACHE_V1',
+	'NIMBUS_RUNTIME_DIR alone isolates work_dir and runtime cache.db');
+check(common.atomic_write(iso_dir + '/sing-box.pid', '999999\n', 0644), 'seed isolated pid file');
+check(run_sup_isolated('--stop', iso_env) == 0 &&
+	fs.stat(iso_dir + '/sing-box.pid') == null &&
+	common.read_state(iso_dir + '/state.json')?.state == 'stopped',
+	'NIMBUS_RUNTIME_DIR alone isolates pid cleanup and stop state');
+if (!had_default_state)
+	check(fs.stat(common.STATE_FILE) == null, 'NIMBUS_RUNTIME_DIR isolation leaves default STATE_FILE untouched');
+if (!had_default_pid)
+	check(fs.stat(common.PID_FILE) == null, 'NIMBUS_RUNTIME_DIR isolation leaves default PID_FILE untouched');
+
 printf('test_supervisor.uc: %d assertions passed\n', passed);

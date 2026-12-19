@@ -35,7 +35,7 @@ function get_cfg() {
 		uci_confdir: uci_confdir,
 		uci_savedir: uci_savedir,
 		state_file: state_file,
-		runtime_cache_file: ov.runtime_cache_file ?? getenv('NIMBUS_CACHE_FILE') ?? (fs.dirname(state_file) + '/' + common.CACHE_DB_NAME),
+		runtime_cache_file: ov.runtime_cache_file ?? getenv('NIMBUS_CACHE_FILE') ?? common.run_path(fs.dirname(state_file), common.RUNTIME_CACHE_FILE),
 		persist_cache_file: ov.persist_cache_file ?? getenv('NIMBUS_PERSIST_CACHE_FILE') ?? common.PERSIST_CACHE_FILE,
 		config_file: ov.config_file ?? getenv('NIMBUS_CONFIG_FILE') ?? common.CONFIG_FILE,
 		rules_file: ov.rules_file ?? getenv('NIMBUS_RULES_FILE') ?? common.RULES_NFT_FILE,

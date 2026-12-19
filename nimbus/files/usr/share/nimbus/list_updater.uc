@@ -433,7 +433,7 @@ function find_rules_using_list(uci_cfg, list_id) {
 function resolve_access_cache_path(opts) {
 	let options = opts || {};
 	return options.access_cache_file ||
-		(options.state_file ? (fs.dirname(options.state_file) + '/access_cache.json') : (common.RUN_DIR + '/access_cache.json'));
+		(options.state_file ? common.run_path(fs.dirname(options.state_file), common.ACCESS_CACHE_FILE) : common.ACCESS_CACHE_FILE);
 }
 
 function compute_dnsmasq_bin_sig(opts) {

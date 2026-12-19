@@ -1570,9 +1570,9 @@ function apply_rules(opts) {
 	let out_path = base_opts.output_path || common.RULES_NFT_FILE;
 	let run_dir = fs.dirname(out_path);
 	let list_sets_path = base_opts.list_sets_file || base_opts.list_sets_path ||
-		((run_dir && run_dir != '.') ? (run_dir + '/list_sets.nft') : null);
+		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
 	let wan_sets_path = base_opts.wan_sets_file || base_opts.wan_sets_path ||
-		((run_dir && run_dir != '.') ? (run_dir + '/wan_sets.nft') : null);
+		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);
 
 	if (base_opts.dry_run === true) {
 		let script = generate_rules(base_opts);
@@ -1797,9 +1797,9 @@ function apply_emergency_lockdown(opts) {
 	if (!options.check_only) {
 		let run_dir = fs.dirname(out_path);
 		let list_sets_path = options.list_sets_file || options.list_sets_path ||
-			((run_dir && run_dir != '.') ? (run_dir + '/list_sets.nft') : null);
+			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
 		let wan_sets_path = options.wan_sets_file || options.wan_sets_path ||
-			((run_dir && run_dir != '.') ? (run_dir + '/wan_sets.nft') : null);
+			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);
 		if (list_sets_path != null)
 			fs.unlink(list_sets_path);
 		if (wan_sets_path != null)

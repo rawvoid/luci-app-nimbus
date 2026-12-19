@@ -5,7 +5,6 @@ import * as common from 'common';
 import * as net from 'network';
 
 const DEFAULT_IP_BIN = '/sbin/ip';
-const SYSCTL_BACKUP_FILE = '/var/run/nimbus/sysctl_backup.json';
 const UDP_BUF_MIN_BYTES = 4194304;
 const CMD_TIMEOUT_MS = 5000;
 
@@ -150,7 +149,7 @@ function tune_udp_buffers(opts) {
 function apply_side_sysctls(lan_ifaces, opts) {
 	let options = opts || {};
 	let proc_root = options.proc_sys_root || '/proc/sys';
-	let backup_path = options.sysctl_backup_path || SYSCTL_BACKUP_FILE;
+	let backup_path = options.sysctl_backup_path || common.SYSCTL_BACKUP_FILE;
 
 	let lan_devs = [];
 	if (type(lan_ifaces) == 'array') {
@@ -210,7 +209,7 @@ function apply_side_sysctls(lan_ifaces, opts) {
 function restore_side_sysctls(opts) {
 	let options = opts || {};
 	let proc_root = options.proc_sys_root || '/proc/sys';
-	let backup_path = options.sysctl_backup_path || SYSCTL_BACKUP_FILE;
+	let backup_path = options.sysctl_backup_path || common.SYSCTL_BACKUP_FILE;
 	let backup = common.read_json(backup_path);
 
 	if (type(backup) != 'object')
@@ -461,7 +460,6 @@ const apply_routes = setup_routes;
 const teardown_routes = cleanup_routes;
 
 export {
-	SYSCTL_BACKUP_FILE,
 	parse_route_params,
 	tune_udp_buffers,
 	apply_side_sysctls,

@@ -33,8 +33,10 @@ function env_int(name, fallback) {
 }
 
 function get_runtime_paths() {
-	let work_dir = getenv('NIMBUS_WORK_DIR') || common.RUN_DIR;
-	let runtime_dir = getenv('NIMBUS_RUNTIME_DIR') || work_dir;
+	let env_work = common.normalize_dir(getenv('NIMBUS_WORK_DIR'));
+	let env_runtime = common.normalize_dir(getenv('NIMBUS_RUNTIME_DIR'));
+	let runtime_dir = env_runtime || env_work || common.RUN_DIR;
+	let work_dir = env_work || runtime_dir;
 	let raw_nftset_env = getenv('NIMBUS_DNSMASQ_HAS_NFTSET');
 	let nftset_override = (raw_nftset_env == '1') ? true : ((raw_nftset_env == '0') ? false : null);
 
@@ -46,22 +48,25 @@ function get_runtime_paths() {
 		profile_path: getenv('NIMBUS_PROFILE_PATH') || null,
 		composers_dir: getenv('NIMBUS_COMPOSERS_DIR') || common.COMPOSERS_DIR,
 		profiles_dir: getenv('NIMBUS_PROFILES_DIR') || common.PROFILES_DIR,
-		config_file: getenv('NIMBUS_CONFIG_FILE') || common.CONFIG_FILE,
+		config_file: getenv('NIMBUS_CONFIG_FILE') || common.run_path(runtime_dir, common.CONFIG_FILE),
 		work_dir: work_dir,
 		runtime_dir: runtime_dir,
-		runtime_cache_file: getenv('NIMBUS_CACHE_FILE') || (work_dir + '/' + common.CACHE_DB_NAME),
+		runtime_cache_file: getenv('NIMBUS_CACHE_FILE') || common.run_path(work_dir, common.RUNTIME_CACHE_FILE),
 		persist_cache_file: getenv('NIMBUS_PERSIST_CACHE_FILE') || common.PERSIST_CACHE_FILE,
-		core_stamp_file: getenv('NIMBUS_CORE_STAMP_FILE') || (runtime_dir + '/core.stamp'),
-		pid_file: getenv('NIMBUS_PID_FILE') || common.PID_FILE,
-		state_file: getenv('NIMBUS_STATE_FILE') || common.STATE_FILE,
-		lock_file: getenv('NIMBUS_LOCK_FILE') || common.LOCK_FILE,
-		rules_file: getenv('NIMBUS_RULES_FILE') || common.RULES_NFT_FILE,
-		list_sets_file: getenv('NIMBUS_LIST_SETS_FILE') || (runtime_dir + '/list_sets.nft'),
-		wan_sets_file: getenv('NIMBUS_WAN_SETS_FILE') || (runtime_dir + '/wan_sets.nft'),
+		core_stamp_file: getenv('NIMBUS_CORE_STAMP_FILE') || common.run_path(runtime_dir, common.CORE_STAMP_FILE),
+		pid_file: getenv('NIMBUS_PID_FILE') || common.run_path(runtime_dir, common.PID_FILE),
+		state_file: getenv('NIMBUS_STATE_FILE') || common.run_path(runtime_dir, common.STATE_FILE),
+		lock_file: getenv('NIMBUS_LOCK_FILE') || common.run_path(runtime_dir, common.LOCK_FILE),
+		rules_file: getenv('NIMBUS_RULES_FILE') || common.run_path(runtime_dir, common.RULES_NFT_FILE),
+		list_sets_file: getenv('NIMBUS_LIST_SETS_FILE') || common.run_path(runtime_dir, common.LIST_SETS_NFT_FILE),
+		wan_sets_file: getenv('NIMBUS_WAN_SETS_FILE') || common.run_path(runtime_dir, common.WAN_SETS_NFT_FILE),
+		route_state_path: common.run_path(runtime_dir, common.ROUTE_STATE_FILE),
+		sysctl_backup_path: common.run_path(runtime_dir, common.SYSCTL_BACKUP_FILE),
 		log_file: getenv('NIMBUS_LOG_FILE') || common.LOG_FILE,
 		check_dir: getenv('NIMBUS_CHECK_DIR') || common.CHECK_DIR,
 		dns_backup_file: getenv('NIMBUS_DNS_BACKUP_FILE') || common.DNS_BACKUP_FILE,
-		acl_conf_dir: getenv('NIMBUS_ACL_CONF_DIR') || (runtime_dir != common.RUN_DIR ? (runtime_dir + '/dnsmasq.d') : null),
+		acl_conf_dir: getenv('NIMBUS_ACL_CONF_DIR') ||
+			((runtime_dir != common.RUN_DIR) ? ((runtime_dir == '/' ? '' : runtime_dir) + '/dnsmasq.d') : null),
 		dnsmasq_bin: getenv('NIMBUS_DNSMASQ_BIN') || null,
 		dnsmasq_init: getenv('NIMBUS_DNSMASQ_INIT') || null,
 		dnsmasq_has_nftset: nftset_override,
@@ -80,6 +85,17 @@ function get_runtime_paths() {
 		skip_hotplug_reload: (getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') == '1' || (getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') != '0' && getenv('NIMBUS_SKIP_ROUTES') == '1')),
 		skip_dns_reload: (getenv('NIMBUS_SKIP_DNS_RELOAD') == '1' || getenv('NIMBUS_SKIP_ROUTES') == '1'),
 		skip_cron_sync: (getenv('NIMBUS_SKIP_CRON_SYNC') == '1' || (getenv('NIMBUS_SKIP_CRON_SYNC') != '0' && !getenv('NIMBUS_CRONTAB_FILE') && getenv('NIMBUS_SKIP_ROUTES') == '1'))
+	};
+}
+
+function make_route_opts(uci_cfg, paths, extra) {
+	return {
+		uci: uci_cfg,
+		uci_confdir: paths.uci_confdir,
+		uci_savedir: paths.uci_savedir,
+		route_state_path: paths.route_state_path,
+		sysctl_backup_path: paths.sysctl_backup_path,
+		...(extra || {})
 	};
 }
 
@@ -606,13 +622,8 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			}
 		}
 
-		if (!paths.skip_routes) {
-			route.cleanup_routes({
-				uci: uci_cfg,
-				uci_confdir: paths.uci_confdir,
-				uci_savedir: paths.uci_savedir
-			});
-		}
+		if (!paths.skip_routes)
+			route.cleanup_routes(make_route_opts(uci_cfg, paths));
 
 		if (lockdown_ok && !is_waiting && uci_cfg?.dns?.mode == 'dnsmasq_singbox') {
 			let dns_warn = 'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq';
@@ -670,13 +681,8 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				push(warnings, del_warn);
 		}
 
-		if (!paths.skip_routes) {
-			route.cleanup_routes({
-				uci: uci_cfg,
-				uci_confdir: paths.uci_confdir,
-				uci_savedir: paths.uci_savedir
-			});
-		}
+		if (!paths.skip_routes)
+			route.cleanup_routes(make_route_opts(uci_cfg, paths));
 
 		let dns_res = maybe_restore_dns(paths);
 		if (type(dns_res) == 'object' && dns_res.ok === false) {
@@ -866,12 +872,7 @@ function cmd_prepare_start(paths, mode) {
 
 	// Always set up policy routes BEFORE applying nftables rules so marked UDP has zero leak window
 	if (!paths.skip_routes) {
-		let rt_res = route.setup_routes({
-			uci: uci_cfg,
-			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir,
-			net_ctx: net_ctx
-		});
+		let rt_res = route.setup_routes(make_route_opts(uci_cfg, paths, { net_ctx: net_ctx }));
 		if (!rt_res.ok) {
 			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
 			common.release_lock(lock_fh);
@@ -1090,13 +1091,8 @@ function cmd_stop(paths) {
 		had_error = true;
 	}
 
-	if (!paths.skip_routes) {
-		route.cleanup_routes({
-			uci: uci_cfg,
-			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir
-		});
-	}
+	if (!paths.skip_routes)
+		route.cleanup_routes(make_route_opts(uci_cfg, paths));
 
 	let dns_res = maybe_restore_dns(paths);
 	if (type(dns_res) == 'object' && dns_res.ok === false) {
@@ -1272,13 +1268,10 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	if (!need_full_reload && st.state == 'running' && !paths.skip_routes) {
-		route.ensure_routes({
-			uci: uci_cfg,
-			uci_confdir: paths.uci_confdir,
-			uci_savedir: paths.uci_savedir,
+		route.ensure_routes(make_route_opts(uci_cfg, paths, {
 			topology: live_topology,
 			net_ctx: live_net_ctx
-		});
+		}));
 	}
 
 	if (!need_full_reload && st.state == 'running' && hotplug_action != 'ifdown') {

@@ -3,10 +3,10 @@
 import * as fs from 'fs';
 import * as uci from 'uci';
 
+// Runtime paths (/var/run/nimbus)
 const RUN_DIR = '/var/run/nimbus';
 const STATE_FILE = '/var/run/nimbus/state.json';
 const CONFIG_FILE = '/var/run/nimbus/config.json';
-const CONFIG_TMP_FILE = '/var/run/nimbus/config.json.tmp';
 const PID_FILE = '/var/run/nimbus/sing-box.pid';
 const LOCK_FILE = '/var/run/nimbus/nimbus.lock';
 const CORE_STAMP_FILE = '/var/run/nimbus/core.stamp';
@@ -14,9 +14,12 @@ const RULES_NFT_FILE = '/var/run/nimbus/rules.nft';
 const LIST_SETS_NFT_FILE = '/var/run/nimbus/list_sets.nft';
 const WAN_SETS_NFT_FILE = '/var/run/nimbus/wan_sets.nft';
 const ROUTE_STATE_FILE = '/var/run/nimbus/route_state.json';
+const SYSCTL_BACKUP_FILE = '/var/run/nimbus/sysctl_backup.json';
+const ACCESS_CACHE_FILE = '/var/run/nimbus/access_cache.json';
 const CORE_TASK_FILE = '/var/run/nimbus/core_task.json';
-const LOG_FILE = '/var/log/nimbus.log';
+const RUNTIME_CACHE_FILE = '/var/run/nimbus/cache.db';
 
+// Persistent paths (/etc/nimbus)
 const ETC_DIR = '/etc/nimbus';
 const COMPOSERS_DIR = '/etc/nimbus/composers';
 const PROFILES_DIR = '/etc/nimbus/profiles';
@@ -24,19 +27,26 @@ const LISTS_DIR = '/etc/nimbus/lists';
 const LOCAL_LISTS_DIR = '/etc/nimbus/lists/local';
 const CACHE_LISTS_DIR = '/etc/nimbus/lists/cache';
 const BIN_DIR = '/etc/nimbus/bin';
-const CORE_STABLE_NAME = 'sing-box-stable';
-const CORE_PRERELEASE_NAME = 'sing-box-prerelease';
-const SYSTEM_CORE_DIRS = [ '/usr/bin', '/usr/sbin', '/usr/local/bin', '/bin' ];
 const DNS_BACKUP_FILE = '/etc/nimbus/dns_backup.json';
-const CACHE_DB_NAME = 'cache.db';
 const PERSIST_CACHE_FILE = '/etc/nimbus/cache.db';
-const DNSMASQ_ACL_FILENAME = '99-nimbus-acl.conf';
-const CRONTABS_ROOT = '/etc/crontabs/root';
 
+// Temporary paths (/tmp)
 const CHECK_DIR = '/tmp/nimbus-check-dir';
 const UPLOAD_PROFILE_PATH = '/tmp/nimbus-upload.json';
 const UPLOAD_LIST_PATH = '/tmp/nimbus-upload.txt';
 const UPLOAD_BIN_PATH = '/tmp/nimbus-upload.bin';
+
+// System paths
+const LOG_FILE = '/var/log/nimbus.log';
+const CRONTABS_ROOT = '/etc/crontabs/root';
+const GROUP_FILE = '/etc/group';
+const SYSTEM_CORE_DIRS = [ '/usr/bin', '/usr/sbin', '/usr/local/bin', '/bin' ];
+
+// Bare filenames
+const CACHE_DB_NAME = 'cache.db';
+const CORE_STABLE_NAME = 'sing-box-stable';
+const CORE_PRERELEASE_NAME = 'sing-box-prerelease';
+const DNSMASQ_ACL_FILENAME = '99-nimbus-acl.conf';
 
 const MAX_DIRECT_TEXT_BYTES = 262144;
 const LOG_HIGH_BYTES = 524288;
@@ -44,7 +54,6 @@ const LOG_KEEP_BYTES = 262144;
 
 const TABLE_NAME = 'inet nimbus';
 const NIMBUS_GROUP = 'nimbus';
-const GROUP_FILE = '/etc/group';
 const LIST_MIN_PREFIX_V4 = 8;
 const LIST_MIN_PREFIX_V6 = 16;
 const MAX_ACL_DOMAINS = 50000;
@@ -348,10 +357,28 @@ function release_lock(fh) {
 	fh.close();
 }
 
+function normalize_dir(raw) {
+	if (type(raw) != 'string')
+		return null;
+	let s = trim(raw);
+	if (length(s) == 0)
+		return null;
+	let d = replace(s, /\/+$/, '');
+	return (length(d) > 0) ? d : '/';
+}
+
+function run_path(dir, default_file) {
+	let d = normalize_dir(dir);
+	if (d == null)
+		return default_file;
+	let base = fs.basename(default_file);
+	return (d == '/') ? ('/' + base) : (d + '/' + base);
+}
+
 function resolve_lock_path(opts) {
 	let options = opts || {};
 	return options.lock_file ||
-		(options.state_file ? fs.dirname(options.state_file) + '/nimbus.lock' : LOCK_FILE);
+		(options.state_file ? run_path(fs.dirname(options.state_file), LOCK_FILE) : LOCK_FILE);
 }
 
 function merge_meta_updates(existing_meta, updates) {
@@ -1456,7 +1483,6 @@ export {
 	RUN_DIR,
 	STATE_FILE,
 	CONFIG_FILE,
-	CONFIG_TMP_FILE,
 	PID_FILE,
 	LOCK_FILE,
 	CORE_STAMP_FILE,
@@ -1464,7 +1490,10 @@ export {
 	LIST_SETS_NFT_FILE,
 	WAN_SETS_NFT_FILE,
 	ROUTE_STATE_FILE,
+	SYSCTL_BACKUP_FILE,
+	ACCESS_CACHE_FILE,
 	CORE_TASK_FILE,
+	RUNTIME_CACHE_FILE,
 	LOG_FILE,
 	ETC_DIR,
 	COMPOSERS_DIR,
@@ -1534,6 +1563,8 @@ export {
 	fast_hash_hex,
 	acquire_lock,
 	release_lock,
+	normalize_dir,
+	run_path,
 	resolve_lock_path,
 	merge_meta_updates,
 	read_state,

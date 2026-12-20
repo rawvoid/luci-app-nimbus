@@ -245,7 +245,7 @@ Stage 1: Lint & Unit Tests (每次提交运行: .github/workflows/ci.yml)
   └── Job B [scripts/verify-local.sh -> openwrt/rootfs:*-openwrt-25.12 离线容器]:
         ├── 下载并校验真实 sing-box (linux-*-musl) 对合成配置执行 `sing-box check -c <out> -D /tmp/nimbus-check-dir`
         ├── 执行 `nft -c -f` 校验双态 nftables 规则语法
-        ├── ucode -S -c -o /dev/null（独立脚本）与 ucode -S -L ... -e "import ..."（ES 模块全量语法校验）
+        ├── ucode -S -L ... -c -o /dev/null（独立脚本与测试）与 ucode -S -L ... -e "import ..."（ES 模块全量语法校验）
         └── tests/run_tests.sh (全量单元测试套件)
        │
        ▼

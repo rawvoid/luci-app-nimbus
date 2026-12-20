@@ -496,7 +496,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 #### Step 2：日志与防环路标记
 - **日志覆写**：设置 `cfg.log = { ...(cfg.log || {}), disabled: false, level: uci.global.log_level, output: "/var/log/nimbus.log", timestamp: true }`（显式确保 `disabled: false`）。
 - **防环路标记与全配置 `routing_mark` 静态安全审查**：
-  - 使用 `ucode` 内置函数 `int(uci.proxy.outbound_mark, 16)` 解析 UCI `outbound_mark` 与 `proxy_mark`（严禁使用不存在的 `parseInt()`，并校验 `!isnan(...)`）。
+  - 使用 `ucode` 内置函数 `int(uci.proxy.outbound_mark, 16)` 解析 UCI `outbound_mark` 与 `proxy_mark`（严禁使用不存在的 `parseInt()`，并校验 `!common.isnan(...)`）。
   - 若 `cfg.route.default_mark` 已有非零整数值，校验其不得等于 `proxy_mark`（碰撞时立即中止并报校验错）；否则尊重原值作为 `effective_outbound_mark` 同步给 `nft_manager.uc`；若未设则写入 `cfg.route.default_mark = int(uci.proxy.outbound_mark, 16)`。
   - 遍历 `cfg.outbounds`、`cfg.endpoints`、`cfg.dns.servers`、`cfg.http_clients`、`cfg.ntp` 与 `cfg.certificate_providers` 中显式设置的 `routing_mark`：
     - 若任意对象设置 `routing_mark == proxy_mark`（即使开启 `meta skgid` 仍会命中内核 `ip rule fwmark $PROXY_MARK lookup $ROUTE_TABLE` 触发策略路由硬自环），立即中止合成并返回 `E_VALIDATE_FAILED`；

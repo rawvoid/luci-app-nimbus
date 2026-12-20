@@ -14,7 +14,7 @@ PO_ROOT="${1:-${SCRIPT_DIR}/../luci-app-nimbus/po}"
 if command -v msgfmt >/dev/null 2>&1; then
     find "$PO_ROOT" -type f -name '*.po' | sort | while IFS= read -r f; do
         [ -n "$f" ] || continue
-        msgfmt --check -o /dev/null "$f"
+        msgfmt --check -o /dev/null "$f" </dev/null
     done
 else
     printf 'Warning: msgfmt not found, skipping .po syntax check\n' >&2

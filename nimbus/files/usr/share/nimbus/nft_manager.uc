@@ -1686,6 +1686,8 @@ function build_static_guard_rules() {
 		'\t\tct status dnat return',
 		'\t\tct direction reply return',
 		'\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return',
+		'\t\tmeta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset',
+		'\t\tmeta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited',
 		'\t\tip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return',
 		'\t\tip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return',
 		'\t\tmeta l4proto tcp counter name "lockdown_dropped" reject with tcp reset',

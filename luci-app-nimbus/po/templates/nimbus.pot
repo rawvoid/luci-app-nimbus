@@ -1718,6 +1718,12 @@ msgstr ""
 msgid "DNS mode is set to \"dnsmasq_singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
 msgstr ""
 
+msgid "Router Outbound Notice:"
+msgstr ""
+
+msgid "Router outbound proxy is enabled, so router-initiated traffic matching proxy rules remains blocked to prevent IP leaks. Click \"Stop\" to restore direct router outbound access (for core or subscription updates)."
+msgstr ""
+
 msgid "Last Error:"
 msgstr ""
 

@@ -420,8 +420,6 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			if (index(warnings, w) < 0)
 				push(warnings, w);
 		}
-	} else if (!is_waiting && type(old_state.warnings) == 'array') {
-		warnings = [ ...old_state.warnings ];
 	}
 
 	if (is_waiting)
@@ -515,11 +513,28 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		);
 
 		if (keep_in_place) {
-			let eff_dns_mode = old_state?.effective?.dns_mode || uci_cfg?.dns?.mode;
-			if (eff_dns_mode == 'dnsmasq_singbox') {
+			if (type(extra.warnings) != 'array' && type(old_state.warnings) == 'array') {
+				for (let w in old_state.warnings) {
+					if (index(warnings, w) < 0)
+						push(warnings, w);
+				}
+			}
+			let live_eff = (type(old_state.effective) == 'object')
+				? { ...old_state.effective }
+				: { ...next_effective };
+			if (type(live_eff.dns_mode) != 'string' || length(live_eff.dns_mode) == 0)
+				live_eff.dns_mode = uci_cfg?.dns?.mode || 'none';
+			if (type(live_eff.proxy_local) != 'bool')
+				live_eff.proxy_local = common.is_proxy_local(uci_cfg);
+			if (live_eff.dns_mode == 'dnsmasq_singbox') {
 				let dns_warn = 'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq';
 				if (index(warnings, dns_warn) < 0)
 					push(warnings, dns_warn);
+			}
+			if (live_eff.proxy_local) {
+				let pl_warn = 'LOCKDOWN active while global.proxy_local="1": router-local proxied outbound traffic is blocked to prevent IP leaks; stop service to restore direct router outbound';
+				if (index(warnings, pl_warn) < 0)
+					push(warnings, pl_warn);
 			}
 			let live_topo = (old_state.topology == 'side' || old_state.topology == 'main')
 				? old_state.topology
@@ -529,7 +544,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				state: 'lockdown',
 				static_guard: false,
 				topology: live_topo,
-				effective: (type(old_state.effective) == 'object') ? old_state.effective : next_effective,
+				effective: live_eff,
 				access: old_state.access || default_access_summary(uci_cfg, old_state.access),
 				dom_rule_sigs: (type(old_state.dom_rule_sigs) == 'object') ? old_state.dom_rule_sigs : {},
 				warnings: warnings,

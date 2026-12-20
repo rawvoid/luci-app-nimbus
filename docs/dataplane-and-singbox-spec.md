@@ -329,7 +329,7 @@ table inet nimbus {
 
 仅当尚无健康运行表且 `fail_open == '0'`（`S18` 开机前置空档、`waiting` 等待上游 DNS、非运行态启动失败、或主表意外缺失且重放失败）时，原子加载以下零外部依赖的极简静态护栏（`static_guard=true`）：
 - **`input_guard_dns`**：仅拦截非回环（`iifname != "lo"`）且非回包（`ct direction != reply`）的 `TCP/UDP 53` DNS 查询，彻底杜绝 LAN 经 `dnsmasq` 泄漏 DNS 至运营商；同时始终放行路由器 SSH/LuCI/DHCP 管理流量与本机 `lo` 解析（使路由器自身可在线下载内核/订阅自救，无需篡改 `/etc/config/dhcp`）。
-- **`forward_guard`**：放行回包/DNAT、ICMPv6 NDP/基础差错及私网段（IPv6 仅放行 `fd00::/8` ULA，排除 `fc00::/18` Fake-IP），其余公网转发全部立即 `reject`（TCP 发 `tcp reset`，其余发 `icmpx type admin-prohibited`）。
+- **`forward_guard`**：放行回包/DNAT、ICMPv6 NDP/基础差错后，先拒止所有经转发链路由的 `TCP/UDP 53` DNS（一并阻断双层 NAT 下 LAN 手工指向上级光猫/主路由私网 IP 的 DNS 泄漏），再放行私网段（IPv6 仅放行 `fd00::/8` ULA，排除 `fc00::/18` Fake-IP），其余公网转发全部立即 `reject`（TCP 发 `tcp reset`，其余发 `icmpx type admin-prohibited`）。
 
 ```nft
 table inet nimbus
@@ -351,6 +351,8 @@ table inet nimbus {
         ct status dnat return
         ct direction reply return
         meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return
+        meta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset
+        meta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited
         ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
         ip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return
         meta l4proto tcp counter name "lockdown_dropped" reject with tcp reset

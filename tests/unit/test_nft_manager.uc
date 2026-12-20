@@ -269,6 +269,11 @@ let sg_check = nft.apply_static_guard({
 });
 let sg_in = extract_chain(sg_check.rules, 'input_guard_dns');
 let sg_fwd = extract_chain(sg_check.rules, 'forward_guard');
+let sg_fwd_icmp6 = index(sg_fwd, 'meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
+let sg_fwd_dns_tcp = index(sg_fwd, 'meta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset');
+let sg_fwd_dns_udp = index(sg_fwd, 'meta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited');
+let sg_fwd_rfc1918 = index(sg_fwd, 'ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return');
+let sg_fwd_v6_priv = index(sg_fwd, 'ip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return');
 check(sg_check.ok === true && sg_check.static_guard === true &&
 	index(sg_check.rules, 'counter lockdown_dropped {}') >= 0 &&
 	index(sg_in, 'type filter hook input priority filter - 1; policy accept;') >= 0 &&
@@ -277,12 +282,15 @@ check(sg_check.ok === true && sg_check.static_guard === true &&
 	index(sg_in, 'meta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset') >= 0 &&
 	index(sg_in, 'meta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited') >= 0 &&
 	index(sg_fwd, 'type filter hook forward priority filter - 1; policy accept;') >= 0 &&
-	index(sg_fwd, 'ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return') >= 0 &&
-	index(sg_fwd, 'ip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return') >= 0 &&
+	sg_fwd_icmp6 >= 0 &&
+	sg_fwd_dns_tcp > sg_fwd_icmp6 &&
+	sg_fwd_dns_udp > sg_fwd_dns_tcp &&
+	sg_fwd_rfc1918 > sg_fwd_dns_udp &&
+	sg_fwd_v6_priv > sg_fwd_rfc1918 &&
 	index(sg_fwd, 'fc00::/7') < 0 &&
 	index(sg_fwd, 'meta l4proto tcp counter name "lockdown_dropped" reject with tcp reset') >= 0 &&
 	index(sg_fwd, 'counter name "lockdown_dropped" reject with icmpx type admin-prohibited') >= 0,
-	'static guard passes nft -c -f, blocks non-lo DNS:53 and public forwarding (excluding fc00::/18 Fake-IP), and preserves router management/lo');
+	'static guard passes nft -c -f, blocks non-lo and forwarded DNS:53 before private returns, blocks public forwarding (excluding fc00::/18 Fake-IP), and preserves router management/lo');
 
 let sg_live = nft.apply_static_guard({
 	nft_bin: nft_bin,

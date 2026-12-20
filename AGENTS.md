@@ -75,7 +75,7 @@
    - `fail_open` 默认为 `'0'`。只要 `global.enabled='1'`，全程遵守零 IP 泄漏与零 DNS 泄漏基线（严格防 DNS 泄漏需开启 `dns.mode='dnsmasq_singbox'`）：
      - **在线重载预检失败**：拒绝无效新配置，保留健康的旧 `sing-box`、旧规则表与旧 `dnsmasq` 继续运行并报错，严禁杀健康进程制造断网；
      - **运行期崩溃耗尽重试**：原地保表锁定（保留已生效的 `tproxy_redirect` 表、`table 100` 路由与 `dnsmasq`，`static_guard=false`），零切换间隙阻断代理流量且保留直连分流与路由器管理；
-     - **开机前置空档（`/etc/init.d/nimbus-guard`，`START=18`）、`waiting` 等待上游或非运行态启动失败**：加载极简静态护栏（`static_guard=true`，`input_guard_dns` 仅拦截非 `lo` 端口 `53` + `forward_guard` 阻断公网转发），既阻断 LAN IP/DNS 泄漏，又始终放行路由器 SSH/LuCI 管理与本机 `lo` 自救解析。
+     - **开机前置空档（`/etc/init.d/nimbus-guard`，`START=18`）、`waiting` 等待上游或非运行态启动失败**：加载极简静态护栏（`static_guard=true`，`input_guard_dns` 拦截非 `lo` 端口 `53` + `forward_guard` 拦截转发端口 `53` 并阻断公网转发），既阻断 LAN IP/DNS 泄漏（含双层 NAT 指向上级私网路由的 DNS），又始终放行路由器 SSH/LuCI 管理与本机 `lo` 自救解析。
    - 用户手动停止服务时，干净卸载防火墙表、清理策略路由、还原 `dnsmasq` 并转入 `stopped`。
 
 ---

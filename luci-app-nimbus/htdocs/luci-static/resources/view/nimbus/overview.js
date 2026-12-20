@@ -284,7 +284,9 @@ return view.extend({
 			var nodes = [];
 			var eff = st.effective || {};
 			var isStaticGuard = (st.static_guard === true);
-			var isLockdownDns = (st.state === 'lockdown' && !isStaticGuard && eff.dns_mode === 'dnsmasq_singbox');
+			var isInPlaceLockdown = (st.state === 'lockdown' && !isStaticGuard);
+			var isLockdownDns = (isInPlaceLockdown && eff.dns_mode === 'dnsmasq_singbox');
+			var isLockdownProxyLocal = (isInPlaceLockdown && eff.proxy_local === true);
 			var isWaiting = (st.state === 'waiting');
 			var logsUrl = L.url('admin', 'services', 'nimbus', 'logs');
 
@@ -331,6 +333,13 @@ return view.extend({
 						E('span', {}, _('DNS mode is set to "dnsmasq_singbox", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click "Stop" to restore dnsmasq.'))
 					]));
 				}
+				if (isLockdownProxyLocal) {
+					lockChildren.push(E('p', {}, [
+						E('strong', {}, _('Router Outbound Notice:')),
+						' ',
+						E('span', {}, _('Router outbound proxy is enabled, so router-initiated traffic matching proxy rules remains blocked to prevent IP leaks. Click "Stop" to restore direct router outbound access (for core or subscription updates).'))
+					]));
+				}
 				nodes.push(E('div', { 'class': 'alert-message error' }, lockChildren));
 			}
 
@@ -356,6 +365,8 @@ return view.extend({
 
 			var extraWarnings = (st.warnings || []).filter(function(w) {
 				if (isLockdownDns && String(w).indexOf('LOCKDOWN active while dns.mode="dnsmasq_singbox"') >= 0)
+					return false;
+				if (isLockdownProxyLocal && String(w).indexOf('LOCKDOWN active while global.proxy_local="1"') >= 0)
 					return false;
 				if (isWaiting && String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
 					return false;

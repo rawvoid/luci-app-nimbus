@@ -1723,6 +1723,12 @@ msgstr "路由器本机 DNS 提示:"
 msgid "DNS mode is set to \"dnsmasq_singbox\", so dnsmasq remains pointed at 127.0.0.1 to prevent DNS leaks. The router itself cannot resolve external domains (for core or subscription updates) until you click \"Stop\" to restore dnsmasq."
 msgstr "当前 DNS 模式为 \"dnsmasq_singbox\"，为防止 DNS 泄漏，dnsmasq 仍指向 127.0.0.1。在锁定状态下路由器本机无法解析外部域名（无法从 GitHub 拉取内核或更新订阅），如需恢复网络解析请先点击“停止”以还原 dnsmasq。"
 
+msgid "Router Outbound Notice:"
+msgstr "路由器本机出站提示:"
+
+msgid "Router outbound proxy is enabled, so router-initiated traffic matching proxy rules remains blocked to prevent IP leaks. Click \"Stop\" to restore direct router outbound access (for core or subscription updates)."
+msgstr "已开启路由器本机代理，为防止 IP 泄漏，命中代理规则的路由器本机出站流量仍会被阻断。如需路由器直连联网（如拉取内核或更新订阅），请先点击“停止”以还原出站规则。"
+
 msgid "Last Error:"
 msgstr "最近错误:"
 

@@ -88,9 +88,7 @@ if [ -x /etc/init.d/rpcd ]; then
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 fi
 
-if [ -x /etc/init.d/nimbus ] && /etc/init.d/nimbus enabled >/dev/null 2>&1; then
-	[ -x /etc/init.d/nimbus-guard ] && /etc/init.d/nimbus-guard enable >/dev/null 2>&1 || true
-fi
+[ -x /etc/init.d/nimbus-guard ] && /etc/init.d/nimbus-guard enable >/dev/null 2>&1 || true
 
 if [ "$${PKG_UPGRADE:-0}" = "1" ] && [ -x /etc/init.d/nimbus ]; then
 	enabled=$$(uci -q get nimbus.global.enabled 2>/dev/null || echo 0)

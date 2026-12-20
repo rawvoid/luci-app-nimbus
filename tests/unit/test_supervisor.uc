@@ -263,8 +263,11 @@ check(st_lockdown.state == 'lockdown' &&
 	type(st_lockdown.last_error) == 'string' && index(st_lockdown.last_error, '3 retries exhausted') >= 0,
 	'fail_open=0 runtime crash exhaustion switches state.json to in-place lockdown (static_guard=false) with last_error');
 check(type(st_lockdown.warnings) == 'array' && length(st_lockdown.warnings) >= 1 &&
-	index(st_lockdown.warnings[0], 'dns.mode="dnsmasq_singbox"') >= 0,
-	'fail_open=0 in-place lockdown in dns.mode=dnsmasq_singbox records DNS lockdown recovery warning');
+	index(st_lockdown.warnings[0], 'dns.mode="dnsmasq_singbox"') >= 0 &&
+	length(filter(st_lockdown.warnings, (w) => index(w, 'LOCKDOWN active while global.proxy_local="1"') >= 0)) == 0 &&
+	st_lockdown.effective?.dns_mode == 'dnsmasq_singbox' &&
+	st_lockdown.effective?.proxy_local === false,
+	'fail_open=0 in-place lockdown freezes effective dns_mode/proxy_local and records DNS warning without proxy_local warning');
 check(fs.readfile(rules_file) == '# live tproxy_redirect table sentinel\n',
 	'fail_open=0 runtime crash exhaustion preserves existing tproxy_redirect rules.nft in-place without rewriting');
 check(st_lockdown.access?.v4_count == 3 && st_lockdown.access?.v6_count == 1,
@@ -465,7 +468,7 @@ check(st_sg.state == 'lockdown' &&
 	st_sg.static_guard === true &&
 	index(sg_rules, 'chain input_guard_dns {') >= 0 &&
 	index(sg_rules, 'chain forward_guard {') >= 0,
-	'Fail Handler loads 20-line static guard (input_guard_dns + forward_guard) with static_guard=true when no running table exists');
+	'Fail Handler loads static guard (input_guard_dns + forward_guard) with static_guard=true when no running table exists');
 
 let mock_nft_dead = work_dir + '/mock-nft-dead.sh';
 check(common.atomic_write(mock_nft_dead, '#!/bin/sh\necho "nft totally broken" >&2\nexit 1\n', 0755), 'write mock_nft_dead');
@@ -599,6 +602,7 @@ check(common.read_state(state_file)?.effective?.gomemlimit == '96MiB',
 	'state.json records updated effective.gomemlimit=96MiB');
 
 // Fail Handler preserves running proxy_local=1 + Fake-IP tproxy_redirect table in-place (zero leak for both LAN and router-local!)
+// and warns that router-local proxied outbound traffic stays blocked until stopped
 check(run_sup_cmd('--fail-handler', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
 	'--fail-handler transitions proxy_local=1 + Fake-IP service into in-place lockdown');
 let st_pl_lock = common.read_state(state_file);
@@ -607,8 +611,29 @@ check(st_pl_lock.state == 'lockdown' &&
 	st_pl_lock.static_guard === false &&
 	index(lock_rules_txt, 'chain output_tcp {') >= 0 &&
 	index(lock_rules_txt, 'fc00::/18') >= 0 &&
-	length(filter(st_pl_lock.warnings || [], (w) => index(w, 'LOCKDOWN active while global.proxy_local="1"') >= 0)) == 0,
-	'In-place lockdown keeps running output_tcp/Fake-IP rules intact without proxy_local gap warning');
+	length(filter(st_pl_lock.warnings || [], (w) => index(w, 'LOCKDOWN active while global.proxy_local="1": router-local proxied outbound traffic is blocked to prevent IP leaks; stop service to restore direct router outbound') >= 0)) == 1,
+	'In-place lockdown keeps running output_tcp/Fake-IP rules intact and records router-local outbound recovery warning');
+
+// Direct downgrade from in-place lockdown (which holds stale LOCKDOWN/runtime warnings) -> static_guard=true
+// MUST drop stale in-place warnings so static guard never emits contradictory router-local block warnings
+check(run_sup_cmd('--fail-handler', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
+	'--fail-handler downgrading from in-place lockdown enters static guard');
+let st_pl_sg = common.read_state(state_file);
+check(st_pl_sg.state == 'lockdown' &&
+	st_pl_sg.static_guard === true &&
+	length(st_pl_sg.warnings || []) == 0,
+	'Downgrading from in-place lockdown to static guard clears stale in-place warnings');
+
+// Direct fail_open=1 recovery from in-place lockdown also clears stale LOCKDOWN warnings
+check(common.write_state(st_pl_lock, state_file), 'restore in-place lockdown state with stale warnings');
+check(write_uci_nimbus('1', 'dnsmasq_singbox', '1'), 'enable fail_open=1 for stale warning cleanup check');
+check(run_sup_cmd('--fail-handler', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
+	'--fail-handler with fail_open=1 recovers from in-place lockdown');
+let st_fo_clear = common.read_state(state_file);
+check(st_fo_clear.state == 'stopped' &&
+	st_fo_clear.static_guard === false &&
+	length(st_fo_clear.warnings || []) == 0,
+	'fail_open=1 recovery from in-place lockdown clears stale in-place warnings');
 
 // --wait-exit exits immediately when PID file missing or dead
 fs.unlink(pid_file);
@@ -1783,11 +1808,17 @@ check(run_sup_isolated('--boot-guard', bg_env) == 0 && nft.table_exists({ nft_bi
 	'--boot-guard is a no-op when global.fail_open=1');
 
 let guard_init_txt = fs.readfile(repo_root + '/nimbus/files/etc/init.d/nimbus-guard') || '';
+let postinst_pos = index(makefile_text, 'define Package/nimbus/postinst');
+let postinst_tail = (postinst_pos >= 0) ? substr(makefile_text, postinst_pos) : '';
+let postinst_end = index(postinst_tail, '\nendef');
+let postinst_blk = (postinst_end >= 0) ? substr(postinst_tail, 0, postinst_end) : '';
 check(index(guard_init_txt, 'START=18') >= 0 &&
 	index(guard_init_txt, '/etc/init.d/nimbus enabled') >= 0 &&
 	index(guard_init_txt, '--boot-guard') >= 0 &&
-	index(makefile_text, '$(INSTALL_BIN) ./files/etc/init.d/nimbus-guard $(1)/etc/init.d/nimbus-guard') >= 0,
-	'init.d/nimbus-guard runs at START=18, checks nimbus enabled, calls --boot-guard, and is installed by Makefile');
+	index(makefile_text, '$(INSTALL_BIN) ./files/etc/init.d/nimbus-guard $(1)/etc/init.d/nimbus-guard') >= 0 &&
+	index(postinst_blk, '[ -x /etc/init.d/nimbus-guard ] && /etc/init.d/nimbus-guard enable >/dev/null 2>&1 || true') >= 0 &&
+	index(postinst_blk, '/etc/init.d/nimbus enabled') < 0,
+	'init.d/nimbus-guard runs at START=18, checks nimbus enabled, calls --boot-guard, and is installed & unconditionally enabled in Makefile postinst');
 
 // 25. Regression: live reload hitting enter_waiting_upstream() then failing on recheck_post build MUST NOT falsely preserve state=running (rc=13)
 let race_dir = work_dir + '/recheck_post_fail';

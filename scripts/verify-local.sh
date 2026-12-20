@@ -146,14 +146,14 @@ run_host_checks() {
     sh_count=0
     while IFS= read -r f; do
         [ -n "$f" ] || continue
-        shellcheck -s sh "$f"
+        shellcheck -s sh "$f" </dev/null
         sh_count=$((sh_count + 1))
     done < "$sh_list"
 
     init_count=0
     while IFS= read -r f; do
         [ -n "$f" ] || continue
-        shellcheck -s sh -e SC2034,SC1091 "$f"
+        shellcheck -s sh -e SC2034,SC1091 "$f" </dev/null
         init_count=$((init_count + 1))
     done < "$init_list"
     printf '[host] shellcheck passed (%d standard script(s), %d init.d script(s))\n' "$sh_count" "$init_count"
@@ -177,9 +177,9 @@ run_host_checks() {
         [ -n "$f" ] || continue
         [ -n "$json_tool" ] || die "JSON files found but neither jq nor python3 is installed"
         if [ "$json_tool" = "jq" ]; then
-            jq empty "$f"
+            jq empty "$f" </dev/null
         else
-            python3 -m json.tool "$f" >/dev/null
+            python3 -m json.tool "$f" </dev/null >/dev/null
         fi
         json_count=$((json_count + 1))
     done < "$json_list"
@@ -200,9 +200,9 @@ run_host_checks() {
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         require_cmd node
-        node --check "$f"
+        node --check "$f" </dev/null
         if [ "$has_eslint" -eq 1 ]; then
-            eslint "$f"
+            eslint "$f" </dev/null
         fi
         js_count=$((js_count + 1))
     done < "$js_list"
@@ -233,6 +233,9 @@ run_container_checks() {
         sh -eu -s <<'CONTAINER_EOF'
 printf '[container] sing-box version:\n'
 /usr/local/bin/sing-box version
+
+NIMBUS_SHARE="/work/nimbus/files/usr/share"
+NIMBUS_LIB="/work/nimbus/files/usr/share/nimbus"
 
 printf '[container] verifying baseline table inet nimbus probes (tproxy_redirect + static_guard) ...\n'
 cat << 'EOF' > /tmp/nimbus-probe-tproxy.nft
@@ -308,30 +311,7 @@ table inet nimbus {
 EOF
 nft -c -f /tmp/nimbus-probe-tproxy.nft
 
-cat << 'EOF' > /tmp/nimbus-probe-lockdown.nft
-table inet nimbus
-delete table inet nimbus
-table inet nimbus {
-    counter lockdown_dropped {}
-    chain input_guard_dns {
-        type filter hook input priority filter - 1; policy accept;
-        iifname "lo" return
-        ct direction reply return
-        meta l4proto tcp th dport 53 counter name "lockdown_dropped" reject with tcp reset
-        meta l4proto udp th dport 53 counter name "lockdown_dropped" reject with icmpx type admin-prohibited
-    }
-    chain forward_guard {
-        type filter hook forward priority filter - 1; policy accept;
-        ct status dnat return
-        ct direction reply return
-        meta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return
-        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
-        ip6 daddr { fd00::/8, fe80::/10, ff00::/8 } return
-        meta l4proto tcp counter name "lockdown_dropped" reject with tcp reset
-        counter name "lockdown_dropped" reject with icmpx type admin-prohibited
-    }
-}
-EOF
+ucode -S -L "$NIMBUS_LIB" -e "import * as nft from 'nft_manager'; print(nft.build_static_guard_rules());" > /tmp/nimbus-probe-lockdown.nft
 nft -c -f /tmp/nimbus-probe-lockdown.nft
 
 nft_fixture_count=0
@@ -340,14 +320,12 @@ if [ -d /work/tests/fixtures ]; then
     while IFS= read -r nft_file; do
         [ -n "$nft_file" ] || continue
         printf '[container] nft -c -f %s\n' "$nft_file"
-        nft -c -f "$nft_file"
+        nft -c -f "$nft_file" </dev/null
         nft_fixture_count=$((nft_fixture_count + 1))
     done < /tmp/nft_fixtures.txt
 fi
 printf '[container] nft checks passed (2 baseline probes, %d fixture(s))\n' "$nft_fixture_count"
 
-NIMBUS_SHARE="/work/nimbus/files/usr/share"
-NIMBUS_LIB="/work/nimbus/files/usr/share/nimbus"
 uc_mod_count=0
 uc_script_count=0
 

@@ -8,7 +8,7 @@
 function renderStateBadge(state) {
 	switch (state) {
 	case 'running':
-		return E('span', { 'class': 'label' }, _('Running'));
+		return E('span', { 'class': 'label success' }, _('Running'));
 	case 'preparing':
 		return E('span', { 'class': 'label notice' }, _('Preparing'));
 	case 'waiting':
@@ -16,7 +16,7 @@ function renderStateBadge(state) {
 	case 'lockdown':
 		return E('span', { 'class': 'label warning' }, _('Lockdown'));
 	default:
-		return E('em', {}, _('Stopped'));
+		return E('span', { 'class': 'label' }, _('Stopped'));
 	}
 }
 
@@ -189,7 +189,7 @@ return view.extend({
 				missing.push(E('li', {}, [
 					E('span', {}, _('Selected Composer configuration file is missing or not initialized.')),
 					' ',
-					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'config') }, _('Go to Config'))
+					E('a', { 'href': L.url('admin', 'services', 'nimbus', 'config') }, _('Go to Configurations'))
 				]));
 			}
 			return missing;
@@ -699,7 +699,7 @@ return view.extend({
 			if (apiInfo.no_secret)
 				flags.push(E('span', { 'class': 'label notice' }, _('No Secret Configured')));
 			if (apiInfo.has_secret)
-				flags.push(E('span', { 'class': 'label' }, _('Secret Protected')));
+				flags.push(E('span', { 'class': 'label success' }, _('Secret Protected')));
 
 			var buttons = [];
 			var canOpen = (kind === 'singbox')

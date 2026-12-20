@@ -25,8 +25,8 @@ msgstr "访问控制"
 msgid "Subscriptions"
 msgstr "订阅管理"
 
-msgid "Config"
-msgstr "配置"
+msgid "Configurations"
+msgstr "配置管理"
 
 msgid "Core"
 msgstr "内核"
@@ -247,7 +247,7 @@ msgstr "已同步"
 msgid "%d node sets · %d groups · %d standalone outbounds · %d rules"
 msgstr "%d 个节点集 · %d 个出站组 · %d 个独立出站 · %d 条规则"
 
-msgid "Back to Config List"
+msgid "Back to Configurations"
 msgstr "返回配置列表"
 
 msgid "Active"
@@ -282,6 +282,21 @@ msgstr "正在提取节点..."
 
 msgid "Extracted Nodes: %s"
 msgstr "已提取节点: %s"
+
+msgid "Groups Using Node Set: %s"
+msgstr "引用该节点集的出站组: %s"
+
+msgid "This node set is currently disabled, so its nodes are not injected into these outbound groups."
+msgstr "当前节点集已禁用，其节点不会被注入到以下出站组。"
+
+msgid "Referenced by %d outbound group(s)."
+msgstr "共被 %d 个出站组引用。"
+
+msgid "Reference Mode"
+msgstr "引用方式"
+
+msgid "Direct Reference"
+msgstr "直接引用"
 
 msgid "Composer draft exceeds the 256 KiB inline transfer limit."
 msgstr "编排草稿超过 256 KiB 直接传输上限。"
@@ -399,6 +414,9 @@ msgstr "提取规则"
 
 msgid "Used By Groups"
 msgstr "引用出站组"
+
+msgid "(+%d more)"
+msgstr "（另有 %d 项）"
 
 msgid "Actions"
 msgstr "操作"
@@ -1012,8 +1030,8 @@ msgstr "无效条目"
 msgid "Access Control Warnings:"
 msgstr "访问控制提示："
 
-msgid "Cron expression must have 5 valid fields (e.g. \"30 4 * * *\")."
-msgstr "Cron 表达式必须包含 5 个合法字段（例如 \"30 4 * * *\"）。"
+msgid "Cron expression must have 5 valid fields (e.g. \"30 3 * * *\")."
+msgstr "Cron 表达式必须包含 5 个合法字段（例如 \"30 3 * * *\"）。"
 
 msgid "dnsmasq-full Required for Domain Bypass / Proxy:"
 msgstr "域名直连 / 代理规则需要 dnsmasq-full："
@@ -1182,9 +1200,6 @@ msgstr "匹配目标"
 
 msgid "Status"
 msgstr "状态"
-
-msgid "Order & Actions"
-msgstr "优先级与操作"
 
 msgid "No traffic rules configured. All non-reserved traffic follows Default Unmatched Policy."
 msgstr "暂无流量规则，所有非保留地址流量均按“未命中流量默认策略”处理。"
@@ -1390,8 +1405,8 @@ msgstr "自动更新远程列表"
 msgid "Cron Schedule"
 msgstr "定时计划 (Cron)"
 
-msgid "Standard 5-field cron expression, e.g. 30 4 * * *."
-msgstr "标准 5 段 Cron 表达式，例如 30 4 * * *。"
+msgid "Standard 5-field cron expression, e.g. 30 3 * * *."
+msgstr "标准 5 段 Cron 表达式，例如 30 3 * * *。"
 
 msgid "Update All Remote Lists"
 msgstr "更新全部远程列表"
@@ -1528,7 +1543,7 @@ msgstr "可独立生效的订阅与本地配置"
 msgid "Complete sing-box JSON files with \"Allow as Active Config\" enabled. Manage or activate in:"
 msgstr "已启用“允许作为活动配置”的完整 sing-box JSON 文件，可直接启用或导入为编排配置，管理入口："
 
-msgid "Nimbus Configuration"
+msgid "Nimbus Configurations"
 msgstr "Nimbus 配置管理"
 
 msgid "Manage multiple sing-box Composer configurations and inspect standalone profiles. Editing any configuration never changes which configuration is currently active."
@@ -1756,8 +1771,8 @@ msgstr "尚未选择活动 sing-box 配置。"
 msgid "Selected Composer configuration file is missing or not initialized."
 msgstr "当前选中的编排配置文件缺失或尚未初始化。"
 
-msgid "Go to Config"
-msgstr "前往配置"
+msgid "Go to Configurations"
+msgstr "前往配置管理"
 
 msgid "None"
 msgstr "无"

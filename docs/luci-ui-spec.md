@@ -61,6 +61,7 @@ E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 ```
 
   - 非操作列 `<td>` 声明 `data-title` 以适配移动端折叠视图；空表占位行使用 `tr.tr.placeholder > td.td.center[colspan]`。
+  - 有序表格统一将排序列置于第一列（表头 `Order`，单元格 `td.td.nowrap` 放置 `↑` / `↓` `.btn.cbi-button.cbi-button-neutral`），不单独增设序号列，末列保持 `Actions`。
   - 数据列 `<td>` 优先使用行内元素（`<strong>`、`<span>`、`<code>`、`<small>`、`<em>`、`<a>`）与 `<br>`，或直接放置标准控件（如 `.cbi-checkbox`、排序 `<button>`），避免无意义的块级 `<div>` 嵌套。
 - **两列键值状态表**（如 `overview.js`）：可沿用 LuCI 官方状态页惯例，在 `.cbi-section` 内使用无表头的两列 `table.table`（`tr.tr` + `td.td.left`）。
 
@@ -89,7 +90,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 - **导航链接**：页面间跳转放入 `.cbi-section-descr`、`.alert-message` 或状态表实体值中作普通 `<a href>` 文本链接；独立外链动作按钮（如 Overview 中的 Dashboard 入口）使用 `.btn.cbi-button.cbi-button-apply`。
 - **告警、状态徽标与进度条**：
   - 告警框使用 `div.alert-message`（`.error` / `.warning` / `.notice`）。
-  - 状态标签使用 `.label`（正常/运行）、`.label.notice`（准备中/等待/信息）、`.label.warning`（`lockdown` / 警告）。
+  - 状态标签使用 `.label.success`（运行中/成功/受保护）、`.label.notice`（准备中/等待/信息）、`.label.warning`（`lockdown` / 警告）、`.label`（已停止/中性状态）。
   - 进度条使用 `.cbi-progressbar > div[style="width:<pct>%;"]`。
 
 ---
@@ -107,7 +108,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 | 工具栏内独立 `<select>` 被拉满整行 | Vantage `.vt-main select` 全局设为 `width: 100%` | 行内工具栏 `<select>` 可设 `width:auto;` |
 | 多行代码/JSON `<textarea>` 宽度受限 | Bootstrap 默认将通用 `<textarea>` 设为 `width: 210px`，Vantage 表单区域受 `--field-max`（`360px`）约束 | 代码/JSON/日志 `<textarea>` 使用 `.cbi-input-textarea` 并设 `width:100%;` |
 | `.cbi-value-field` 内纯文本/只读内容偏上不居中 | Vantage 仅对 `.cbi-value-field > div:not([class])` 启用 `min-height: var(--ctl-h); display: flex; align-items: center;` | 只读文本、行内元素组合及 `.control-group` 在 `.cbi-value-field` 内统一包一层无类 `<div>` |
-| `.label` 展示长文案时换行溢出边框且上下紧贴 | Vantage 将 `.label` 固定为 `height: 22px`（未设 `white-space: nowrap` 且无纵向外边距），Bootstrap 则强制 `white-space: nowrap` 并转为全大写 | `.label` 仅用于简短单行状态徽标；规则引用、备注列表等长文本改用 `<small>` 内行内元素（`<strong>`、`<span>`、`<em>`）配合 `<br>` 渲染 |
+| `.label` 展示长文案或多标签列表时换行溢出边框且撑宽列 | Vantage 将 `.label` 固定为 `height: 22px`（未设 `white-space: nowrap` 且无纵向外边距），Bootstrap 则强制 `white-space: nowrap` 并转为全大写 | `.label` 仅用于简短单行状态徽标；规则引用、出站组列表等改用 `<small>` 内行内元素（`<strong>`、`<span>`、`<em>`）渲染，条目较多时折叠为 `(+N more)` 链接配 `title` 与详情弹窗 |
 | `.cbi-section-descr` 仅剩 `(i)` 图标、悬停才显示说明 | Vantage `addIntroHelp()` 会将行内 `<button class="vt-help">` 插入为首子节点并在多行时以 `max-height: 1lh; overflow: hidden` 折叠；若内部直接嵌套块级 `<div>`，`<div>` 会被挤到第 2 行而被 `1lh` 完整裁掉 | `.cbi-section-descr` / `.cbi-map-descr` 仅放纯文本或行内元素（`<span>`、`<a>`、`<code>`、`<strong>`），禁止嵌套块级 `<div>`；独立状态摘要行（如架构与磁盘空间）改用同级 `<p>` 渲染 |
 
 ---

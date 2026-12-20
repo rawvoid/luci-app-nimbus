@@ -53,7 +53,7 @@ function write_uci_nimbus(fail_open, dns_mode, proxy_local) {
 		"\toption default_policy 'proxy'\n" +
 		"\toption lan_device_mode 'default_proxy'\n" +
 		"\toption auto_update '1'\n" +
-		"\toption update_cron '30 4 * * *'\n\n" +
+		"\toption update_cron '30 3 * * *'\n\n" +
 		"config list_source 'cn_ipv4'\n" +
 		"\toption name 'China IPv4'\n" +
 		"\toption type 'url'\n" +

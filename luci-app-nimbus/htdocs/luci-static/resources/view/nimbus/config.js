@@ -49,7 +49,7 @@ function showStandalonePreviewModal(profile) {
 		var statusBadge;
 		if (res.checked) {
 			statusBadge = res.check_ok
-				? E('span', { 'class': 'label' }, _('sing-box check: Passed'))
+				? E('span', { 'class': 'label success' }, _('sing-box check: Passed'))
 				: E('span', { 'class': 'label warning' }, _('sing-box check: Failed'));
 		} else {
 			statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
@@ -672,7 +672,7 @@ return view.extend({
 		renderListViews();
 
 		return E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('Nimbus Configuration')),
+			E('h2', {}, _('Nimbus Configurations')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Manage multiple sing-box Composer configurations and inspect standalone profiles. Editing any configuration never changes which configuration is currently active.')),
 			composersSection,

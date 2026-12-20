@@ -31,7 +31,7 @@ config access 'access'
 	option default_policy 'proxy'
 	option lan_device_mode 'default_proxy'
 	option auto_update '1'
-	option update_cron '30 4 * * *'
+	option update_cron '30 3 * * *'
 
 config list_source 'cn_ipv4'
 	option name 'China IPv4'

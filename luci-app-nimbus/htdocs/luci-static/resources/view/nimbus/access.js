@@ -123,7 +123,7 @@ return view.extend({
 				default_policy: 'proxy',
 				lan_device_mode: 'default_proxy',
 				auto_update: true,
-				update_cron: '30 4 * * *'
+				update_cron: nimbusApi.DEFAULT_UPDATE_CRON
 			},
 			capabilities: { dnsmasq_nftset: true },
 			rules: [],
@@ -218,6 +218,26 @@ return view.extend({
 			});
 		}
 
+		function renderOrderCell(target, list, idx) {
+			return E('td', { 'class': 'td nowrap', 'data-title': _('Order') }, [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-neutral',
+					'title': _('Move Up'),
+					'disabled': (busy || idx === 0) ? 'disabled' : null,
+					'click': function() { reorderItems(target, list, idx, -1); }
+				}, '↑'),
+				' ',
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-neutral',
+					'title': _('Move Down'),
+					'disabled': (busy || idx === list.length - 1) ? 'disabled' : null,
+					'click': function() { reorderItems(target, list, idx, 1); }
+				}, '↓')
+			]);
+		}
+
 		function confirmAndDelete(title, message, rpcFn) {
 			if (busy)
 				return;
@@ -250,9 +270,9 @@ return view.extend({
 			var cur = statusData.access || {};
 			var cronExpr = ('update_cron' in patch)
 				? String(patch.update_cron || '').trim()
-				: String(cur.update_cron || '30 4 * * *').trim();
+				: String(cur.update_cron || nimbusApi.DEFAULT_UPDATE_CRON).trim();
 			if (!cronExpr) {
-				showTabError(_('Cron expression must have 5 valid fields (e.g. "30 4 * * *").'));
+				showTabError(_('Cron expression must have 5 valid fields (e.g. "30 3 * * *").'));
 				if (focusEl && typeof focusEl.focus === 'function')
 					focusEl.focus();
 				return Promise.resolve(false);
@@ -703,14 +723,14 @@ return view.extend({
 			]);
 
 			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
-				E('th', { 'class': 'th' }, '#'),
+				E('th', { 'class': 'th' }, _('Order')),
 				E('th', { 'class': 'th' }, _('Name')),
 				E('th', { 'class': 'th' }, _('Type')),
 				E('th', { 'class': 'th' }, _('Match Target')),
 				E('th', { 'class': 'th' }, _('Protocol')),
 				E('th', { 'class': 'th' }, _('Action')),
 				E('th', { 'class': 'th' }, _('Status')),
-				E('th', { 'class': 'th right cbi-section-actions' }, _('Order & Actions'))
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
 			]);
 			var rows = [];
 
@@ -721,7 +741,7 @@ return view.extend({
 			} else {
 				rules.forEach(function(rule, idx) {
 					rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-						E('td', { 'class': 'td', 'data-title': '#' }, String(idx + 1)),
+						renderOrderCell('rule', rules, idx),
 						E('td', { 'class': 'td', 'data-title': _('Name') }, E('strong', {}, rule.name || rule.id)),
 						E('td', { 'class': 'td', 'data-title': _('Type') }, formatMatchType(rule.match_type)),
 						E('td', { 'class': 'td', 'data-title': _('Match Target') }, renderRuleTargetSummary(rule)),
@@ -731,20 +751,6 @@ return view.extend({
 							? E('span', { 'class': 'label' }, _('Enabled'))
 							: E('em', {}, _('Disabled'))),
 						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
-							E('button', {
-								'type': 'button',
-								'class': 'btn cbi-button cbi-button-neutral',
-								'title': _('Move Up'),
-								'disabled': (busy || idx === 0) ? 'disabled' : null,
-								'click': function() { reorderItems('rule', rules, idx, -1); }
-							}, '↑'),
-							E('button', {
-								'type': 'button',
-								'class': 'btn cbi-button cbi-button-neutral',
-								'title': _('Move Down'),
-								'disabled': (busy || idx === rules.length - 1) ? 'disabled' : null,
-								'click': function() { reorderItems('rule', rules, idx, 1); }
-							}, '↓'),
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button',
@@ -969,13 +975,13 @@ return view.extend({
 			]);
 
 			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
-				E('th', { 'class': 'th' }, '#'),
+				E('th', { 'class': 'th' }, _('Order')),
 				E('th', { 'class': 'th' }, _('Description')),
 				E('th', { 'class': 'th' }, _('MAC Address')),
 				E('th', { 'class': 'th' }, _('IP / CIDR')),
 				E('th', { 'class': 'th' }, _('Policy')),
 				E('th', { 'class': 'th' }, _('Status')),
-				E('th', { 'class': 'th right cbi-section-actions' }, _('Order & Actions'))
+				E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
 			]);
 			var rows = [];
 
@@ -986,7 +992,7 @@ return view.extend({
 			} else {
 				devs.forEach(function(dev, idx) {
 					rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-						E('td', { 'class': 'td', 'data-title': '#' }, String(idx + 1)),
+						renderOrderCell('device', devs, idx),
 						E('td', { 'class': 'td', 'data-title': _('Description') }, E('strong', {}, dev.name || '-')),
 						E('td', { 'class': 'td', 'data-title': _('MAC Address') }, dev.mac ? E('code', {}, dev.mac) : '-'),
 						E('td', { 'class': 'td', 'data-title': _('IP / CIDR') }, dev.ip ? E('code', {}, dev.ip) : '-'),
@@ -995,20 +1001,6 @@ return view.extend({
 							? E('span', { 'class': 'label' }, _('Enabled'))
 							: E('em', {}, _('Disabled'))),
 						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
-							E('button', {
-								'type': 'button',
-								'class': 'btn cbi-button cbi-button-neutral',
-								'title': _('Move Up'),
-								'disabled': (busy || idx === 0) ? 'disabled' : null,
-								'click': function() { reorderItems('device', devs, idx, -1); }
-							}, '↑'),
-							E('button', {
-								'type': 'button',
-								'class': 'btn cbi-button cbi-button-neutral',
-								'title': _('Move Down'),
-								'disabled': (busy || idx === devs.length - 1) ? 'disabled' : null,
-								'click': function() { reorderItems('device', devs, idx, 1); }
-							}, '↓'),
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button',
@@ -1393,7 +1385,7 @@ return view.extend({
 			var sources = statusData.sources || [];
 			var hasUrl = sources.some(function(s) { return s.type === 'url' && s.enabled !== false; });
 			var effAuto = ('auto_update' in policyDraft) ? policyDraft.auto_update : (acc.auto_update !== false);
-			var effCron = ('update_cron' in policyDraft) ? policyDraft.update_cron : (acc.update_cron || '30 4 * * *');
+			var effCron = ('update_cron' in policyDraft) ? policyDraft.update_cron : (acc.update_cron || nimbusApi.DEFAULT_UPDATE_CRON);
 
 			var autoCb = E('input', {
 				'id': 'nimbus-src-auto',
@@ -1405,7 +1397,7 @@ return view.extend({
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': effCron,
-				'placeholder': '30 4 * * *',
+				'placeholder': nimbusApi.DEFAULT_UPDATE_CRON,
 				'input': function() { policyDraft.update_cron = cronInput.value; tabErrBox.hide(); }
 			});
 			var saveSchedBtn = E('button', {
@@ -1425,7 +1417,7 @@ return view.extend({
 				cbiRow(
 					_('Cron Schedule'),
 					cronInput,
-					_('Standard 5-field cron expression, e.g. 30 4 * * *.')
+					_('Standard 5-field cron expression, e.g. 30 3 * * *.')
 				),
 				cbiRow('', saveSchedBtn)
 			]);

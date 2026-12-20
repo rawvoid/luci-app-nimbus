@@ -1854,7 +1854,7 @@ const methods = {
 
 				let cron_expr = trim('' + ((exists(a, 'update_cron') && a.update_cron != null && length(trim('' + a.update_cron)) > 0)
 					? a.update_cron
-					: (cur_acc.update_cron || '30 4 * * *')));
+					: (cur_acc.update_cron || lu.DEFAULT_CRON_EXPR)));
 				if (!lu.is_valid_cron_expr(cron_expr))
 					return fail(common.ERR_INVALID_ARG, sprintf('invalid 5-field cron expression: %s', cron_expr));
 

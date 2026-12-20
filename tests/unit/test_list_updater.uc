@@ -122,7 +122,7 @@ let uci_text =
 	"\toption default_policy 'proxy'\n" +
 	"\toption lan_device_mode 'default_proxy'\n" +
 	"\toption auto_update '1'\n" +
-	"\toption update_cron '30 4 * * *'\n\n" +
+	"\toption update_cron '30 3 * * *'\n\n" +
 	"config list_source 'cn_ipv4'\n" +
 	"\toption name 'China IPv4'\n" +
 	"\toption type 'url'\n" +
@@ -339,8 +339,17 @@ let cron_built = lu.build_cron_line(null, {
 	crontab_path: crontab_file
 });
 check(cron_built.ok === true && cron_built.want === true && cron_built.tag == lu.CRON_TAG &&
-	index(cron_built.line || '', '30 4 * * *') == 0,
+	index(cron_built.line || '', '30 3 * * *') == 0,
 	'build_cron_line constructs valid list-sync cron descriptor');
+let cron_default_built = lu.build_cron_line({
+	global: { enabled: '1' },
+	access: { auto_update: '1' }
+}, {
+	crontab_path: crontab_file
+});
+check(cron_default_built.ok === true && cron_default_built.want === true &&
+	index(cron_default_built.line || '', '30 3 * * *') == 0,
+	'build_cron_line falls back to 03:30 nightly default when update_cron is unset');
 check(common.atomic_write(crontab_file, '0 2 * * * /usr/bin/other_job\n', 0600), 'seed crontab');
 let cron_on = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
@@ -350,7 +359,7 @@ let cron_on = lu.sync_cron(null, {
 });
 let cron_content = fs.readfile(crontab_file) || '';
 check(cron_on.ok === true && cron_on.changed === true &&
-	index(cron_content, '30 4 * * *') >= 0 &&
+	index(cron_content, '30 3 * * *') >= 0 &&
 	index(cron_content, '# nimbus-list-sync') >= 0 &&
 	index(cron_content, 'other_job') >= 0,
 	'sync_cron writes # nimbus-list-sync while preserving unrelated crontab entries');

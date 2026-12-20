@@ -5,6 +5,7 @@
 'require ui';
 
 var MAX_DIRECT_TEXT_BYTES = 262144;
+var DEFAULT_UPDATE_CRON = '30 3 * * *';
 var UPLOAD_PROFILE_PATH = '/tmp/nimbus-upload.json';
 var UPLOAD_LIST_PATH = '/tmp/nimbus-upload.txt';
 var UPLOAD_BIN_PATH = '/tmp/nimbus-upload.bin';
@@ -310,6 +311,7 @@ var callGetHostHints = rpc.declare({
 
 return baseclass.extend({
 	MAX_DIRECT_TEXT_BYTES: MAX_DIRECT_TEXT_BYTES,
+	DEFAULT_UPDATE_CRON: DEFAULT_UPDATE_CRON,
 	UPLOAD_PROFILE_PATH: UPLOAD_PROFILE_PATH,
 	UPLOAD_LIST_PATH: UPLOAD_LIST_PATH,
 	UPLOAD_BIN_PATH: UPLOAD_BIN_PATH,
@@ -402,7 +404,7 @@ return baseclass.extend({
 			p.default_policy || 'proxy',
 			p.lan_device_mode || 'default_proxy',
 			p.auto_update !== false,
-			p.update_cron || '30 4 * * *'
+			p.update_cron || DEFAULT_UPDATE_CRON
 		);
 	},
 

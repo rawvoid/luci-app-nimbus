@@ -9,7 +9,7 @@ import * as cb from 'config_builder';
 
 const CRON_TAG = 'nimbus-list-sync';
 const CRON_CMD = '/usr/bin/ucode -S -L /usr/share/nimbus -e \'import * as l from "list_updater"; l.update_lists();\'';
-const DEFAULT_CRON_EXPR = '30 4 * * *';
+const DEFAULT_CRON_EXPR = '30 3 * * *';
 const CURL_CONNECT_TIMEOUT = '10';
 const CURL_MAX_TIME = '30';
 const MAX_UPLOAD_LIST_BYTES = 10 * 1024 * 1024;
@@ -1861,6 +1861,7 @@ function sync_cron(uci_cfg, opts) {
 
 export {
 	CRON_TAG,
+	DEFAULT_CRON_EXPR,
 	parse_list_content,
 	clean_list_content,
 	find_rules_using_list,

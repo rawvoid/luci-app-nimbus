@@ -76,7 +76,7 @@ let uci_seed =
 	"\toption default_policy 'proxy'\n" +
 	"\toption lan_device_mode 'default_proxy'\n" +
 	"\toption auto_update '1'\n" +
-	"\toption update_cron '30 4 * * *'\n";
+	"\toption update_cron '30 3 * * *'\n";
 
 check(common.atomic_write(conf_dir + '/nimbus', uci_seed, 0644), 'seed nimbus UCI');
 check(common.atomic_write(conf_dir + '/dhcp', "config dnsmasq\n\toption cachesize '1000'\n", 0644), 'seed dhcp UCI');
@@ -351,7 +351,7 @@ let locked_calls = [
 	[ 'profile_meta_save', { name: 'X', type: 'local', filename: 'x.json', as_config: true } ],
 	[ 'profile_delete', { section_id: 'x' } ],
 	[ 'profile_update', {} ],
-	[ 'access_policy_save', { enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: '30 4 * * *' } ],
+	[ 'access_policy_save', { enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: '30 3 * * *' } ],
 	[ 'access_rule_save', { name: 'R', enabled: true, match_type: 'port', proto: 'tcp', ports: '443', policy: 'bypass' } ],
 	[ 'access_rule_delete', { section_id: 'r1' } ],
 	[ 'access_device_save', { name: 'D', enabled: true, ip: '192.168.1.50', policy: 'bypass' } ],
@@ -594,6 +594,21 @@ let ap_bad_pol = call_rpc('access_policy_save', {
 });
 check(ap_bad_pol.ok === false && ap_bad_pol.code == common.ERR_INVALID_ARG,
 	'access_policy_save rejects invalid default_policy');
+
+let cron_clear_cur = uci.cursor(conf_dir, save_dir);
+check(cron_clear_cur != null, 'open uci cursor to unset access.update_cron');
+cron_clear_cur.delete('nimbus', 'access', 'update_cron');
+check(cron_clear_cur.commit('nimbus'), 'commit unset access.update_cron');
+cron_clear_cur.unload('nimbus');
+
+let ap_default_cron = call_rpc('access_policy_save', {
+	enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: ''
+});
+let ap_default_uci = common.uci_get_all('nimbus', conf_dir, save_dir);
+check(ap_default_cron.ok === true &&
+	ap_default_uci?.access?.update_cron == '30 3 * * *' &&
+	index(fs.readfile(crontab_file) || '', '30 3 * * *') >= 0,
+	'access_policy_save falls back to 03:30 nightly default when update_cron is unset');
 
 let ap_ok = call_rpc('access_policy_save', {
 	enabled: true, default_policy: 'proxy', lan_device_mode: 'default_proxy', auto_update: true, update_cron: '15 3 * * *'

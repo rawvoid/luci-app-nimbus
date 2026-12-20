@@ -600,7 +600,7 @@
     "default_policy": "proxy",
     "lan_device_mode": "default_proxy",
     "auto_update": true,
-    "update_cron": "30 4 * * *"
+    "update_cron": "30 3 * * *"
   },
   "capabilities": {
     "dnsmasq_nftset": true
@@ -673,7 +673,7 @@
   "default_policy": "proxy",
   "lan_device_mode": "default_proxy",
   "auto_update": true,
-  "update_cron": "30 4 * * *"
+  "update_cron": "30 3 * * *"
 }
 ```
 - **响应**：`{ "ok": true, "hot_reloaded": true, "dns_reloaded": false, "warnings": [] }`
@@ -1167,7 +1167,7 @@
 		}
 	},
 	"admin/services/nimbus/config": {
-		"title": "Config",
+		"title": "Configurations",
 		"order": 50,
 		"action": {
 			"type": "view",

@@ -354,7 +354,7 @@ function showComposerPreviewModal(title, previewArgs) {
 		var statusBadge;
 		if (res.checked) {
 			statusBadge = res.check_ok
-				? E('span', { 'class': 'label' }, _('sing-box check: Passed'))
+				? E('span', { 'class': 'label success' }, _('sing-box check: Passed'))
 				: E('span', { 'class': 'label warning' }, _('sing-box check: Failed'));
 		} else {
 			statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
@@ -925,7 +925,9 @@ function renderWorkspace(opts) {
 			if (hasDirect || hasWildcard) {
 				attached.push({
 					tag: g.tag || g.id,
+					type: g.type || '-',
 					enabled: isSetEnabled && g.enabled !== false,
+					groupEnabled: g.enabled !== false,
 					viaWildcard: hasWildcard && !hasDirect
 				});
 			}
@@ -1448,7 +1450,7 @@ function renderWorkspace(opts) {
 				'class': 'btn cbi-button cbi-button-action',
 				'disabled': busy ? 'disabled' : null,
 				'click': function() { options.onBack(); }
-			}, _('Back to Config List')));
+			}, _('Back to Configurations')));
 		}
 		actionBtns.push(
 			E('button', {
@@ -1582,6 +1584,51 @@ function renderWorkspace(opts) {
 		}).catch(function(err) {
 			dom.content(contentBox, E('div', { 'class': 'alert-message error' }, nimbusApi.formatError(err)));
 		});
+	}
+
+	function openNodeSetGroupsModal(ns, usedBy) {
+		var list = Array.isArray(usedBy) ? usedBy : [];
+		var blocks = [];
+		if (ns && ns.enabled === false) {
+			blocks.push(E('div', { 'class': 'alert-message notice' },
+				_('This node set is currently disabled, so its nodes are not injected into these outbound groups.')));
+		}
+		blocks.push(E('p', {},
+			E('small', {}, _('Referenced by %d outbound group(s).').format(list.length))));
+
+		var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+			E('th', { 'class': 'th' }, _('Tag')),
+			E('th', { 'class': 'th' }, _('Type')),
+			E('th', { 'class': 'th' }, _('Reference Mode')),
+			E('th', { 'class': 'th' }, _('Status'))
+		]);
+		var rows = list.map(function(u) {
+			return E('tr', { 'class': 'tr cbi-section-table-row' }, [
+				E('td', { 'class': 'td', 'data-title': _('Tag') }, E('code', {}, u.tag)),
+				E('td', { 'class': 'td', 'data-title': _('Type') }, u.type || '-'),
+				E('td', { 'class': 'td', 'data-title': _('Reference Mode') },
+					u.viaWildcard ? _('* All enabled') : _('Direct Reference')),
+				E('td', { 'class': 'td', 'data-title': _('Status') }, u.groupEnabled
+					? E('span', { 'class': 'label' }, _('Enabled'))
+					: E('em', {}, _('Disabled')))
+			]);
+		});
+
+		blocks.push(E('div', { 'class': 'cbi-section cbi-tblsection' }, [
+			E('div', { 'style': 'max-height:240px;overflow-y:auto;' }, [
+				E('table', { 'class': 'table cbi-section-table' }, [
+					E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+					E('tbody', { 'class': 'tbody cbi-section-tbody' }, rows)
+				])
+			])
+		]));
+
+		ui.showModal(_('Groups Using Node Set: %s').format((ns && (ns.name || ns.id)) || '-'), [
+			E('div', {}, blocks),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
+			])
+		], 'cbi-modal');
 	}
 
 	function openNodeSetModal(editIndex, seedItem, initialError) {
@@ -3020,16 +3067,33 @@ function renderWorkspace(opts) {
 					: E('em', {}, _('All Nodes'));
 
 				var usedBy = getGroupsUsingNodeSet(ns.id, ns.enabled !== false);
-				var usedByNodes = [];
-				usedBy.forEach(function(u, uIdx) {
-					if (uIdx > 0)
-						usedByNodes.push(' ');
-					var lbl = u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
-					usedByNodes.push(u.enabled
-						? E('span', { 'class': 'label' }, lbl)
-						: E('em', {}, lbl));
-				});
-				var usedByCell = usedByNodes.length > 0 ? usedByNodes : '-';
+				var usedByCell = '-';
+				if (usedBy.length > 0) {
+					var maxShown = 3;
+					var usedByNodes = [];
+					usedBy.slice(0, maxShown).forEach(function(u, uIdx) {
+						if (uIdx > 0)
+							usedByNodes.push(', ');
+						var lbl = u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
+						usedByNodes.push(u.enabled
+							? E('span', {}, lbl)
+							: E('em', {}, lbl));
+					});
+					if (usedBy.length > maxShown) {
+						var fullList = usedBy.map(function(u) {
+							return u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
+						}).join(', ');
+						usedByNodes.push(' ', E('a', {
+							'href': '#',
+							'title': fullList,
+							'click': function(ev) {
+								ev.preventDefault();
+								openNodeSetGroupsModal(ns, usedBy);
+							}
+						}, _('(+%d more)').format(usedBy.length - maxShown)));
+					}
+					usedByCell = E('small', {}, usedByNodes);
+				}
 
 				nsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
 					renderOrderCell(draft.node_sets, idx),

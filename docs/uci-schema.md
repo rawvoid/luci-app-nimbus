@@ -98,7 +98,7 @@
 | `default_policy` | `enum` | `'proxy'` | `'proxy'`, `'bypass'`, `'block'` | 未命中任何已启用 `access_rule` 的受管局域网流量默认动作：`proxy`=送入代理；`bypass`=内核直连；`block`=阻断拒绝 |
 | `lan_device_mode` | `enum` | `'default_proxy'` | `'default_proxy'`, `'default_bypass'` | 未命中任何已启用 `lan_device` 规则的局域网设备默认策略：`default_proxy`=默认进入访问控制/代理管道；`default_bypass`=默认全局直连绕行 |
 | `auto_update` | `bool` | `'1'` | `'0'`, `'1'` | 通过 `crond` 自动更新所有已启用的 `type='url'` 列表源并原子热刷新 `nftables` Set 与 `dnsmasq` |
-| `update_cron` | `string` | `'30 4 * * *'` | 标准 5 段 Cron 表达式 | 定时更新计划（crontab 标记 `# nimbus-list-sync`） |
+| `update_cron` | `string` | `'30 3 * * *'` | 标准 5 段 Cron 表达式 | 定时更新计划（crontab 标记 `# nimbus-list-sync`） |
 
 ---
 
@@ -212,7 +212,7 @@ config access 'access'
 	option default_policy 'proxy'
 	option lan_device_mode 'default_proxy'
 	option auto_update '1'
-	option update_cron '30 4 * * *'
+	option update_cron '30 3 * * *'
 
 config list_source 'cn_ipv4'
 	option name 'China IPv4'

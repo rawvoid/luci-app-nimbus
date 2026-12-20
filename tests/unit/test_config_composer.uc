@@ -187,20 +187,21 @@ check(preset_build.ok === true &&
 	preset_build.context.apis?.singbox_api?.dashboard_enabled === true &&
 	length(preset_build.context.fakeip?.ipv4 || []) == 0 &&
 	length(preset_build.context.fakeip?.ipv6 || []) == 0 &&
+	preset_build.composed_config.outbounds[0].interrupt_exist_connections === true &&
+	preset_build.composed_config.outbounds[1].tolerance == 100 &&
+	preset_build.composed_config.outbounds[1].interrupt_exist_connections === true &&
 	preset_build.composed_config.dns?.reverse_mapping === true &&
-	length(preset_build.composed_config.dns?.servers || []) == 7 &&
-	length(preset_build.composed_config.dns?.rules || []) == 9 &&
-	preset_build.composed_config.dns.rules[1].action == 'predefined' &&
-	preset_build.composed_config.dns.rules[1].rcode == 'NOERROR' &&
-	preset_build.composed_config.dns.rules[8].action == 'predefined' &&
-	preset_build.composed_config.dns.rules[8].rcode == 'NOERROR' &&
+	length(preset_build.composed_config.dns?.servers || []) == 2 &&
+	length(preset_build.composed_config.dns?.rules || []) == 3 &&
+	preset_build.composed_config.dns.rules[2].action == 'predefined' &&
+	preset_build.composed_config.dns.rules[2].rcode == 'NOERROR' &&
 	preset_build.composed_config.route.rules[0].action == 'sniff' &&
 	!exists(preset_build.composed_config.route.rules[0], 'inbound') &&
 	preset_build.composed_config.route.rules[1].action == 'hijack-dns' &&
 	preset_build.composed_config.route.rules[1].protocol == 'dns' &&
 	preset_build.config.route.rules[0].action == 'sniff' &&
-	length(preset_build.config.route.rules) == 12,
-	'create_standard_preset with enabled node compiles without Fake-IP, detects API, sets reverse_mapping, includes private/service-scoped DoH + QUIC/STUN reject + CN rules, and passes real sing-box check');
+	length(preset_build.config.route.rules) == 6,
+	'create_standard_preset with enabled node compiles with Proxy/Auto interrupt_exist_connections, without Fake-IP, detects API, sets reverse_mapping, includes private/CN/IPv4-only DoH + QUIC reject rules, and passes real sing-box check');
 check(length(preset_build.composed_config.inbounds) == 1 &&
 	preset_build.composed_config.inbounds[0].tag == 'mixed-in' &&
 	length(preset_build.config.inbounds) == 3,
@@ -227,7 +228,7 @@ let preset_dns_build = cb.build_config({
 	skip_network_uci: true
 });
 check(preset_dns_build.ok === true &&
-	length(preset_dns_build.config.route.rules) == 13 &&
+	length(preset_dns_build.config.route.rules) == 7 &&
 	preset_dns_build.config.route.rules[0].action == 'hijack-dns' &&
 	preset_dns_build.config.route.rules[0].inbound[0] == common.TAG_DNS_IN &&
 	preset_dns_build.config.route.rules[1].action == 'sniff' &&
@@ -237,7 +238,7 @@ check(preset_dns_build.ok === true &&
 	'create_standard_preset with dnsmasq_singbox prepends hijack-dns ahead of explicit sniff and protocol dns hijack-dns rules and passes sing-box check');
 let preset_dns_imp = cc.import_from_singbox(preset_dns_build.config);
 check(preset_dns_imp.ok === true &&
-	length(preset_dns_imp.composer.route.rules) == 12 &&
+	length(preset_dns_imp.composer.route.rules) == 6 &&
 	preset_dns_imp.composer.route.rules[0].action == 'sniff' &&
 	preset_dns_imp.composer.route.rules[1].action == 'hijack-dns' &&
 	preset_dns_imp.composer.dns.extra?.reverse_mapping === true,
@@ -367,7 +368,7 @@ let st_c2 = fs.stat(composer_file);
 check(sv2.ok === true && sv2.changed === false && !exists(sv2, 'sha256') && st_c2.inode == st_c1.inode,
 	'save_composer skips disk write when content is unchanged');
 let read_back = cc.read_composer(composer_file);
-check(type(read_back) == 'object' && length(read_back.outbound_groups) == 7,
+check(type(read_back) == 'object' && length(read_back.outbound_groups) == 2,
 	'read_composer returns normalized composer object');
 
 // 5. extract_source_nodes: array/object, exclude_types, regex, strip_fields, node_override, tag_prefix, detour remap, deduplication
@@ -428,67 +429,43 @@ check(blank_preset.outbound_groups[0].tag == '🚀 Proxy' &&
 	'create_empty_composer uses emoji Proxy/Direct tags and type=local dns-direct');
 
 let custom_comp = cc.create_standard_preset();
-let expected_svc_groups = [ '🤖 Anthropic', '💬 OpenAI', '🔍 Google', '🍎 Apple', '🪟 Microsoft' ];
-let expected_svc_dns = [ 'dns-anthropic', 'dns-openai', 'dns-google', 'dns-apple', 'dns-microsoft' ];
-let expected_svc_sets = [ 'geosite-anthropic', 'geosite-openai', 'geosite-google', 'geosite-apple', 'geosite-microsoft' ];
-let svc_ok = true;
-for (let si = 0; si < length(expected_svc_groups); si++) {
-	let grp = custom_comp.outbound_groups[si + 2];
-	let dsrv = custom_comp.dns.servers[si + 2];
-	let dr = custom_comp.dns.rules[si + 2];
-	let rs = custom_comp.rule_sets[si + 1];
-	let rr = custom_comp.route.rules[si + 5];
-	if (grp?.type != 'selector' || grp?.tag != expected_svc_groups[si] ||
-		length(grp?.outbounds || []) != 0 || join(',', grp?.node_sets || []) != '*' ||
-		exists(grp?.config || {}, 'default') ||
-		dsrv?.type != 'https' || dsrv?.tag != expected_svc_dns[si] ||
-		dsrv?.config?.server != '8.8.8.8' || dsrv?.config?.detour != expected_svc_groups[si] ||
-		dr?.action != 'route' || dr?.server != expected_svc_dns[si] ||
-		join(',', dr?.config?.rule_set || []) != expected_svc_sets[si] ||
-		rs?.tag != expected_svc_sets[si] || rs?.config?.http_client?.detour != '🚀 Proxy' ||
-		rr?.action != 'route' || rr?.outbound != expected_svc_groups[si] ||
-		join(',', rr?.config?.rule_set || []) != expected_svc_sets[si]) {
-		svc_ok = false;
-	}
-}
-check(length(custom_comp.outbound_groups) == 7 &&
+check(length(custom_comp.outbound_groups) == 2 &&
 	custom_comp.outbound_groups[0].tag == '🚀 Proxy' &&
 	custom_comp.outbound_groups[0].outbounds[0] == '⚡ Auto' &&
 	custom_comp.outbound_groups[0].outbounds[1] == '🎯 Direct' &&
 	!exists(custom_comp.outbound_groups[0], 'fallback_outbound') &&
 	!exists(custom_comp.outbound_groups[0].config || {}, 'default') &&
+	custom_comp.outbound_groups[0].config?.interrupt_exist_connections === true &&
 	custom_comp.outbound_groups[1].tag == '⚡ Auto' &&
 	!exists(custom_comp.outbound_groups[1], 'fallback_outbound') &&
-	svc_ok &&
+	custom_comp.outbound_groups[1].config?.tolerance == 100 &&
+	custom_comp.outbound_groups[1].config?.interrupt_exist_connections === true &&
 	custom_comp.outbounds[0].tag == '🎯 Direct' &&
 	custom_comp.dns.extra?.reverse_mapping === true &&
-	length(custom_comp.dns.servers) == 7 &&
+	length(custom_comp.dns.servers) == 2 &&
 	custom_comp.dns.servers[0].type == 'local' && custom_comp.dns.servers[0].tag == 'dns-direct' &&
 	custom_comp.dns.servers[1].type == 'https' && custom_comp.dns.servers[1].tag == 'dns-proxy' &&
 	custom_comp.dns.servers[1].config?.server == '8.8.8.8' &&
 	custom_comp.dns.servers[1].config?.detour == '🚀 Proxy' &&
-	length(custom_comp.dns.rules) == 9 &&
+	length(custom_comp.dns.rules) == 3 &&
 	custom_comp.dns.rules[0].action == 'route' && custom_comp.dns.rules[0].server == 'dns-direct' &&
 	join(',', custom_comp.dns.rules[0].config?.rule_set || []) == 'geosite-private' &&
-	custom_comp.dns.rules[1].action == 'predefined' && custom_comp.dns.rules[1].server == '' &&
-	join(',', custom_comp.dns.rules[1].config?.rule_set || []) == join(',', expected_svc_sets) &&
-	join(',', custom_comp.dns.rules[1].config?.query_type || []) == 'AAAA,HTTPS,SVCB' &&
-	custom_comp.dns.rules[1].config?.rcode == 'NOERROR' &&
-	custom_comp.dns.rules[7].action == 'route' && custom_comp.dns.rules[7].server == 'dns-direct' &&
-	join(',', custom_comp.dns.rules[7].config?.rule_set || []) == 'geosite-geolocation-cn' &&
-	custom_comp.dns.rules[8].action == 'predefined' && custom_comp.dns.rules[8].server == '' &&
-	join(',', custom_comp.dns.rules[8].config?.query_type || []) == 'AAAA,HTTPS,SVCB' &&
-	custom_comp.dns.rules[8].config?.rcode == 'NOERROR' &&
-	length(custom_comp.rule_sets) == 8 &&
+	custom_comp.dns.rules[1].action == 'route' && custom_comp.dns.rules[1].server == 'dns-direct' &&
+	join(',', custom_comp.dns.rules[1].config?.rule_set || []) == 'geosite-cn' &&
+	custom_comp.dns.rules[2].action == 'predefined' && custom_comp.dns.rules[2].server == '' &&
+	join(',', custom_comp.dns.rules[2].config?.query_type || []) == 'AAAA,HTTPS,SVCB' &&
+	custom_comp.dns.rules[2].config?.rcode == 'NOERROR' &&
+	length(custom_comp.rule_sets) == 3 &&
 	custom_comp.rule_sets[0].tag == 'geosite-private' &&
 	custom_comp.rule_sets[0].config?.http_client?.detour == '🚀 Proxy' &&
-	custom_comp.rule_sets[6].tag == 'geosite-geolocation-cn' &&
-	custom_comp.rule_sets[6].config?.http_client?.detour == '🚀 Proxy' &&
-	custom_comp.rule_sets[7].tag == 'geoip-cn' &&
-	custom_comp.rule_sets[7].config?.http_client?.detour == '🚀 Proxy' &&
+	custom_comp.rule_sets[1].tag == 'geosite-cn' &&
+	custom_comp.rule_sets[1].config?.url == 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs' &&
+	custom_comp.rule_sets[1].config?.http_client?.detour == '🚀 Proxy' &&
+	custom_comp.rule_sets[2].tag == 'geoip-cn' &&
+	custom_comp.rule_sets[2].config?.http_client?.detour == '🚀 Proxy' &&
 	custom_comp.route.final == '🚀 Proxy' &&
 	custom_comp.route.default_domain_resolver == 'dns-direct' &&
-	length(custom_comp.route.rules) == 12 &&
+	length(custom_comp.route.rules) == 6 &&
 	custom_comp.route.rules[0].action == 'sniff' &&
 	custom_comp.route.rules[1].action == 'hijack-dns' &&
 	custom_comp.route.rules[1].config?.protocol == 'dns' &&
@@ -496,15 +473,12 @@ check(length(custom_comp.outbound_groups) == 7 &&
 	custom_comp.route.rules[2].config?.ip_is_private === true &&
 	custom_comp.route.rules[3].outbound == '🎯 Direct' &&
 	join(',', custom_comp.route.rules[3].config?.rule_set || []) == 'geosite-private' &&
-	custom_comp.route.rules[4].action == 'reject' &&
-	join(',', custom_comp.route.rules[4].config?.rule_set || []) == join(',', expected_svc_sets) &&
-	join(',', custom_comp.route.rules[4].config?.protocol || []) == 'quic,stun' &&
-	custom_comp.route.rules[10].outbound == '🎯 Direct' &&
-	join(',', custom_comp.route.rules[10].config?.rule_set || []) == 'geosite-geolocation-cn,geoip-cn' &&
-	custom_comp.route.rules[11].action == 'reject' &&
-	join(',', custom_comp.route.rules[11].config?.protocol || []) == 'quic,stun' &&
+	custom_comp.route.rules[4].outbound == '🎯 Direct' &&
+	join(',', custom_comp.route.rules[4].config?.rule_set || []) == 'geosite-cn,geoip-cn' &&
+	custom_comp.route.rules[5].action == 'reject' &&
+	custom_comp.route.rules[5].config?.protocol == 'quic' &&
 	!exists(custom_comp.override?.experimental?.cache_file || {}, 'store_fakeip'),
-	'create_standard_preset defines Proxy/Auto and 5 node-only service groups ahead of geolocation-cn with matching IPv4-only DoH servers, geosite-private, and QUIC/STUN reject rules');
+	'create_standard_preset defines Proxy/Auto with interrupt_exist_connections, 2 DNS servers, geosite-private/geosite-cn/geoip-cn, IPv4-only proxy DNS, and QUIC-only reject');
 custom_comp.node_sets = [
 	{ id: 'ns_a_all', enabled: true, name: 'Sub A All', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: '', exclude_regex: 'Expired' },
 	{ id: 'ns_a_hk', enabled: true, name: 'Sub A HK', profile_id: 'sub_a', tag_prefix: '[A] ', include_regex: 'HK', exclude_regex: 'Expired' },
@@ -553,7 +527,6 @@ custom_comp.rule_sets = [
 		config: { rules: [ { domain_suffix: [ '.cn' ] } ] }
 	}
 ];
-custom_comp.dns.servers = slice(custom_comp.dns.servers, 0, 2);
 custom_comp.dns.rules = [
 	{ id: 'dr_cn', enabled: true, remark: '', action: 'route', server: 'dns-direct', config: { rule_set: [ 'inline-cn' ] } }
 ];

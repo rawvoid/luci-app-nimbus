@@ -911,7 +911,7 @@ msgstr ""
 msgid "Logical Route Rule"
 msgstr ""
 
-msgid "remote (geosite-geolocation-cn, http_client)"
+msgid "remote (geosite-cn, http_client)"
 msgstr ""
 
 msgid "China Domain Rule Set"

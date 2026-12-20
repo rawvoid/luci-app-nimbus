@@ -1912,9 +1912,6 @@ msgstr "锁定阻断计数"
 msgid "%d packets"
 msgstr "%d 数据包"
 
-msgid "TUN Proxied"
-msgstr "TUN 代理流量"
-
 msgid "nftables Traffic Counters"
 msgstr "nftables 实时流量统计"
 

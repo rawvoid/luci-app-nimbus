@@ -14,7 +14,7 @@ var DEFAULT_MICROSOFT_TAG = '🪟 Microsoft';
 var DEFAULT_DIRECT_TAG = '🎯 Direct';
 
 var INBOUND_TYPES = [
-	'mixed', 'socks', 'http', 'redirect', 'tproxy', 'direct', 'tun',
+	'mixed', 'socks', 'http', 'redirect', 'tproxy', 'direct',
 	'vless', 'vmess', 'shadowsocks', 'trojan', 'hysteria2', 'anytls'
 ];
 

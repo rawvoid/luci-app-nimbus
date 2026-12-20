@@ -679,12 +679,6 @@ return view.extend({
 					[ _('UDP Proxied'), _('%d packets (%s)').format(cnt.udp_packets || 0, nimbusApi.formatBytes(cnt.udp_bytes || 0)) ],
 					[ _('Access Control Blocked'), _('%d packets (%s)').format(cnt.acl_blocked_packets || 0, nimbusApi.formatBytes(cnt.acl_blocked_bytes || 0)) ]
 				];
-				if ((cnt.tun_packets || 0) > 0 || (cnt.tun_bytes || 0) > 0) {
-					rows.splice(2, 0, [
-						_('TUN Proxied'),
-						_('%d packets (%s)').format(cnt.tun_packets || 0, nimbusApi.formatBytes(cnt.tun_bytes || 0))
-					]);
-				}
 				if ((cnt.lockdown_rejected_packets || 0) > 0)
 					rows.push([ _('Lockdown Rejected'), _('%d packets').format(cnt.lockdown_rejected_packets || 0) ]);
 			}

@@ -1907,9 +1907,6 @@ msgstr ""
 msgid "%d packets"
 msgstr ""
 
-msgid "TUN Proxied"
-msgstr ""
-
 msgid "nftables Traffic Counters"
 msgstr ""
 

@@ -886,7 +886,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 
 	let proxy_mode = g.proxy_mode || 'tproxy_redirect';
 	if (proxy_mode != 'tproxy_redirect')
-		return fail(common.ERR_VALIDATE_FAILED, sprintf('unsupported proxy_mode "%s" in v1.0', '' + proxy_mode));
+		return fail(common.ERR_VALIDATE_FAILED, sprintf('unsupported proxy_mode "%s"', '' + proxy_mode));
 
 	let kernel_ipv6 = common.has_kernel_ipv6(options);
 
@@ -984,7 +984,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	}
 	cfg.inbounds = surviving_inbounds;
 
-	let inbound_sources = { redirect: null, tproxy: null, tun: null };
+	let inbound_sources = { redirect: null, tproxy: null };
 	let redirect_tag = null;
 	let effective_redirect_port = null;
 	let tproxy_tag = null;
@@ -1240,7 +1240,6 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			effective_outbound_mark: effective_outbound_mark,
 			effective_redirect_port: effective_redirect_port,
 			effective_tproxy_port: effective_tproxy_port,
-			effective_tun_iface: null,
 			effective_dns_port: effective_dns_port,
 			local_dns_source: local_dns_source,
 			local_dns_server: local_dns_server,

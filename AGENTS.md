@@ -23,7 +23,7 @@
 - **目标系统**：**OpenWrt 25.12 及以上版本**（Linux 6.12+，`apk` 包管理器）。
 - **架构要求**：应用本体全架构通用（`PKGARCH:=all`），**不含任何需要交叉编译的 C/Go/Rust 源码**。
 - **内核来源**：不硬依赖系统软件源中的 `sing-box` 包；支持自动发现只读系统预装内核，并由内置内核管理模块支持从 GitHub Releases 拉取或本地上传安装对应架构的 `musl` 发行包。
-- **支持拓扑与代理模式**：原生支持**主路由**与**旁路由**；v1.0 核心模式为 `tproxy_redirect`（TCP REDIRECT + UDP TPROXY），v1.1+ 预留 `tun`（`auto_route: false`）。
+- **支持拓扑与代理模式**：原生支持**主路由**与**旁路由**；核心透明代理模式为 `tproxy_redirect`（TCP REDIRECT + UDP TPROXY）。
 
 ---
 
@@ -60,7 +60,7 @@
    - 相对路径 `cache.db` 运行期驻留 `tmpfs`，仅在干净停机/重启/关机且 `SHA256` 变更并满足空间预留校验时按契约持久化至 `/etc/nimbus/cache.db`（用户显式绝对路径原样保留）。
    - 远程列表源与订阅须先在 `/tmp` 完成校验并比对 `SHA256`，内容无变化严禁覆写 `/etc/nimbus/`；运行态元数据严禁回写 UCI。
 6. **严禁生成已废弃的 `sing-box` 字段**：
-   - 自动生成配置禁止写入入站级 `sniff`、`sniff_override_destination`、`domain_strategy`（1.11 废弃、1.13 移除；嗅探一律用 `route.rules` 的 `{ "action": "sniff" }`）及旧版 `dns.servers`/`dns.fakeip`（1.12 废弃、1.14 移除）；预留 `tun` 模式亦禁止 `inet4_address`/`inet6_address`（1.10/1.12）、`gso`（1.11/1.13）、`stack`（1.15/预计 1.17）且须强制 `auto_route: false`。
+   - 自动生成配置禁止写入入站级 `sniff`、`sniff_override_destination`、`domain_strategy`（1.11 废弃、1.13 移除；嗅探一律用 `route.rules` 的 `{ "action": "sniff" }`）及旧版 `dns.servers`/`dns.fakeip`（1.12 废弃、1.14 移除）。
    - Fake-IP 网段由 `config_builder.uc` 自动识别并优先导流，禁止纳入绕行集合（Fake-IP 与入站/路由细节见 `docs/dataplane-and-singbox-spec.md`）。
 7. **默认 Fail-Closed 安全基线**：
    - `fail_open` 默认 `'0'`。只要 `global.enabled='1'`，全程守住防泄漏与保留管理通路基线：在线重载预检失败保留健康旧进程；运行期崩溃耗尽原地保表锁定（`static_guard=false`）；开机前置空档（`nimbus-guard`）、`waiting` 或非运行态启动失败加载极简静态护栏（`static_guard=true`）；手动停止时干净卸载防火墙、清理策略路由并还原 `dnsmasq`（完整状态机见 `docs/architecture.md`）。

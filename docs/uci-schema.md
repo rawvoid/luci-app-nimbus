@@ -36,7 +36,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `enabled` | `bool` | `'0'` | `'0'`, `'1'` | 全局启用开关 |
 | `active_profile` | `string` | `''` | 已存在的 `config composer` Section 名，或已启用 `as_config='1'` 的 `config profile` Section 名 | 当前激活的 `sing-box` 配置 ID（按目标 Section 类型自动执行编排合成或整份直连合成） |
-| `proxy_mode` | `enum` | `'tproxy_redirect'` | `'tproxy_redirect'`（v1.1+ 预留 `'tun'`） | 透明代理模式（v1.0 仅实现 `tproxy_redirect`） |
+| `proxy_mode` | `enum` | `'tproxy_redirect'` | `'tproxy_redirect'` | 透明代理模式（当前实现 `tproxy_redirect`，保留枚举扩展位） |
 | `fail_open` | `bool` | `'0'` | `'0'`, `'1'` | `'0'`=Fail-Closed（运行期崩溃耗尽原地保表锁定；开机空档/等待上游/启动失败挂极简静态护栏阻断 LAN 公网转发与 LAN `:53` DNS，始终放行路由器管理；在线重载预检失败保留健康旧服务）；`'1'`=异常时清表回落直连并还原 `dnsmasq` |
 | `lan_interfaces` | `list(string)` | `[]` | OpenWrt `network` 逻辑接口名列表 | 可选。留空时自动识别 OpenWrt `fw4` `lan` Zone 下的逻辑接口；手动指定时按指定列表限定透明代理范围（适用于多 VLAN / Guest / WireGuard 等进阶场景）。非法接口名在启动/重载时直接报错（Fail-Fast），合法但暂不存在的接口写入 `warnings` 不阻塞启动 |
 | `proxy_local` | `bool` | `'0'` | `'0'`, `'1'` | 是否代理路由器本机出站流量（`output` 链；开启后启用 `SO_MARK` + `meta skgid` 双防环路、DHCP/NTP 豁免与 `ct mark` 快速路径；仅参考目标 IP/域名的直连与代理分流，不受局域网设备控制、端口过滤及阻断规则影响） |
@@ -49,7 +49,7 @@
 
 ### 2.2 `config proxy 'proxy'`（命名单例：数据面底层参数）
 
-> Fake-IP 网段（IPv4/IPv6）由 `config_builder.uc` 从用户 `sing-box` 配置中自动提取并排除出保留段绕行。（`tun_iface` 留待 v1.1 引入 `tun` 模式时补充。）
+> Fake-IP 网段（IPv4/IPv6）由 `config_builder.uc` 从用户 `sing-box` 配置中自动提取并排除出保留段绕行。
 
 | Option | 类型 | 默认值 | 合法值 / 校验规则 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |

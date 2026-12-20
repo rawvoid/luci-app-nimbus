@@ -255,7 +255,7 @@ check(common.write_state({
 		lan_interfaces: [ 'lan' ],
 		lan_ifaces: [ 'br-lan' ],
 		wan_interfaces: [ 'wan', 'wan6' ],
-		inbound_sources: { redirect: 'auto', tproxy: 'user', tun: null },
+		inbound_sources: { redirect: 'auto', tproxy: 'user' },
 		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [ 'fc00::/18' ] }
 	},
 	access: {
@@ -280,7 +280,6 @@ check(common.atomic_write(pid_file, self_pid + '\n', 0644), 'seed sing-box.pid w
 rpc_cfg.mock_counters = {
 	tcp_packets: 1234, tcp_bytes: 567890,
 	udp_packets: 42, udp_bytes: 8400,
-	tun_packets: 0, tun_bytes: 0,
 	acl_blocked_packets: 19, acl_blocked_bytes: 1520,
 	lockdown_rejected_packets: 0
 };
@@ -289,6 +288,10 @@ let st_res = call_rpc('status', {});
 let st_raw_str = sprintf('%J', st_res);
 check(st_res.ok === true && st_res.state == 'running' &&
 	!exists(st_res, 'config_mode') && !exists(st_res, 'whitelist') &&
+	!exists(st_res.effective, 'tun_iface') &&
+	!exists(st_res.effective.inbound_sources, 'tun') &&
+	st_res.effective.inbound_sources.redirect == 'auto' && st_res.effective.inbound_sources.tproxy == 'user' &&
+	!exists(st_res.counters, 'tun_packets') && !exists(st_res.counters, 'tun_bytes') &&
 	st_res.active_kind === null && st_res.composer === null &&
 	st_res.process.running === true && st_res.process.pid == int(self_pid, 10) && st_res.process.rss_kb > 0 &&
 	st_res.core.installed === true && st_res.core.version == '1.14.4' &&
@@ -307,6 +310,26 @@ check(st_res.ok === true && st_res.state == 'running' &&
 check(index(st_raw_str, sb_secret_val) < 0 && index(st_raw_str, clash_secret_val) < 0 &&
 	!exists(st_res.apis.singbox_api, 'secret') && !exists(st_res.apis.clash_api, 'secret'),
 	'status strictly isolates and never leaks plaintext API secrets');
+
+let prev_state_snapshot = common.read_state(state_file);
+let legacy_state = {
+	...prev_state_snapshot,
+	effective: {
+		...prev_state_snapshot.effective,
+		tun_iface: 'tun0',
+		inbound_sources: { redirect: 'auto', tproxy: 'user', tun: 'auto' }
+	}
+};
+check(common.write_state(legacy_state, state_file), 'seed legacy state.json with deprecated tun keys');
+let st_legacy_res = call_rpc('status', {});
+check(st_legacy_res.ok === true &&
+	!exists(st_legacy_res.effective, 'tun_iface') &&
+	!exists(st_legacy_res.effective.inbound_sources, 'tun') &&
+	st_legacy_res.effective.inbound_sources.redirect == 'auto' &&
+	st_legacy_res.effective.inbound_sources.tproxy == 'user' &&
+	!exists(st_legacy_res.counters, 'tun_packets') && !exists(st_legacy_res.counters, 'tun_bytes'),
+	'status strips deprecated tun keys from legacy state.json');
+check(common.write_state(prev_state_snapshot, state_file), 'restore clean state.json');
 
 let sec_res = call_rpc('api_secret', {});
 check(sec_res.ok === true &&

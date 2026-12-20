@@ -368,7 +368,6 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 			gomemlimit: exists(bctx, 'effective_gomemlimit') ? bctx.effective_gomemlimit : (prev?.effective?.gomemlimit ?? null),
 			redirect_port: bctx.effective_redirect_port ?? null,
 			tproxy_port: bctx.effective_tproxy_port ?? null,
-			tun_iface: null,
 			dns_mode: d.mode || 'none',
 			dns_port: bctx.effective_dns_port ?? null,
 			local_dns_source: exists(bctx, 'local_dns_source') ? (bctx.local_dns_source || 'none') : (prev?.effective?.local_dns_source ?? 'none'),
@@ -379,7 +378,7 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 			wan_interfaces: (type(bctx.wan_interfaces) == 'array') ? bctx.wan_interfaces : (prev?.effective?.wan_interfaces ?? []),
 			acl_uses_direct_dns: exists(bctx, 'acl_uses_direct_dns') ? (bctx.acl_uses_direct_dns === true) : (prev?.effective?.acl_uses_direct_dns ?? false),
 			acl_direct_dns: exists(bctx, 'acl_direct_dns') ? (bctx.acl_direct_dns ?? null) : (prev?.effective?.acl_direct_dns ?? null),
-			inbound_sources: bctx.inbound_sources || { redirect: null, tproxy: null, tun: null },
+			inbound_sources: bctx.inbound_sources || { redirect: null, tproxy: null },
 			fakeip: bctx.fakeip || { ipv4: [], ipv6: [] }
 		},
 		access: acc_summary || default_access_summary(uci_cfg, prev.access),
@@ -441,7 +440,6 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			gomemlimit: compute_gomemlimit(uci_cfg?.global?.gomemlimit),
 			redirect_port: bctx?.effective_redirect_port ?? null,
 			tproxy_port: bctx?.effective_tproxy_port ?? null,
-			tun_iface: null,
 			dns_mode: uci_cfg?.dns?.mode || 'none',
 			dns_port: eff_dns_port ?? null,
 			local_dns_source: 'pending',
@@ -450,7 +448,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			...net_eff,
 			acl_uses_direct_dns: false,
 			acl_direct_dns: null,
-			inbound_sources: bctx?.inbound_sources || { redirect: null, tproxy: null, tun: null },
+			inbound_sources: bctx?.inbound_sources || { redirect: null, tproxy: null },
 			fakeip: eff_fakeip || { ipv4: [], ipv6: [] }
 		}
 		: ((old_state?.effective?.local_dns_source == 'pending')

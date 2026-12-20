@@ -18,7 +18,7 @@ function check(cond, msg) {
 function make_uci(overrides) {
 	let o = overrides || {};
 	let g = {
-		proxy_mode: 'tproxy_redirect',
+		proxy_mode: o.proxy_mode ?? 'tproxy_redirect',
 		fail_open: '0',
 		proxy_local: o.proxy_local ?? '0',
 		log_level: o.log_level ?? 'warn',
@@ -155,8 +155,14 @@ check(redir_in != null && redir_in.listen == '::' && redir_in.listen_port == 789
 	'auto-filled redirect inbound without deprecated sniff');
 check(tp_in != null && tp_in.listen == '::' && tp_in.listen_port == 7892 && tp_in.network == 'udp' && !exists(tp_in, 'sniff'),
 	'auto-filled UDP tproxy inbound without deprecated sniff');
-check(res_basic.context.inbound_sources.redirect == 'auto' && res_basic.context.inbound_sources.tproxy == 'auto',
-	'inbound_sources tracks auto injection');
+check(res_basic.context.inbound_sources.redirect == 'auto' && res_basic.context.inbound_sources.tproxy == 'auto' &&
+	!exists(res_basic.context.inbound_sources, 'tun') && !exists(res_basic.context, 'effective_tun_iface'),
+	'inbound_sources tracks auto injection without deprecated tun placeholders');
+let bad_mode_res = cb.transform_config({
+	outbounds: [ { type: 'direct', tag: 'direct' } ]
+}, make_uci({ proxy_mode: 'tun' }));
+check(bad_mode_res.ok === false && bad_mode_res.code == common.ERR_VALIDATE_FAILED,
+	'rejects unsupported proxy_mode such as tun');
 check(length(basic_cfg.route.rules) == 1 && basic_cfg.route.rules[0].ip_is_private === true,
 	'does not implicitly inject sniff or other business route rules');
 

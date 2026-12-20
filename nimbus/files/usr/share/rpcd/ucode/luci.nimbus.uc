@@ -916,7 +916,6 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 			skgid: (type(eff.skgid) == 'int' && eff.skgid > 0) ? eff.skgid : null,
 			redirect_port: eff.redirect_port ?? null,
 			tproxy_port: eff.tproxy_port ?? null,
-			tun_iface: null,
 			dns_mode: eff.dns_mode || d.mode || 'none',
 			dns_port: eff.dns_port ?? null,
 			local_dns_source: eff.local_dns_source || 'none',
@@ -926,8 +925,11 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 			lan_ifaces: (type(ninfo.lan_ifaces) == 'array') ? ninfo.lan_ifaces : [],
 			wan_interfaces: (type(ninfo.wan_interfaces) == 'array') ? ninfo.wan_interfaces : [],
 			inbound_sources: (type(eff.inbound_sources) == 'object')
-				? eff.inbound_sources
-				: { redirect: null, tproxy: null, tun: null },
+				? {
+					redirect: eff.inbound_sources.redirect ?? null,
+					tproxy: eff.inbound_sources.tproxy ?? null
+				}
+				: { redirect: null, tproxy: null },
 			fakeip: (type(eff.fakeip) == 'object')
 				? { ipv4: eff.fakeip.ipv4 || [], ipv6: eff.fakeip.ipv6 || [] }
 				: { ipv4: [], ipv6: [] }
@@ -938,8 +940,6 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 			tcp_bytes: cnt?.tcp_bytes ?? 0,
 			udp_packets: cnt?.udp_packets ?? 0,
 			udp_bytes: cnt?.udp_bytes ?? 0,
-			tun_packets: 0,
-			tun_bytes: 0,
 			acl_blocked_packets: cnt?.acl_blocked_packets ?? 0,
 			acl_blocked_bytes: cnt?.acl_blocked_bytes ?? 0,
 			lockdown_rejected_packets: cnt?.lockdown_rejected_packets ?? 0

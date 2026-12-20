@@ -23,7 +23,7 @@
 
 ### 1.2 自动补齐入站保留 Tag
 
-当用户配置文件缺少所需入站时，使用以下固定 `tag`（`nimbus-tun-in` 预留至 v1.1）：
+当用户配置文件缺少所需入站时，使用以下固定 `tag`：
 
 | 场景 | 自动注入 Tag |
 | :--- | :--- |
@@ -465,9 +465,8 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
       "effective_outbound_mark": 255,
       "effective_redirect_port": 7891,
       "effective_tproxy_port": 7892,
-      "effective_tun_iface": null,
       "effective_dns_port": 5353,
-      "inbound_sources": { "redirect": "auto", "tproxy": "user", "tun": null },
+      "inbound_sources": { "redirect": "auto", "tproxy": "user" },
       "fakeip": { "ipv4": ["198.18.0.0/15"], "ipv6": ["fc00::/18"] },
       "apis": {
         "singbox_api": { ... },

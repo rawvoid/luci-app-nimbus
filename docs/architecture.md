@@ -79,7 +79,7 @@
 
 ## 3. 运行组合矩阵与主/旁路由适配
 
-`nimbus` v1.0 聚焦于稳定完备的 **`proxy_mode = 'tproxy_redirect'`**，通过正交维度定义运行行为：**`{main, side}` × `{fail_open=0, fail_open=1}`**（`proxy_mode` 保留枚举扩展位，于 v1.1+ 引入 `tun` 模式）。
+`nimbus` 当前聚焦于稳定完备的 **`proxy_mode = 'tproxy_redirect'`**，通过正交维度定义运行行为：**`{main, side}` × `{fail_open=0, fail_open=1}`**（`proxy_mode` 保留枚举扩展位）。
 
 ### 3.1 主路由 (`main`) 与旁路由 (`side`) 自动识别与适配
 
@@ -97,7 +97,7 @@
 | **ICMP Redirect 与 RPF 处理** | 保持系统默认 | IPv4 设 `all` 与各 LAN 物理设备 `send_redirects=0`（绝不修改 `all.rp_filter`；仅在开启严格 RPF 时为 LAN 设备设 `rp_filter=2` 宽松模式）；在 `table inet nimbus` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` |
 | **防火墙与 DNS 边界检测** | 不改写 `/etc/config/firewall`：只读检测 LAN Zone `input`（含 `defaults.input` 继承与物理 `device`）、`syn_flood` 限速及 IPv6 `localservice` 风险并写入 `warnings` | 同左，额外检测 `defaults.drop_invalid='1'` 与未开 `masq` 的非对称直连冲突 |
 
-### 3.2 `tproxy_redirect` 数据面处理流水线（v1.1 预留 `tun` 扩展位）
+### 3.2 `tproxy_redirect` 数据面处理流水线
 
 访问控制（Access Control）100% 在内核态（`table inet nimbus` + `dnsmasq` 动态分流/拦截）闭环，**不改写任何用户态 `sing-box` 路由规则**。在 `table inet nimbus` 中通过前置单一裁决链 `prerouting_acl`（`dstnat - 10`，早于内核 `-100` `nf_nat_inet_fn()` 合流调度器）+ 2-bit `ct mark`（`0x10` 直连、`0x20` 送入代理、`0x30` 阻断，掩码 `0x30`）按以下顺序筛选流量：
 1. 入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 与无效/未追踪连接保护（`ct status dnat return` / `ct direction reply return` / `ct state invalid,untracked return`）、本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMPv6 NDP/差错报文放行
@@ -108,7 +108,6 @@
 
 末尾导流与阻断动作：
 - **`tproxy_redirect`**：`prerouting_acl`（`dstnat - 10`）仅完成首包 `ct mark` 裁决后，新建 TCP 代理流（`ct mark == 0x20`）由极简 NAT 链 `prerouting_tcp`（`dstnat + 3`）执行单条双栈 `redirect`；UDP 代理流由后置过滤链 `prerouting_tproxy`（`dstnat + 4`，位于 `fw4::dstnat` 与 `prerouting_dns` 之后）经 3 行 IPv4/IPv6 `tproxy` + `drop` 序列（开启本机 UDP 代理时复用共享子链 `acl_proxy_udp`，否则内联于链尾）+ 策略路由指向 `local default dev lo`；漏入转发链的 `0x20` 代理流由 `forward_acl`（`filter - 1`，对 `ct state invalid,untracked` 放行且在 `0x30` 阻断之后对 `ct status dnat` 放行）执行关联差错静默丢弃、Fake-IP/存量未重定向 TCP/非 ICMP 隧道防漏拦截（同时放行真实 IP `ICMP`/`ICMPv6` 诊断与 `reply` 跳数差错），阻断流（`ct mark == 0x30`）亦由 `forward_acl` 即时返回 `TCP RST` / `ICMP admin-prohibited` 拒绝响应。
-- **v1.1+ 扩展预留**：保留 `proxy_mode` 枚举及 `status.effective.tun_iface` / `counters.tun_*` 字段位，后续按需扩展 `tun` 导流分支。
 
 ---
 

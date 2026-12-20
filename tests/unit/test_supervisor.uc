@@ -560,6 +560,8 @@ let st_pl_gid = common.read_state(state_file);
 let pl_rules = fs.readfile(rules_file) || '';
 check(st_pl_gid.effective?.proxy_local === true &&
 	st_pl_gid.effective?.skgid == 450 &&
+	!exists(st_pl_gid.effective, 'tun_iface') &&
+	!exists(st_pl_gid.effective?.inbound_sources, 'tun') &&
 	index(pl_rules, 'meta skgid 450 return') >= 0 &&
 	index(pl_rules, 'udp dport 123 return') >= 0 &&
 	length(filter(st_pl_gid.warnings || [], (w) => index(w, 'system group "nimbus" not found') >= 0)) == 0,
@@ -847,6 +849,8 @@ check(st_wait?.state == 'waiting' && st_wait?.static_guard === true && st_wait?.
 	st_wait?.effective?.local_dns_source == 'pending' &&
 	st_wait?.effective?.redirect_port == 7891 &&
 	st_wait?.effective?.tproxy_port == 7892 &&
+	!exists(st_wait?.effective, 'tun_iface') &&
+	!exists(st_wait?.effective?.inbound_sources, 'tun') &&
 	st_wait?.core?.bin_size != null &&
 	fs.stat(wait_env.NIMBUS_CONFIG_FILE) == null &&
 	index(wait_rules, 'chain input_guard_dns {') >= 0 &&

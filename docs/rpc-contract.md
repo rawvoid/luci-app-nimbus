@@ -90,7 +90,6 @@
     "skgid": 450,
     "redirect_port": 7891,
     "tproxy_port": 7892,
-    "tun_iface": null,
     "dns_mode": "dnsmasq_singbox",
     "dns_port": 5353,
     "local_dns_source": "wan",
@@ -101,8 +100,7 @@
     "wan_interfaces": ["wan", "wan6"],
     "inbound_sources": {
       "redirect": "auto",
-      "tproxy": "user",
-      "tun": null
+      "tproxy": "user"
     },
     "fakeip": {
       "ipv4": ["198.18.0.0/15"],
@@ -126,8 +124,6 @@
     "tcp_bytes": 184291020,
     "udp_packets": 48920,
     "udp_bytes": 32910440,
-    "tun_packets": 0,
-    "tun_bytes": 0,
     "acl_blocked_packets": 128,
     "acl_blocked_bytes": 9720,
     "lockdown_rejected_packets": 0
@@ -158,7 +154,7 @@
   "warnings": []
 }
 ```
-> `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`static_guard` 为 `true` 表示当前 `table inet nimbus` 挂载的是 20 行极简静态护栏（阻断 LAN 公网转发与非 `lo` `:53` DNS，不接管 `dnsmasq`，路由器本机可自救）；在 `lockdown` 且 `static_guard == false` 时表示运行期崩溃后的原地保表锁定。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`cache.source` 枚举值：`"runtime"` | `"persisted"` | `"none"`，`cache.size` 单位为字节。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。v1.0 中 `proxy_mode` 固定为 `"tproxy_redirect"`，`effective.tun_iface`、`effective.inbound_sources.tun` 与 `counters.tun_packets`/`tun_bytes` 保持 `null`/`0`（预留供 v1.1 扩展）。
+> `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`static_guard` 为 `true` 表示当前 `table inet nimbus` 挂载的是 20 行极简静态护栏（阻断 LAN 公网转发与非 `lo` `:53` DNS，不接管 `dnsmasq`，路由器本机可自救）；在 `lockdown` 且 `static_guard == false` 时表示运行期崩溃后的原地保表锁定。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`cache.source` 枚举值：`"runtime"` | `"persisted"` | `"none"`，`cache.size` 单位为字节。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。当前 `proxy_mode` 固定为 `"tproxy_redirect"`。
 
 ### 2.2 `api_secret`（写）
 仅在前端用户点击“打开 / 复制控制面板连接配置”时按需调用，从 `/var/run/nimbus/config.json`（`0600`）实时读取探测到的明文 API `secret`。

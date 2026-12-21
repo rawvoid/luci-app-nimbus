@@ -2593,3 +2593,6 @@ msgstr ""
 
 msgid "Clear the persisted sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)?"
 msgstr ""
+
+msgid "Retry"
+msgstr ""

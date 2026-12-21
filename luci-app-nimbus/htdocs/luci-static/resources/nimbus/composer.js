@@ -1228,7 +1228,6 @@ function renderWorkspace(opts) {
 				nodeCounts.perSet = (res.per_set_counts && typeof res.per_set_counts === 'object') ? res.per_set_counts : {};
 				nodeCounts.perGroup = (res.per_group_counts && typeof res.per_group_counts === 'object') ? res.per_group_counts : {};
 			} else {
-				nodeCounts.key = '';
 				nodeCounts.error = nimbusApi.formatError(res);
 				nodeCounts.totalSubNodes = null;
 				nodeCounts.perSet = {};
@@ -1240,7 +1239,6 @@ function renderWorkspace(opts) {
 			if (destroyed || seq !== countsReqSeq)
 				return;
 			nodeCounts.loading = false;
-			nodeCounts.key = '';
 			nodeCounts.error = nimbusApi.formatError(err);
 			nodeCounts.totalSubNodes = null;
 			nodeCounts.perSet = {};
@@ -3296,7 +3294,18 @@ function renderWorkspace(opts) {
 		if (nodeCounts.error) {
 			nsNodes.push(E('div', {
 				'class': 'alert-message warning'
-			}, _('Failed to evaluate node counts: %s').format(nodeCounts.error)));
+			}, [
+				E('span', {}, _('Failed to evaluate node counts: %s').format(nodeCounts.error)),
+				' ',
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-action',
+					'click': function() {
+						refreshNodeCountsIfNeeded(true);
+						renderOutboundsTab();
+					}
+				}, _('Retry'))
+			]));
 		}
 
 		var orphanSets = draft.node_sets.filter(function(ns) {

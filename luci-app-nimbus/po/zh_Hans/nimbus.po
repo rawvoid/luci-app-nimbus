@@ -2598,3 +2598,6 @@ msgstr "确定清除 sing-box 缓存（含节点选择、规则集缓存与 Fake
 
 msgid "Clear the persisted sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)?"
 msgstr "确定清除已持久化的 sing-box 缓存（含节点选择、规则集缓存与 Fake-IP 状态）吗？"
+
+msgid "Retry"
+msgstr "重试"

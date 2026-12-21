@@ -855,7 +855,10 @@ function to_nonneg_int(v) {
 }
 
 function remove_tree(path) {
-	if (type(path) != 'string' || length(path) == 0 || path == '/')
+	if (type(path) != 'string' || length(path) == 0)
+		return true;
+	let stripped = replace(path, /\/+$/, '');
+	if (length(stripped) == 0 || stripped == '.' || stripped == '..' || match(stripped, /\/\.\.?$/))
 		return true;
 
 	let st = fs.lstat(path);
@@ -896,7 +899,7 @@ function run_cmd_capture(argv, timeout_ms, runner_fn) {
 			return { rc: r, output: '' };
 		if (type(r) == 'object' && exists(r, 'rc'))
 			return { rc: r.rc, output: r.output || '' };
-		return { rc: 0, output: '' };
+		return { rc: -1, output: 'invalid runner return value' };
 	}
 
 	if (type(argv) != 'array' || length(argv) == 0)
@@ -1261,7 +1264,7 @@ function cron_sync_tag(tag, line_or_null, crontab_path, opts) {
 function sync_built_cron(b, opts) {
 	if (!b || !b.ok)
 		return b;
-	let main_res = cron_sync_tag(b.tag, b.line, b.crontab_path, {
+	let main_res = cron_sync_tag(b.tag, b.line, b.crontab_file, {
 		skip_reload: (opts?.skip_reload === true)
 	});
 	return {

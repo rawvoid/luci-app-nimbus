@@ -537,13 +537,7 @@ function probe_core_entry(bin_path, is_active, extra) {
 
 function get_core_info(uci_cfg, opts) {
 	let options = opts || {};
-	if (type(uci_cfg) == 'object' && opts == null &&
-		!exists(uci_cfg, 'core') && !exists(uci_cfg, 'global')) {
-		options = uci_cfg;
-		uci_cfg = options.uci || null;
-	}
-
-	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let c = uci_data?.core || {};
 	let active_bin = common.resolve_active_core_bin(uci_data, options);
 	let active_st = active_bin ? fs.stat(active_bin) : null;
@@ -771,13 +765,7 @@ function build_channel_update_result(channel, release_input, uci_data, mirror_pr
 
 function check_update(uci_cfg, opts) {
 	let options = opts || {};
-	if (type(uci_cfg) == 'object' && opts == null &&
-		!exists(uci_cfg, 'core') && !exists(uci_cfg, 'global')) {
-		options = uci_cfg;
-		uci_cfg = options.uci || null;
-	}
-
-	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let c = uci_data?.core || {};
 	let repo = trim('' + (options.repo ?? c.repo ?? DEFAULT_REPO));
 	if (!match(repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)) {

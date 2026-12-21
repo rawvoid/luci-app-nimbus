@@ -1469,7 +1469,7 @@ function apply_rules(opts) {
 	};
 	let out_path = base_opts.output_path || common.RULES_NFT_FILE;
 	let run_dir = fs.dirname(out_path);
-	let list_sets_path = base_opts.list_sets_file || base_opts.list_sets_path ||
+	let list_sets_path = base_opts.list_sets_file ||
 		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
 	let wan_sets_path = base_opts.wan_sets_file || base_opts.wan_sets_path ||
 		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);
@@ -1706,7 +1706,7 @@ function apply_static_guard(opts) {
 
 	if (!options.check_only) {
 		let run_dir = fs.dirname(out_path);
-		let list_sets_path = options.list_sets_file || options.list_sets_path ||
+		let list_sets_path = options.list_sets_file ||
 			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
 		let wan_sets_path = options.wan_sets_file || options.wan_sets_path ||
 			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);

@@ -138,7 +138,7 @@ check(dm_custom.noresolv == '1' &&
 	dm_custom.server[1] == '192.168.1.2#5353',
 	'dnsmasq_custom mode sets custom_servers and restores original cachesize/dnssec from backup');
 
-let res_upstream = dns.setup_dns({
+let res_upstream = dns.setup_dns(null, {
 	mode: 'dnsmasq_singbox',
 	effective_dns_port: 5354,
 	uci_confdir: conf_dir,

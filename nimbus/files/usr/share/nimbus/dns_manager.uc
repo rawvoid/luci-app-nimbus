@@ -74,19 +74,6 @@ function fakeip_needs_rebind_disable(fakeip) {
 	return false;
 }
 
-function normalize_args(arg1, arg2) {
-	if (arg2 != null)
-		return { uci_cfg: arg1, opts: arg2 };
-
-	if (type(arg1) == 'object') {
-		if (exists(arg1, 'dns') || exists(arg1, 'global') || exists(arg1, 'proxy') || exists(arg1, 'access'))
-			return { uci_cfg: arg1, opts: {} };
-		return { uci_cfg: arg1.uci || null, opts: arg1 };
-	}
-
-	return { uci_cfg: null, opts: {} };
-}
-
 function to_server_list(val) {
 	if (type(val) == 'array') {
 		let out = [];
@@ -225,7 +212,7 @@ function probe_dnsmasq_capabilities(opts) {
 	if (!bin)
 		return { available: false, nftset: false };
 
-	let res = run_capture_cmd([ bin, '--version' ], 3000, options);
+	let res = run_capture_cmd([ bin, '--version' ], 3000);
 	if (res.rc != 0)
 		return { available: false, nftset: false };
 
@@ -365,7 +352,7 @@ function validate_dnsmasq_conf_file(conf_path, opts) {
 	if (!bin)
 		return { ok: true };
 
-	let res = run_capture_cmd([ bin, '--test', '-C', conf_path ], 3000, options);
+	let res = run_capture_cmd([ bin, '--test', '-C', conf_path ], 3000);
 	if (res.rc != 0) {
 		return {
 			ok: false,
@@ -1042,10 +1029,9 @@ function sync_acl_dns(uci_cfg, opts) {
 	};
 }
 
-function apply_dns(arg1, arg2) {
-	let norm = normalize_args(arg1, arg2);
-	let options = norm.opts || {};
-	let uci_cfg = norm.uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+function apply_dns(uci_cfg, opts) {
+	let options = opts || {};
+	uci_cfg = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let d = uci_cfg?.dns || {};
 
 	let mode = trim('' + (options.mode ?? d.mode ?? 'none'));

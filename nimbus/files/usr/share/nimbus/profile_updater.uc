@@ -131,10 +131,6 @@ function trigger_service_reload(opts) {
 
 function update_profiles(section_id, opts) {
 	let options = opts || {};
-	if (type(section_id) == 'object' && opts == null) {
-		options = section_id;
-		section_id = options.section_id || null;
-	}
 
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
@@ -504,13 +500,7 @@ function has_auto_update_subscriptions(uci_cfg) {
 
 function build_cron_line(uci_cfg, opts) {
 	let options = opts || {};
-	if (type(uci_cfg) == 'object' && opts == null &&
-		!exists(uci_cfg, 'global') && !exists(uci_cfg, 'proxy')) {
-		options = uci_cfg;
-		uci_cfg = options.uci || null;
-	}
-
-	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let g = uci_data?.global || {};
 	let global_enabled = exists(options, 'global_enabled')
 		? options.global_enabled
@@ -529,7 +519,7 @@ function build_cron_line(uci_cfg, opts) {
 	}
 
 	let tag = options.cron_tag || CRON_TAG;
-	let crontab_path = options.crontab_path || options.crontab_file || common.CRONTABS_ROOT;
+	let crontab_file = options.crontab_file || common.CRONTABS_ROOT;
 	let cmd = options.cron_cmd || CRON_CMD;
 	let line = want_cron ? sprintf('%s %s', expr, cmd) : null;
 
@@ -538,18 +528,13 @@ function build_cron_line(uci_cfg, opts) {
 		want: want_cron,
 		tag: tag,
 		line: line,
-		crontab_path: crontab_path
+		crontab_file: crontab_file
 	};
 }
 
 function sync_cron(uci_cfg, opts) {
 	let options = opts || {};
-	if (type(uci_cfg) == 'object' && opts == null &&
-		!exists(uci_cfg, 'global') && !exists(uci_cfg, 'proxy')) {
-		options = uci_cfg;
-	}
-
-	let b = build_cron_line(uci_cfg, opts);
+	let b = build_cron_line(uci_cfg, options);
 	return common.sync_built_cron(b, options);
 }
 

@@ -648,8 +648,13 @@ check(common.ensure_dir(rm_dir + '/sub/deep', 0755) &&
 	'seed nested directory for remove_tree test');
 check(common.remove_tree('/') === true && fs.stat('/') != null,
 	'common.remove_tree refuses to delete root directory');
+check(common.remove_tree('//') === true && common.remove_tree('/.') === true && common.remove_tree('/..') === true && fs.stat('/') != null,
+	'common.remove_tree refuses non-canonical root paths');
 check(common.remove_tree(rm_dir) === true && fs.stat(rm_dir) == null,
 	'common.remove_tree recursively removes nested directory');
+check(common.run_cmd_capture([ 'x' ], 1000, () => null).rc == -1 &&
+	common.run_cmd_capture([ 'x' ], 1000, () => ({ output: 'no rc' })).rc == -1,
+	'common.run_cmd_capture fails fast on malformed runner return value');
 
 let ims_file = work_dir + '/ims_ref.txt';
 check(common.atomic_write(ims_file, 'cached', 0644), 'create IMS reference file');
@@ -690,5 +695,19 @@ check(dl_res.ok === true &&
 	index(seen_curl, 'socks5h://[::1]:1080') >= 0 &&
 	seen_curl[length(seen_curl) - 1] == 'https://example.com/list.txt',
 	'common.http_download builds full curl argv with string timeouts, UA, headers, IMS, and proxy');
+
+let dl_bad_to = common.http_download('https://example.com/x', work_dir + '/dl2.out', {
+	connect_timeout: 'bad',
+	max_time: -5,
+	via_proxy: '1',
+	runner: (argv) => {
+		seen_curl = argv;
+		return 28;
+	}
+});
+check(dl_bad_to.ok === false && dl_bad_to.rc == 28 &&
+	index(seen_curl, '15') >= 0 && index(seen_curl, '60') >= 0 &&
+	index(seen_curl, '--proxy') < 0,
+	'common.http_download falls back on invalid timeouts, requires strict bool via_proxy, and reports non-zero rc');
 
 printf('test_common.uc: %d assertions passed\n', passed);

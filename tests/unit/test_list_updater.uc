@@ -176,7 +176,7 @@ let list_opts = {
 	cache_dir: cache_dir,
 	state_file: state_file,
 	rules_file: rules_file,
-	list_sets_path: list_sets_file,
+	list_sets_file: list_sets_file,
 	acl_conf_dir: acl_conf_dir,
 	dnsmasq_has_nftset: true,
 	skip_dns_test: true,
@@ -336,7 +336,7 @@ let crontab_file = work_dir + '/crontab_root';
 let cron_built = lu.build_cron_line(null, {
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
-	crontab_path: crontab_file
+	crontab_file: crontab_file
 });
 check(cron_built.ok === true && cron_built.want === true && cron_built.tag == lu.CRON_TAG &&
 	index(cron_built.line || '', '30 3 * * *') == 0,
@@ -345,7 +345,7 @@ let cron_default_built = lu.build_cron_line({
 	global: { enabled: '1' },
 	access: { auto_update: '1' }
 }, {
-	crontab_path: crontab_file
+	crontab_file: crontab_file
 });
 check(cron_default_built.ok === true && cron_default_built.want === true &&
 	index(cron_default_built.line || '', '30 3 * * *') == 0,
@@ -354,7 +354,7 @@ check(common.atomic_write(crontab_file, '0 2 * * * /usr/bin/other_job\n', 0600),
 let cron_on = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
-	crontab_path: crontab_file,
+	crontab_file: crontab_file,
 	skip_reload: true
 });
 let cron_content = fs.readfile(crontab_file) || '';
@@ -367,19 +367,19 @@ check(cron_on.ok === true && cron_on.changed === true &&
 let cron_global_off = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
-	crontab_path: crontab_file,
+	crontab_file: crontab_file,
 	global_enabled: '0'
 });
 check(cron_global_off.ok === true &&
 	index(fs.readfile(crontab_file) || '', '# nimbus-list-sync') < 0,
 	'sync_cron removes # nimbus-list-sync when global.enabled=0');
-check(lu.sync_cron(null, { uci_confdir: conf_dir, uci_savedir: save_dir, crontab_path: crontab_file }).ok === true,
+check(lu.sync_cron(null, { uci_confdir: conf_dir, uci_savedir: save_dir, crontab_file: crontab_file }).ok === true,
 	're-enable # nimbus-list-sync before auto_update=0 test');
 
 let cron_off = lu.sync_cron(null, {
 	uci_confdir: conf_dir,
 	uci_savedir: save_dir,
-	crontab_path: crontab_file,
+	crontab_file: crontab_file,
 	auto_update: '0'
 });
 let cron_off_txt = fs.readfile(crontab_file) || '';
@@ -621,7 +621,7 @@ let dom_opts = {
 	cache_dir: dom_cache_dir,
 	state_file: dom_state_file,
 	rules_file: dom_rules_file,
-	list_sets_path: dom_list_sets,
+	list_sets_file: dom_list_sets,
 	acl_conf_dir: dom_acl_dir,
 	dnsmasq_has_nftset: true,
 	skip_dns_test: true,
@@ -1108,7 +1108,7 @@ let fam_opts = {
 	cache_dir: fam_cache,
 	state_file: fam_state,
 	rules_file: fam_rules,
-	list_sets_path: fam_list_sets,
+	list_sets_file: fam_list_sets,
 	acl_conf_dir: fam_acl_dir,
 	dnsmasq_has_nftset: true,
 	skip_dns_test: true,

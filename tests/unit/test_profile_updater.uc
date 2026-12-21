@@ -189,14 +189,14 @@ check(res_due.ok === true && length(res_due.results) == 1 &&
 let crontab_file = work_dir + '/crontab_root';
 let prof_cron_built = pu.build_cron_line(null, {
 	uci_confdir: conf_dir,
-	crontab_path: crontab_file
+	crontab_file: crontab_file
 });
 check(prof_cron_built.ok === true && prof_cron_built.want === true && prof_cron_built.tag == pu.CRON_TAG &&
 	index(prof_cron_built.line || '', '0 * * * *') == 0,
 	'build_cron_line constructs valid profile-updater cron descriptor');
 let cron_add = pu.sync_cron(null, {
 	uci_confdir: conf_dir,
-	crontab_path: crontab_file,
+	crontab_file: crontab_file,
 	skip_reload: true
 });
 check(cron_add.ok === true && cron_add.changed === true &&
@@ -205,17 +205,17 @@ check(cron_add.ok === true && cron_add.changed === true &&
 
 let cron_global_off = pu.sync_cron(null, {
 	uci_confdir: conf_dir,
-	crontab_path: crontab_file,
+	crontab_file: crontab_file,
 	global_enabled: '0'
 });
 check(cron_global_off.ok === true && index(fs.readfile(crontab_file) || '', '# nimbus-profile') < 0,
 	'sync_cron removes # nimbus-profile when global.enabled=0');
-check(pu.sync_cron(null, { uci_confdir: conf_dir, crontab_path: crontab_file }).ok === true,
+check(pu.sync_cron(null, { uci_confdir: conf_dir, crontab_file: crontab_file }).ok === true,
 	're-enable # nimbus-profile before explicit enabled=false test');
 
 let cron_del = pu.sync_cron(null, {
 	uci_confdir: conf_dir,
-	crontab_path: crontab_file,
+	crontab_file: crontab_file,
 	enabled: false
 });
 check(cron_del.ok === true && index(fs.readfile(crontab_file) || '', '# nimbus-profile') < 0,

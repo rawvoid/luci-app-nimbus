@@ -1090,7 +1090,7 @@ function reload_access_control(uci_cfg, opts) {
 
 			if (length(keys(sets_map)) > 0) {
 				let sres = nft.reload_sets(sets_map, {
-					output_path: options.list_sets_path || common.LIST_SETS_NFT_FILE,
+					output_path: options.list_sets_file || common.LIST_SETS_NFT_FILE,
 					nft_bin: options.nft_bin,
 					dry_run: options.nft_dry_run,
 					check_only: options.nft_check_only,
@@ -1186,7 +1186,7 @@ function reload_access_control(uci_cfg, opts) {
 				source_entries: model.source_entries,
 				group_file: options.group_file,
 				output_path: options.rules_file || common.RULES_NFT_FILE,
-				list_sets_path: options.list_sets_path || common.LIST_SETS_NFT_FILE,
+				list_sets_file: options.list_sets_file || common.LIST_SETS_NFT_FILE,
 				nft_bin: options.nft_bin,
 				dry_run: options.nft_dry_run,
 				check_only: options.nft_check_only,
@@ -1411,10 +1411,6 @@ function save_local_list(filename, content_or_null, opts) {
 
 function update_lists(section_id, opts) {
 	let options = opts || {};
-	if (type(section_id) == 'object' && opts == null) {
-		options = section_id;
-		section_id = options.section_id || null;
-	}
 
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let sections = get_list_sections(uci_data);
@@ -1769,13 +1765,7 @@ const is_valid_cron_expr = common.is_valid_cron_expr;
 
 function build_cron_line(uci_cfg, opts) {
 	let options = opts || {};
-	if (type(uci_cfg) == 'object' && opts == null &&
-		!exists(uci_cfg, 'access') && !exists(uci_cfg, 'global')) {
-		options = uci_cfg;
-		uci_cfg = options.uci || null;
-	}
-
-	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let g = uci_data?.global || {};
 	let acc = uci_data?.access || {};
 
@@ -1799,7 +1789,7 @@ function build_cron_line(uci_cfg, opts) {
 	}
 
 	let tag = options.cron_tag || CRON_TAG;
-	let crontab_path = options.crontab_path || options.crontab_file || common.CRONTABS_ROOT;
+	let crontab_file = options.crontab_file || common.CRONTABS_ROOT;
 	let cmd = options.cron_cmd || CRON_CMD;
 	let line = is_on ? sprintf('%s %s', cron_expr, cmd) : null;
 
@@ -1808,18 +1798,13 @@ function build_cron_line(uci_cfg, opts) {
 		want: is_on,
 		tag: tag,
 		line: line,
-		crontab_path: crontab_path
+		crontab_file: crontab_file
 	};
 }
 
 function sync_cron(uci_cfg, opts) {
 	let options = opts || {};
-	if (type(uci_cfg) == 'object' && opts == null &&
-		!exists(uci_cfg, 'access') && !exists(uci_cfg, 'global')) {
-		options = uci_cfg;
-	}
-
-	let b = build_cron_line(uci_cfg, opts);
+	let b = build_cron_line(uci_cfg, options);
 	return common.sync_built_cron(b, options);
 }
 

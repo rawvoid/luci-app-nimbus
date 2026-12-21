@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as uloop from 'uloop';
 import * as common from 'common';
+import * as rctx from 'runtime_ctx';
 import * as net from 'network';
 import * as cb from 'config_builder';
 import * as nft from 'nft_manager';
@@ -25,69 +26,8 @@ const WAIT_UPSTREAM_EXIT_CODE = 12;
 const PRESERVE_LIVE_FAIL_EXIT_CODE = 13;
 const CACHE_SPACE_RESERVE_BYTES = 524288;
 
-function env_int(name, fallback) {
-	let raw = getenv(name);
-	if (type(raw) != 'string' || !match(trim(raw), /^[0-9]+$/))
-		return fallback;
-	let n = int(trim(raw), 10);
-	return (!common.isnan(n) && n >= 0) ? n : fallback;
-}
-
-function get_runtime_paths() {
-	let env_work = common.normalize_dir(getenv('NIMBUS_WORK_DIR'));
-	let env_runtime = common.normalize_dir(getenv('NIMBUS_RUNTIME_DIR'));
-	let runtime_dir = env_runtime || env_work || common.RUN_DIR;
-	let work_dir = env_work || runtime_dir;
-	let raw_nftset_env = getenv('NIMBUS_DNSMASQ_HAS_NFTSET');
-	let nftset_override = (raw_nftset_env == '1') ? true : ((raw_nftset_env == '0') ? false : null);
-
-	return {
-		uci_confdir: getenv('NIMBUS_UCI_CONFDIR') || null,
-		uci_savedir: getenv('NIMBUS_UCI_SAVEDIR') || null,
-		bin_dir: getenv('NIMBUS_BIN_DIR') || null,
-		bin_path: getenv('NIMBUS_BIN_PATH') || null,
-		profile_path: getenv('NIMBUS_PROFILE_PATH') || null,
-		composers_dir: getenv('NIMBUS_COMPOSERS_DIR') || common.COMPOSERS_DIR,
-		profiles_dir: getenv('NIMBUS_PROFILES_DIR') || common.PROFILES_DIR,
-		config_file: getenv('NIMBUS_CONFIG_FILE') || common.run_path(runtime_dir, common.CONFIG_FILE),
-		work_dir: work_dir,
-		runtime_dir: runtime_dir,
-		runtime_cache_file: getenv('NIMBUS_CACHE_FILE') || common.run_path(work_dir, common.RUNTIME_CACHE_FILE),
-		persist_cache_file: getenv('NIMBUS_PERSIST_CACHE_FILE') || common.PERSIST_CACHE_FILE,
-		core_stamp_file: getenv('NIMBUS_CORE_STAMP_FILE') || common.run_path(runtime_dir, common.CORE_STAMP_FILE),
-		pid_file: getenv('NIMBUS_PID_FILE') || common.run_path(runtime_dir, common.PID_FILE),
-		state_file: getenv('NIMBUS_STATE_FILE') || common.run_path(runtime_dir, common.STATE_FILE),
-		lock_file: getenv('NIMBUS_LOCK_FILE') || common.run_path(runtime_dir, common.LOCK_FILE),
-		rules_file: getenv('NIMBUS_RULES_FILE') || common.run_path(runtime_dir, common.RULES_NFT_FILE),
-		list_sets_file: getenv('NIMBUS_LIST_SETS_FILE') || common.run_path(runtime_dir, common.LIST_SETS_NFT_FILE),
-		wan_sets_file: getenv('NIMBUS_WAN_SETS_FILE') || common.run_path(runtime_dir, common.WAN_SETS_NFT_FILE),
-		route_state_path: common.run_path(runtime_dir, common.ROUTE_STATE_FILE),
-		sysctl_backup_path: common.run_path(runtime_dir, common.SYSCTL_BACKUP_FILE),
-		log_file: getenv('NIMBUS_LOG_FILE') || common.LOG_FILE,
-		check_dir: getenv('NIMBUS_CHECK_DIR') || common.CHECK_DIR,
-		dns_backup_file: getenv('NIMBUS_DNS_BACKUP_FILE') || common.DNS_BACKUP_FILE,
-		acl_conf_dir: getenv('NIMBUS_ACL_CONF_DIR') ||
-			((runtime_dir != common.RUN_DIR) ? ((runtime_dir == '/' ? '' : runtime_dir) + '/dnsmasq.d') : null),
-		dnsmasq_bin: getenv('NIMBUS_DNSMASQ_BIN') || null,
-		dnsmasq_init: getenv('NIMBUS_DNSMASQ_INIT') || null,
-		dnsmasq_has_nftset: nftset_override,
-		local_lists_dir: getenv('NIMBUS_LOCAL_LISTS_DIR') || null,
-		cache_lists_dir: getenv('NIMBUS_CACHE_LISTS_DIR') || null,
-		crontab_file: getenv('NIMBUS_CRONTAB_FILE') || null,
-		resolv_auto_path: getenv('NIMBUS_RESOLV_AUTO_PATH') || null,
-		ubus_dump_file: getenv('NIMBUS_UBUS_DUMP_FILE') || null,
-		proc_route_path: getenv('NIMBUS_PROC_ROUTE_PATH') || null,
-		group_file: getenv('NIMBUS_GROUP_FILE') || null,
-		init_script: getenv('NIMBUS_INIT_SCRIPT') || '/etc/init.d/nimbus',
-		nft_bin: getenv('NFT_BIN') || null,
-		nft_dry_run: (getenv('NIMBUS_NFT_DRY_RUN') == '1'),
-		nft_check_only: (getenv('NIMBUS_NFT_CHECK_ONLY') == '1'),
-		skip_routes: (getenv('NIMBUS_SKIP_ROUTES') == '1'),
-		skip_hotplug_reload: (getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') == '1' || (getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') != '0' && getenv('NIMBUS_SKIP_ROUTES') == '1')),
-		skip_dns_reload: (getenv('NIMBUS_SKIP_DNS_RELOAD') == '1' || getenv('NIMBUS_SKIP_ROUTES') == '1'),
-		skip_cron_sync: (getenv('NIMBUS_SKIP_CRON_SYNC') == '1' || (getenv('NIMBUS_SKIP_CRON_SYNC') != '0' && !getenv('NIMBUS_CRONTAB_FILE') && getenv('NIMBUS_SKIP_ROUTES') == '1'))
-	};
-}
+const env_int = rctx.env_int;
+const get_runtime_paths = rctx.from_env;
 
 function make_route_opts(uci_cfg, paths, extra) {
 	return {
@@ -923,14 +863,12 @@ function cmd_prepare_start(paths, mode) {
 		lu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
-			crontab_file: paths.crontab_file,
-			crontab_path: paths.crontab_file
+			crontab_file: paths.crontab_file
 		});
 		pu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
-			crontab_file: paths.crontab_file,
-			crontab_path: paths.crontab_file
+			crontab_file: paths.crontab_file
 		});
 	}
 
@@ -1087,14 +1025,12 @@ function cmd_stop(paths) {
 		lu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
-			crontab_file: paths.crontab_file,
-			crontab_path: paths.crontab_file
+			crontab_file: paths.crontab_file
 		});
 		pu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
-			crontab_file: paths.crontab_file,
-			crontab_path: paths.crontab_file
+			crontab_file: paths.crontab_file
 		});
 	}
 
@@ -1281,7 +1217,7 @@ function cmd_hotplug(paths, hotplug_action) {
 			cache_dir: paths.cache_lists_dir,
 			state_file: paths.state_file,
 			rules_file: paths.rules_file,
-			list_sets_path: paths.list_sets_file,
+			list_sets_file: paths.list_sets_file,
 			group_file: paths.group_file,
 			nft_bin: paths.nft_bin,
 			acl_conf_dir: paths.acl_conf_dir,

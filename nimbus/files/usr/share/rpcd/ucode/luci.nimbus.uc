@@ -5,6 +5,7 @@ import * as uci from 'uci';
 import * as ubus from 'ubus';
 import * as uloop from 'uloop';
 import * as common from 'nimbus.common';
+import * as rctx from 'nimbus.runtime_ctx';
 import * as net from 'nimbus.network';
 import * as cb from 'nimbus.config_builder';
 import * as cc from 'nimbus.config_composer';
@@ -24,76 +25,7 @@ let job_seq = 0;
 
 function get_cfg() {
 	let ov = (type(global?.__nimbus_rpc_cfg) == 'object') ? global.__nimbus_rpc_cfg : {};
-	let uci_confdir = ov.uci_confdir ?? getenv('NIMBUS_UCI_CONFDIR') ?? null;
-	let uci_savedir = ov.uci_savedir ?? getenv('NIMBUS_UCI_SAVEDIR') ??
-		(uci_confdir ? (uci_confdir + '/.uci') : null);
-	let repo_root = getenv('NIMBUS_REPO_ROOT');
-	let default_lib = repo_root ? (repo_root + '/nimbus/files/usr/share/nimbus') : '/usr/share/nimbus';
-	let state_file = ov.state_file ?? getenv('NIMBUS_STATE_FILE') ?? common.STATE_FILE;
-
-	return {
-		uci_confdir: uci_confdir,
-		uci_savedir: uci_savedir,
-		state_file: state_file,
-		runtime_cache_file: ov.runtime_cache_file ?? getenv('NIMBUS_CACHE_FILE') ?? common.run_path(fs.dirname(state_file), common.RUNTIME_CACHE_FILE),
-		persist_cache_file: ov.persist_cache_file ?? getenv('NIMBUS_PERSIST_CACHE_FILE') ?? common.PERSIST_CACHE_FILE,
-		config_file: ov.config_file ?? getenv('NIMBUS_CONFIG_FILE') ?? common.CONFIG_FILE,
-		rules_file: ov.rules_file ?? getenv('NIMBUS_RULES_FILE') ?? common.RULES_NFT_FILE,
-		list_sets_file: ov.list_sets_file ?? getenv('NIMBUS_LIST_SETS_FILE') ?? common.LIST_SETS_NFT_FILE,
-		pid_file: ov.pid_file ?? getenv('NIMBUS_PID_FILE') ?? common.PID_FILE,
-		lock_file: ov.lock_file ?? getenv('NIMBUS_LOCK_FILE') ?? common.LOCK_FILE,
-		log_file: ov.log_file ?? getenv('NIMBUS_LOG_FILE') ?? common.LOG_FILE,
-		composers_dir: ov.composers_dir ?? getenv('NIMBUS_COMPOSERS_DIR') ?? common.COMPOSERS_DIR,
-		profiles_dir: ov.profiles_dir ?? getenv('NIMBUS_PROFILES_DIR') ?? common.PROFILES_DIR,
-		local_lists_dir: ov.local_lists_dir ?? getenv('NIMBUS_LOCAL_LISTS_DIR') ?? common.LOCAL_LISTS_DIR,
-		cache_lists_dir: ov.cache_lists_dir ?? getenv('NIMBUS_CACHE_LISTS_DIR') ?? common.CACHE_LISTS_DIR,
-		acl_conf_dir: ov.acl_conf_dir ?? getenv('NIMBUS_ACL_CONF_DIR') ?? null,
-		dnsmasq_bin: ov.dnsmasq_bin ?? getenv('NIMBUS_DNSMASQ_BIN') ?? null,
-		dnsmasq_init: ov.dnsmasq_init ?? getenv('NIMBUS_DNSMASQ_INIT') ?? null,
-		dnsmasq_has_nftset: ov.dnsmasq_has_nftset ?? null,
-		skip_dns_reload: (ov.skip_dns_reload === true || getenv('NIMBUS_SKIP_DNS_RELOAD') == '1'),
-		skip_dns_test: (ov.skip_dns_test === true),
-		core_task_file: ov.core_task_file ?? getenv('NIMBUS_CORE_TASK_FILE') ?? common.CORE_TASK_FILE,
-		upload_profile_path: ov.upload_profile_path ?? getenv('NIMBUS_UPLOAD_PROFILE_PATH') ?? common.UPLOAD_PROFILE_PATH,
-		upload_list_path: ov.upload_list_path ?? getenv('NIMBUS_UPLOAD_LIST_PATH') ?? common.UPLOAD_LIST_PATH,
-		upload_bin_path: ov.upload_bin_path ?? getenv('NIMBUS_UPLOAD_BIN_PATH') ?? common.UPLOAD_BIN_PATH,
-		crontab_file: ov.crontab_file ?? getenv('NIMBUS_CRONTAB_FILE') ?? common.CRONTABS_ROOT,
-		check_dir: ov.check_dir ?? getenv('NIMBUS_CHECK_DIR') ?? common.CHECK_DIR,
-		core_work_dir: ov.core_work_dir ?? getenv('NIMBUS_CORE_WORK_DIR') ?? '/tmp/nimbus-core-dl',
-		init_script: ov.init_script ?? getenv('NIMBUS_INIT_SCRIPT') ?? '/etc/init.d/nimbus',
-		cron_init: ov.cron_init ?? getenv('NIMBUS_CRON_INIT') ?? '/etc/init.d/cron',
-		nft_bin: ov.nft_bin ?? getenv('NFT_BIN') ?? '/usr/sbin/nft',
-		ucode_bin: ov.ucode_bin ?? getenv('NIMBUS_UCODE_BIN') ?? '/usr/bin/ucode',
-		lib_dir: ov.lib_dir ?? getenv('NIMBUS_LIB_DIR') ?? default_lib,
-		ubus_socket: ov.ubus_socket ?? getenv('UBUS_SOCKET') ?? null,
-		bin_dir: ov.bin_dir ?? getenv('NIMBUS_BIN_DIR') ?? null,
-		bin_path: ov.bin_path ?? getenv('NIMBUS_BIN_PATH') ?? null,
-		curl_bin: ov.curl_bin ?? getenv('NIMBUS_CURL_BIN') ?? null,
-		openwrt_arch: ov.openwrt_arch ?? getenv('NIMBUS_OPENWRT_ARCH') ?? null,
-		openwrt_release_path: ov.openwrt_release_path ?? getenv('NIMBUS_OPENWRT_RELEASE') ?? null,
-		release_json: ov.release_json ?? null,
-		stable_release_json: ov.stable_release_json ?? null,
-		prerelease_release_json: ov.prerelease_release_json ?? null,
-		tmp_free_bytes: ov.tmp_free_bytes ?? null,
-		target_free_bytes: ov.target_free_bytes ?? null,
-		tmp_free_kb: ov.tmp_free_kb ?? null,
-		target_free_kb: ov.target_free_kb ?? null,
-		same_fs: ov.same_fs ?? null,
-		nft_dry_run: (ov.nft_dry_run != null) ? (ov.nft_dry_run === true) : (getenv('NIMBUS_NFT_DRY_RUN') == '1'),
-		nft_check_only: (ov.nft_check_only != null) ? (ov.nft_check_only === true) : (getenv('NIMBUS_NFT_CHECK_ONLY') == '1'),
-		skip_nft: (ov.skip_nft === true || getenv('NIMBUS_SKIP_NFT') == '1'),
-		skip_core_probe: (ov.skip_core_probe === true),
-		skip_cron_reload: (ov.skip_cron_reload === true || getenv('NIMBUS_SKIP_CRON_RELOAD') == '1'),
-		skip_reload: (ov.skip_reload === true || getenv('NIMBUS_SKIP_RELOAD') == '1'),
-		disable_ubus: (ov.disable_ubus === true),
-		mock_counters: ov.mock_counters ?? null,
-		mock_core_info: ov.mock_core_info ?? null,
-		mock_core_check: ov.mock_core_check ?? null,
-		resolv_auto_path: ov.resolv_auto_path ?? getenv('NIMBUS_RESOLV_AUTO_PATH') ?? null,
-		ubus_dump: ov.ubus_dump ?? null,
-		proc_route_path: ov.proc_route_path ?? null,
-		wan_dns_servers: ov.wan_dns_servers ?? null
-	};
+	return rctx.from_env(ov);
 }
 
 const fail = common.fail;
@@ -192,140 +124,8 @@ function with_uci_commit(cfg, mutate_fn, commit_err_msg) {
 	return { ok: true };
 }
 
-function build_worker_opts(cfg) {
-	let opts = {
-		state_file: cfg.state_file,
-		pid_file: cfg.pid_file,
-		lock_file: cfg.lock_file,
-		config_file: cfg.config_file,
-		rules_file: cfg.rules_file,
-		list_sets_path: cfg.list_sets_file,
-		composers_dir: cfg.composers_dir,
-		profiles_dir: cfg.profiles_dir,
-		local_dir: cfg.local_lists_dir,
-		cache_dir: cfg.cache_lists_dir,
-		task_file: cfg.core_task_file,
-		check_dir: cfg.check_dir,
-		work_dir: cfg.core_work_dir,
-		init_script: cfg.init_script,
-		nft_bin: cfg.nft_bin,
-		nft_dry_run: cfg.nft_dry_run,
-		nft_check_only: cfg.nft_check_only
-	};
-	if (cfg.uci_confdir)
-		opts.uci_confdir = cfg.uci_confdir;
-	if (cfg.uci_savedir)
-		opts.uci_savedir = cfg.uci_savedir;
-	if (cfg.acl_conf_dir)
-		opts.acl_conf_dir = cfg.acl_conf_dir;
-	if (cfg.dnsmasq_bin)
-		opts.dnsmasq_bin = cfg.dnsmasq_bin;
-	if (cfg.dnsmasq_init)
-		opts.dnsmasq_init = cfg.dnsmasq_init;
-	if (type(cfg.dnsmasq_has_nftset) == 'bool')
-		opts.dnsmasq_has_nftset = cfg.dnsmasq_has_nftset;
-	if (cfg.skip_dns_reload)
-		opts.skip_dns_reload = true;
-	if (cfg.skip_dns_test)
-		opts.skip_dns_test = true;
-	if (cfg.bin_dir)
-		opts.bin_dir = cfg.bin_dir;
-	if (cfg.bin_path)
-		opts.bin_path = cfg.bin_path;
-	if (cfg.upload_bin_path)
-		opts.upload_path = cfg.upload_bin_path;
-	if (cfg.curl_bin)
-		opts.curl_bin = cfg.curl_bin;
-	if (cfg.openwrt_arch)
-		opts.openwrt_arch = cfg.openwrt_arch;
-	if (cfg.openwrt_release_path)
-		opts.openwrt_release_path = cfg.openwrt_release_path;
-	if (cfg.release_json != null)
-		opts.release_json = cfg.release_json;
-	if (cfg.stable_release_json != null)
-		opts.stable_release_json = cfg.stable_release_json;
-	if (cfg.prerelease_release_json != null)
-		opts.prerelease_release_json = cfg.prerelease_release_json;
-	if (cfg.tmp_free_bytes != null)
-		opts.tmp_free_bytes = cfg.tmp_free_bytes;
-	if (cfg.target_free_bytes != null)
-		opts.target_free_bytes = cfg.target_free_bytes;
-	if (cfg.tmp_free_kb != null)
-		opts.tmp_free_kb = cfg.tmp_free_kb;
-	if (cfg.target_free_kb != null)
-		opts.target_free_kb = cfg.target_free_kb;
-	if (cfg.same_fs != null)
-		opts.same_fs = cfg.same_fs;
-	if (cfg.skip_reload)
-		opts.skip_reload = true;
-	if (cfg.resolv_auto_path)
-		opts.resolv_auto_path = cfg.resolv_auto_path;
-	if (cfg.ubus_dump != null)
-		opts.ubus_dump = cfg.ubus_dump;
-	if (cfg.proc_route_path != null)
-		opts.proc_route_path = cfg.proc_route_path;
-	if (cfg.wan_dns_servers != null)
-		opts.wan_dns_servers = cfg.wan_dns_servers;
-	if (cfg.disable_ubus)
-		opts.skip_ubus = true;
-	return opts;
-}
-
-function build_child_env(cfg) {
-	let env = {
-		PATH: getenv('PATH') || '/usr/sbin:/usr/bin:/sbin:/bin',
-		TMPDIR: getenv('TMPDIR') || '/tmp'
-	};
-	if (cfg.uci_confdir)
-		env.NIMBUS_UCI_CONFDIR = cfg.uci_confdir;
-	if (cfg.uci_savedir)
-		env.NIMBUS_UCI_SAVEDIR = cfg.uci_savedir;
-	if (cfg.state_file)
-		env.NIMBUS_STATE_FILE = cfg.state_file;
-	if (cfg.lock_file)
-		env.NIMBUS_LOCK_FILE = cfg.lock_file;
-	if (cfg.config_file)
-		env.NIMBUS_CONFIG_FILE = cfg.config_file;
-	if (cfg.rules_file)
-		env.NIMBUS_RULES_FILE = cfg.rules_file;
-	if (cfg.list_sets_file)
-		env.NIMBUS_LIST_SETS_FILE = cfg.list_sets_file;
-	if (cfg.pid_file)
-		env.NIMBUS_PID_FILE = cfg.pid_file;
-	if (cfg.runtime_cache_file)
-		env.NIMBUS_CACHE_FILE = cfg.runtime_cache_file;
-	if (cfg.persist_cache_file)
-		env.NIMBUS_PERSIST_CACHE_FILE = cfg.persist_cache_file;
-	if (cfg.log_file)
-		env.NIMBUS_LOG_FILE = cfg.log_file;
-	if (cfg.composers_dir)
-		env.NIMBUS_COMPOSERS_DIR = cfg.composers_dir;
-	if (cfg.profiles_dir)
-		env.NIMBUS_PROFILES_DIR = cfg.profiles_dir;
-	if (cfg.bin_dir)
-		env.NIMBUS_BIN_DIR = cfg.bin_dir;
-	if (cfg.bin_path)
-		env.NIMBUS_BIN_PATH = cfg.bin_path;
-	if (cfg.check_dir)
-		env.NIMBUS_CHECK_DIR = cfg.check_dir;
-	if (cfg.local_lists_dir)
-		env.NIMBUS_LOCAL_LISTS_DIR = cfg.local_lists_dir;
-	if (cfg.cache_lists_dir)
-		env.NIMBUS_CACHE_LISTS_DIR = cfg.cache_lists_dir;
-	if (cfg.acl_conf_dir)
-		env.NIMBUS_ACL_CONF_DIR = cfg.acl_conf_dir;
-	if (cfg.dnsmasq_bin)
-		env.NIMBUS_DNSMASQ_BIN = cfg.dnsmasq_bin;
-	if (cfg.dnsmasq_init)
-		env.NIMBUS_DNSMASQ_INIT = cfg.dnsmasq_init;
-	if (cfg.skip_dns_reload)
-		env.NIMBUS_SKIP_DNS_RELOAD = '1';
-	if (cfg.crontab_file)
-		env.NIMBUS_CRONTAB_FILE = cfg.crontab_file;
-	if (cfg.resolv_auto_path)
-		env.NIMBUS_RESOLV_AUTO_PATH = cfg.resolv_auto_path;
-	return env;
-}
+const build_worker_opts = rctx.to_worker_opts;
+const build_child_env = rctx.to_child_env;
 
 function get_ubus_conn(cfg) {
 	if (cfg.disable_ubus)
@@ -663,8 +463,8 @@ function sync_cron_nonblocking(kind, uci_cfg, cfg) {
 	let cpath = cfg.crontab_file || common.CRONTABS_ROOT;
 	let is_root = (cpath == common.CRONTABS_ROOT);
 	let res = (kind == 'profile')
-		? pu.sync_cron(uci_cfg, { crontab_path: cpath, skip_reload: true })
-		: lu.sync_cron(uci_cfg, { crontab_path: cpath, skip_reload: true });
+		? pu.sync_cron(uci_cfg, { crontab_file: cpath, skip_reload: true })
+		: lu.sync_cron(uci_cfg, { crontab_file: cpath, skip_reload: true });
 
 	if (res?.changed && is_root && !cfg.skip_cron_reload && fs.access(cfg.cron_init, 'x'))
 		run_detached(cfg.cron_init, [ 'reload' ], build_child_env(cfg), null);

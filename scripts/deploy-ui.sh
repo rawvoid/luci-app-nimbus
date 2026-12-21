@@ -4,8 +4,8 @@
 # then clears LuCI caches and reloads rpcd/uhttpd without restarting nimbus.
 #
 # Usage:
-#   ./scripts/deploy-ui.sh                  # Deploy UI to root@10.11.1.1
-#   ./scripts/deploy-ui.sh 192.168.1.1      # Deploy UI to another router IP
+#   ./scripts/deploy-ui.sh                  # Deploy UI to root@192.168.1.1
+#   ./scripts/deploy-ui.sh 192.168.2.1      # Deploy UI to another router IP
 #   ./scripts/deploy-ui.sh --dry-run        # Stage & list files without SSH
 
 set -eu
@@ -14,7 +14,7 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)
 UI_DIR="${REPO_ROOT}/luci-app-nimbus"
 
-ROUTER_HOST="${ROUTER_HOST:-10.11.1.1}"
+ROUTER_HOST="${ROUTER_HOST:-192.168.1.1}"
 ROUTER_USER="${ROUTER_USER:-root}"
 ROUTER_PORT="${ROUTER_PORT:-22}"
 SSH_IDENTITY="${SSH_IDENTITY:-}"
@@ -43,7 +43,7 @@ usage() {
 Usage: ./scripts/deploy-ui.sh [options] [router_host]
 
 Options:
-  -H, --host <ip>        Router IP or hostname (default: 10.11.1.1)
+  -H, --host <ip>        Router IP or hostname (default: 192.168.1.1)
   -u, --user <user>      SSH username (default: root)
   -p, --port <port>      SSH port (default: 22)
   -i, --identity <file>  SSH private key file
@@ -370,6 +370,7 @@ build_bundle() {
 
     compile_translations "$stage_dir"
 
+    find "$stage_dir" -type f -name '.DS_Store' -delete
     find "$stage_dir" -type d -exec chmod 0755 {} +
     find "$stage_dir" -type f -exec chmod 0644 {} +
 

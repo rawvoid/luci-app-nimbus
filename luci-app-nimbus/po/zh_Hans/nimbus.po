@@ -988,9 +988,6 @@ msgstr "私有 IP 直连"
 msgid "Rule Set -> Direct"
 msgstr "规则集 -> 直连"
 
-msgid "China Traffic Direct"
-msgstr "国内流量直连"
-
 msgid "Reject QUIC"
 msgstr "阻断 QUIC"
 

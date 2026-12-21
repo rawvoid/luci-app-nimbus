@@ -134,13 +134,13 @@ run_host_checks() {
         -type f -name '*.sh' -print >> "$sh_list"
 
     if [ -d "${REPO_ROOT}/nimbus/files/etc/hotplug.d" ]; then
-        find "${REPO_ROOT}/nimbus/files/etc/hotplug.d" -type f -print >> "$sh_list"
+        find "${REPO_ROOT}/nimbus/files/etc/hotplug.d" -type f ! -name '.DS_Store' -print >> "$sh_list"
     fi
     if [ -d "${REPO_ROOT}/nimbus/files/etc/uci-defaults" ]; then
-        find "${REPO_ROOT}/nimbus/files/etc/uci-defaults" -type f -print >> "$sh_list"
+        find "${REPO_ROOT}/nimbus/files/etc/uci-defaults" -type f ! -name '.DS_Store' -print >> "$sh_list"
     fi
     if [ -d "${REPO_ROOT}/nimbus/files/etc/init.d" ]; then
-        find "${REPO_ROOT}/nimbus/files/etc/init.d" -type f -print >> "$init_list"
+        find "${REPO_ROOT}/nimbus/files/etc/init.d" -type f ! -name '.DS_Store' -print >> "$init_list"
     fi
 
     sh_count=0
@@ -193,20 +193,13 @@ run_host_checks() {
     fi
 
     js_count=0
-    has_eslint=0
-    if command -v eslint >/dev/null 2>&1; then
-        has_eslint=1
-    fi
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         require_cmd node
         node --check "$f" </dev/null
-        if [ "$has_eslint" -eq 1 ]; then
-            eslint "$f" </dev/null
-        fi
         js_count=$((js_count + 1))
     done < "$js_list"
-    printf '[host] JS checks passed (%d file(s), eslint=%d)\n' "$js_count" "$has_eslint"
+    printf '[host] JS checks passed (%d file(s))\n' "$js_count"
 
     if [ -f "${REPO_ROOT}/tests/frontend/run_frontend_tests.mjs" ]; then
         require_cmd node

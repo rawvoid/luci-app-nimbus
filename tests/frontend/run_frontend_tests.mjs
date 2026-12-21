@@ -8,6 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const NIMBUS_RES_DIR = path.join(REPO_ROOT, 'luci-app-nimbus', 'htdocs', 'luci-static', 'resources', 'nimbus');
+const NIMBUS_VIEW_DIR = path.join(REPO_ROOT, 'luci-app-nimbus', 'htdocs', 'luci-static', 'resources', 'view', 'nimbus');
 
 function formatPrintf(fmt, args) {
 	let idx = 0;
@@ -34,6 +35,28 @@ function makeLuciEnv() {
 
 	const stubs = {
 		baseclass,
+		view: {
+			extend(props) { return Object.assign({}, props); }
+		},
+		form: {
+			Map: function() {},
+			NamedSection: function() {},
+			Flag: function() {},
+			ListValue: function() {},
+			Value: function() {},
+			DynamicList: function() {}
+		},
+		uci: {
+			load() { return Promise.resolve(); },
+			get() { return null; },
+			set() {},
+			save() { return Promise.resolve(); },
+			apply() { return Promise.resolve(); }
+		},
+		poll: {
+			add() {},
+			remove() {}
+		},
 		dom: {
 			content(el, children) {
 				if (el && typeof el === 'object')
@@ -45,7 +68,8 @@ function makeLuciEnv() {
 			showModal() {},
 			hideModal() {},
 			uploadFile() { return Promise.resolve(); },
-			Dropdown: function() {}
+			Dropdown: function() {},
+			Combobox: function() {}
 		},
 		rpc: {
 			declare() {
@@ -122,11 +146,16 @@ function makeLuciEnv() {
 			const cycle = loading.slice(loading.indexOf(modName)).concat(modName).join(' -> ');
 			throw new Error(`Circular LuCI module dependency detected: ${cycle}`);
 		}
-		if (!modName.startsWith('nimbus.'))
+		let filePath;
+		if (modName.startsWith('nimbus.')) {
+			const fileBase = modName.slice('nimbus.'.length);
+			filePath = path.join(NIMBUS_RES_DIR, `${fileBase}.js`);
+		} else if (modName.startsWith('view.nimbus.')) {
+			const fileBase = modName.slice('view.nimbus.'.length);
+			filePath = path.join(NIMBUS_VIEW_DIR, `${fileBase}.js`);
+		} else {
 			throw new Error(`Unsupported test require: ${modName}`);
-
-		const fileBase = modName.slice('nimbus.'.length);
-		const filePath = path.join(NIMBUS_RES_DIR, `${fileBase}.js`);
+		}
 		const source = fs.readFileSync(filePath, 'utf8');
 		const deps = parseRequires(source);
 
@@ -190,6 +219,19 @@ for (const file of nimbusFiles) {
 	const modName = `nimbus.${file.slice(0, -3)}`;
 	check(() => {
 		loaded[modName] = env.loadModule(modName);
+	});
+}
+
+// 1b. Verify all view/nimbus/*.js files load and their 'require ...' directives resolve cleanly.
+const viewFiles = fs.readdirSync(NIMBUS_VIEW_DIR)
+	.filter((f) => f.endsWith('.js'))
+	.sort();
+assert.ok(viewFiles.length > 0, 'expected view/nimbus/*.js views');
+
+for (const file of viewFiles) {
+	const modName = `view.nimbus.${file.slice(0, -3)}`;
+	check(() => {
+		env.loadModule(modName);
 	});
 }
 
@@ -453,4 +495,54 @@ check(() => {
 	deepEq(d2.outbound_groups.map((g) => g.id), orderBefore);
 });
 
-console.log(`frontend tests passed (${nimbusFiles.length} modules loaded in DAG, ${assertions} assertions)`);
+check(() => {
+	// parseComposerFromPayload prefers composer_json string to preserve RFC 7396 null patch keys
+	const parsed = model.parseComposerFromPayload({
+		composer_json: JSON.stringify({ override: { dns: { disable_cache: null } } }),
+		composer: { override: { dns: {} } }
+	});
+	assert.equal(parsed.override.dns.disable_cache, null);
+});
+
+check(() => {
+	assert.equal(model.hasEmptyRuleCondition({}), true);
+	assert.equal(model.hasEmptyRuleCondition({ type: 'logical', mode: 'and', rules: [] }), true);
+	assert.equal(model.hasEmptyRuleCondition({ type: 'logical', mode: 'and', rules: [ { domain: [ 'a.com' ] }, {} ] }), true);
+	assert.equal(model.hasEmptyRuleCondition({ domain: [ 'a.com' ] }), false);
+	assert.equal(model.hasEmptyRuleCondition({ type: 'logical', mode: 'and', rules: [ { domain: [ 'a.com' ] } ] }), false);
+});
+
+check(() => {
+	const draft = model.normalizeDraft({
+		node_sets: [
+			{ id: 'ns1', enabled: true },
+			{ id: 'ns2', enabled: false }
+		],
+		outbounds: [
+			{ id: 'o1', enabled: true, type: 'ss', tag: 'Home-SS' },
+			{ id: 'o2', enabled: true, type: 'direct', tag: 'Direct' }
+		],
+		outbound_groups: [
+			{ id: 'g1', type: 'selector', tag: 'Proxy', outbounds: [], standalone_proxies: [ '*' ], node_sets: [ '*' ] },
+			{ id: 'g2', type: 'urltest', tag: 'Auto', outbounds: [ 'Home-SS' ], standalone_proxies: [], node_sets: [ 'ns2' ] }
+		]
+	});
+	const ns1Refs = model.getGroupsUsingNodeSet(draft, 'ns1', true).map((x) => x.tag);
+	const ns2Refs = model.getGroupsUsingNodeSet(draft, 'ns2', false).map((x) => x.tag);
+	deepEq(ns1Refs, [ 'Proxy' ]);
+	deepEq(ns2Refs, [ 'Auto' ]);
+	const o1Refs = model.getGroupsUsingStandalone(draft, draft.outbounds[0], [ 'direct', 'block' ]).map((x) => x.tag);
+	const o2Refs = model.getGroupsUsingStandalone(draft, draft.outbounds[1], [ 'direct', 'block' ]).map((x) => x.tag);
+	deepEq(o1Refs, [ 'Proxy', 'Auto' ]);
+	deepEq(o2Refs, []);
+});
+
+check(() => {
+	const draft = model.normalizeDraft({});
+	assert.equal(model.validateBeforeComposerSend(draft, 'bad override').ok, false);
+	assert.equal(model.validateBeforeComposerSend(draft, null).ok, true);
+	const huge = model.normalizeDraft({ override: { note: 'x'.repeat(300000) } });
+	assert.equal(model.validateBeforeComposerSend(huge, null).reason, 'too_large');
+});
+
+console.log(`frontend tests passed (${nimbusFiles.length} modules + ${viewFiles.length} views loaded in DAG, ${assertions} assertions)`);

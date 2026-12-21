@@ -983,9 +983,6 @@ msgstr ""
 msgid "Rule Set -> Direct"
 msgstr ""
 
-msgid "China Traffic Direct"
-msgstr ""
-
 msgid "Reject QUIC"
 msgstr ""
 

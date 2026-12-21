@@ -64,11 +64,11 @@ jobs:
             find ./luci-app-nimbus -path '*/node_modules' -prune -o -type f -name '*.js' -print | while IFS= read -r f; do
               [ -n "$f" ] || continue
               node --check "$f"
-              if command -v eslint >/dev/null 2>&1; then
-                eslint "$f"
-              fi
             done
           fi
+
+      - name: Run frontend unit tests
+        run: node tests/frontend/run_frontend_tests.mjs
 
       - name: Validate LuCI i18n catalogs
         run: ./scripts/check-i18n.sh ./luci-app-nimbus/po

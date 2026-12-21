@@ -1883,4 +1883,61 @@ check(race_rc == 1 && race_st?.state == 'lockdown' && race_st?.static_guard === 
 	index(race_st?.last_error || '', 'simulated second check error') >= 0,
 	'live reload failing after enter_waiting_upstream() clears has_healthy_live and exits 1 in static_guard lockdown (not false rc=13 running)');
 
+// 16. Switching active_profile from comp_a -> comp_b clears stale state.json.composer on lockdown and stop
+let sc_dir = work_dir + '/stale_comp_dir';
+let sc_conf = work_dir + '/stale_comp_conf';
+let sc_comps = work_dir + '/stale_comps';
+for (let d in [ sc_dir, sc_conf, sc_comps ])
+	check(common.ensure_dir(d, 0755), 'create stale composer test dir');
+let sc_uci =
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'comp_b'\n\n" +
+	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config core 'core'\n\toption bin_dir '/etc/nimbus/bin'\n\toption active_bin ''\n\n" +
+	"config composer 'comp_a'\n\toption name 'Comp A'\n\toption filename 'comp_a.json'\n\n" +
+	"config composer 'comp_b'\n\toption name 'Comp B'\n\toption filename 'comp_b.json'\n";
+check(common.atomic_write(sc_conf + '/nimbus', sc_uci, 0644), 'seed stale composer switch UCI');
+let stale_summary = { initialized: true, node_sets: 2, extracted_nodes: 42, groups: 3, manual_outbounds: 1, inbounds: 1, dns_servers: 2, route_rules: 5, rule_sets: 3 };
+let sc_env = {
+	...iso_env,
+	NIMBUS_UCI_CONFDIR: sc_conf,
+	NIMBUS_UCI_SAVEDIR: work_dir + '/stale_comp_save',
+	NIMBUS_COMPOSERS_DIR: sc_comps,
+	NIMBUS_RUNTIME_DIR: sc_dir,
+	NIMBUS_STATE_FILE: sc_dir + '/state.json',
+	NIMBUS_PID_FILE: sc_dir + '/sing-box.pid',
+	NIMBUS_LOCK_FILE: sc_dir + '/nimbus.lock',
+	NIMBUS_LOG_FILE: sc_dir + '/nimbus.log',
+	NIMBUS_DNS_BACKUP_FILE: sc_dir + '/dns_backup.json',
+	NIMBUS_BIN_PATH: work_dir + '/missing-sing-box',
+	NIMBUS_NFT_DRY_RUN: '1',
+	NIMBUS_NFT_CHECK_ONLY: '0'
+};
+check(common.write_state({
+	state: 'running',
+	active_profile: 'comp_a',
+	active_kind: 'composer',
+	active_name: 'Comp A',
+	composer: stale_summary,
+	warnings: [],
+	last_error: null
+}, sc_dir + '/state.json'), 'seed comp_a running state');
+let sc_fail_rc = run_sup_isolated('--prepare-start', sc_env);
+let sc_lock_st = common.read_state(sc_dir + '/state.json');
+check(sc_fail_rc == 1 && sc_lock_st?.active_profile == 'comp_b' && sc_lock_st?.composer == null,
+	'apply_standby_state clears stale comp_a composer summary after switching active_profile to comp_b');
+check(common.write_state({
+	state: 'running',
+	active_profile: 'comp_a',
+	active_kind: 'composer',
+	active_name: 'Comp A',
+	composer: stale_summary,
+	warnings: [],
+	last_error: null
+}, sc_dir + '/state.json'), 're-seed comp_a running state before --stop');
+run_sup_isolated('--stop', sc_env);
+let sc_stop_st = common.read_state(sc_dir + '/state.json');
+check(sc_stop_st?.state == 'stopped' && sc_stop_st?.active_profile == 'comp_b' && sc_stop_st?.composer == null,
+	'cmd_stop clears stale comp_a composer summary after switching active_profile to comp_b');
+
 printf('test_supervisor.uc: %d assertions passed\n', passed);

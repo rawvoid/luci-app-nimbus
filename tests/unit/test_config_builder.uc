@@ -113,7 +113,14 @@ check(deprecated_res.ok === false && deprecated_res.code == common.ERR_VALIDATE_
 	index(deprecated_res.error || '', 'inbounds[0]') >= 0 &&
 	(index(deprecated_res.error || '', 'legacy inbound fields') >= 0 || index(deprecated_res.error || '', 'sniff') >= 0),
 	'deprecated inbound.sniff fails real sing-box check with explicit legacy/sniff inbound error');
-check(fs.stat(check_dir) == null, 'run_singbox_check cleans check_dir even on failure');
+let has_leftover_check_dir = () => {
+	for (let entry in (fs.lsdir(work_dir) || [])) {
+		if (index(entry, 'nimbus-check-dir') == 0)
+			return true;
+	}
+	return false;
+};
+check(!has_leftover_check_dir(), 'run_singbox_check cleans check_dir even on failure');
 
 let out_basic = work_dir + '/out_basic/config.json';
 let res_basic = cb.build_config({
@@ -131,7 +138,7 @@ let res_basic = cb.build_config({
 	kernel_ipv6: true
 });
 check(res_basic.ok === true, 'basic modern config builds and passes sing-box check');
-check(fs.stat(check_dir) == null, 'build_config cleans check_dir after success');
+check(!has_leftover_check_dir(), 'build_config cleans check_dir after success');
 let st_basic = fs.stat(out_basic);
 check(st_basic != null && (st_basic.mode & 0777) == 0600, 'output config.json has 0600 permissions');
 let basic_cfg = res_basic.config;
@@ -660,7 +667,7 @@ let val_res = cb.build_config({
 	check_dir: check_dir,
 	validate_only: true
 });
-check(val_res.ok === true && fs.stat(val_out) == null && fs.stat(check_dir) == null,
+check(val_res.ok === true && fs.stat(val_out) == null && !has_leftover_check_dir(),
 	'validate_only=true verifies with sing-box check without creating output_path');
 
 // 13. Additional edge cases: immutability, default_mark=0, tproxy loopback, dns port collision, dashboard={}, [::]:9090, atomic non-overwrite
@@ -717,7 +724,7 @@ let bad_sb = cb.build_config({
 });
 check(bad_sb.ok === false && bad_sb.code == common.ERR_VALIDATE_FAILED &&
 	length(bad_sb.error) > 0 && fs.readfile(keep_path) == '{"sentinel":true}\n' &&
-	fs.stat(check_dir) == null,
+	!has_leftover_check_dir(),
 	'failed sing-box check preserves existing config.json and cleans check_dir');
 let keep_entries = fs.lsdir(keep_dir);
 check(length(keep_entries) == 1 && keep_entries[0] == 'config.json',

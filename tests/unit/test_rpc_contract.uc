@@ -2281,4 +2281,113 @@ check(cg_symlink.ok === false && cg_symlink.code == common.ERR_INVALID_ARG,
 fs.unlink(main_comp_path);
 check(common.atomic_write(main_comp_path, saved_main_backup, 0600), 'restore valid composer JSON');
 
+// Review regressions:
+// (a) composer_list marks corrupt file invalid:true without failing whole RPC; composer_create(clone) returns E_VALIDATE_FAILED / E_INVALID_ARG
+check(common.atomic_write(main_comp_path, '{corrupt json', 0600), 'write corrupt composer for list/clone/upload tests');
+let cl_corrupt = call_rpc('composer_list', {});
+let cl_main_item = null;
+for (let item in (cl_corrupt.composers || [])) {
+	if (item.id == cc_main.section_id)
+		cl_main_item = item;
+}
+check(cl_corrupt.ok === true && cl_main_item?.invalid === true && length(cl_main_item?.error || '') > 0,
+	'composer_list returns ok=true and marks corrupt composer invalid=true with error');
+let clone_corrupt = call_rpc('composer_create', { name: 'Clone Bad', init_mode: 'clone', clone_from: cc_main.section_id });
+check(clone_corrupt.ok === false && clone_corrupt.code == common.ERR_VALIDATE_FAILED,
+	'composer_create(clone) returns E_VALIDATE_FAILED on corrupt source composer');
+fs.unlink(main_comp_path);
+fs.symlink('/etc/hosts', main_comp_path);
+let clone_sym = call_rpc('composer_create', { name: 'Clone Sym', init_mode: 'clone', clone_from: cc_main.section_id });
+check(clone_sym.ok === false && clone_sym.code == common.ERR_INVALID_ARG,
+	'composer_create(clone) returns E_INVALID_ARG on symlink source composer');
+
+// (b) profile_save(from_upload=true) cleans up upload file when active composer is invalid/symlink
+let prev_active_for_rev = call_rpc('composer_list', {}).active_profile;
+set_active_profile(cc_main.section_id);
+check(common.atomic_write(upload_profile_path, '{"outbounds":[{"type":"direct","tag":"direct"}]}\n', 0600), 'seed upload file');
+let ps_sym_fail = call_rpc('profile_save', { filename: 'rev_sym.json', from_upload: true, validate: false });
+check(ps_sym_fail.ok === false && ps_sym_fail.code == common.ERR_INVALID_ARG &&
+	fs.stat(upload_profile_path) == null,
+	'profile_save(from_upload) fails fast and removes upload file when active composer is symlink');
+fs.unlink(main_comp_path);
+check(common.atomic_write(main_comp_path, saved_main_backup, 0600), 'restore valid main composer');
+set_active_profile(prev_active_for_rev);
+
+// (c) composer_create rejects orphan file on explicit filename, skips orphan on auto filename, and generates unique 32-hex API secret
+let orphan_path = composers_dir + '/orphan_guard.json';
+check(common.atomic_write(orphan_path, '{"keep":true}\n', 0600), 'seed orphan composer file');
+let cc_orphan = call_rpc('composer_create', { name: 'Orphan', filename: 'orphan_guard.json', init_mode: 'blank' });
+check(cc_orphan.ok === false && cc_orphan.code == common.ERR_CONFLICT &&
+	fs.readfile(orphan_path) == '{"keep":true}\n',
+	'composer_create refuses to overwrite orphan disk file');
+let cc_auto_skip = call_rpc('composer_create', { name: 'orphan_guard', init_mode: 'blank' });
+check(cc_auto_skip.ok === true && cc_auto_skip.filename != 'orphan_guard.json' &&
+	fs.readfile(orphan_path) == '{"keep":true}\n',
+	'composer_create auto-filename skips existing orphan file');
+let cc_sec1 = call_rpc('composer_create', { name: 'Sec One', init_mode: 'standard' });
+let cc_sec2 = call_rpc('composer_create', { name: 'Sec Two', init_mode: 'standard' });
+let sec1 = call_rpc('composer_get', { section_id: cc_sec1.section_id })?.composer?.override?.services?.[0]?.secret;
+let sec2 = call_rpc('composer_get', { section_id: cc_sec2.section_id })?.composer?.override?.services?.[0]?.secret;
+check(cc_sec1.ok === true && cc_sec2.ok === true &&
+	type(sec1) == 'string' && match(sec1, /^[0-9a-f]{32}$/) != null &&
+	type(sec2) == 'string' && match(sec2, /^[0-9a-f]{32}$/) != null &&
+	sec1 != sec2,
+	'composer_create(standard) generates distinct 32-char hex API secrets');
+call_rpc('composer_delete', { section_id: cc_auto_skip.section_id });
+call_rpc('composer_delete', { section_id: cc_sec1.section_id });
+call_rpc('composer_delete', { section_id: cc_sec2.section_id });
+fs.unlink(orphan_path);
+
+// (d) composer_save validates Stage A/B when bin_path is missing and validate=true
+let saved_bin_path = rpc_cfg.bin_path;
+let saved_bin_dir = rpc_cfg.bin_dir;
+rpc_cfg.bin_path = work_dir + '/no-sing-box';
+rpc_cfg.bin_dir = work_dir + '/no-bin-dir';
+let cc_nocore = call_rpc('composer_create', { name: 'No Core', init_mode: 'blank' });
+let nocore_bad = call_rpc('composer_get', { section_id: cc_nocore.section_id }).composer;
+nocore_bad.outbound_groups[0].outbounds = [];
+nocore_bad.outbound_groups[0].node_sets = [];
+let cs_nocore_fail = call_rpc('composer_save', {
+	section_id: cc_nocore.section_id,
+	composer_json: sprintf('%.2J\n', nocore_bad),
+	validate: true
+});
+check(cs_nocore_fail.ok === false && cs_nocore_fail.code == common.ERR_VALIDATE_FAILED,
+	'composer_save(validate=true) still rejects Stage A/B errors when sing-box binary is absent');
+let nocore_ok = call_rpc('composer_get', { section_id: cc_nocore.section_id }).composer;
+nocore_ok.outbound_groups[0].remark = 'Saved without core';
+let cs_nocore_ok = call_rpc('composer_save', {
+	section_id: cc_nocore.section_id,
+	composer_json: sprintf('%.2J\n', nocore_ok),
+	validate: true
+});
+check(cs_nocore_ok.ok === true && cs_nocore_ok.checked === false,
+	'composer_save(validate=true) saves valid composer with checked=false when sing-box binary is absent');
+call_rpc('composer_delete', { section_id: cc_nocore.section_id });
+rpc_cfg.bin_path = saved_bin_path;
+rpc_cfg.bin_dir = saved_bin_dir;
+
+// (e) profile_meta_save migrates disk file on rename, blocks dst collision, rejects symlink source
+let ren_p = call_rpc('profile_meta_save', { name: 'Rename Me', type: 'local', filename: 'ren_old.json', as_config: true });
+let ren_old_path = profiles_dir + '/ren_old.json';
+let ren_new_path = profiles_dir + '/ren_new.json';
+let ren_col_path = profiles_dir + '/ren_col.json';
+check(ren_p.ok === true && common.atomic_write(ren_old_path, '{"outbounds":[]}\n', 0600), 'seed profile file for rename');
+check(common.atomic_write(ren_col_path, '{"collision":true}\n', 0600), 'seed collision target file');
+let ren_col = call_rpc('profile_meta_save', { section_id: ren_p.section_id, name: 'Rename Me', type: 'local', filename: 'ren_col.json', as_config: true });
+check(ren_col.ok === false && ren_col.code == common.ERR_CONFLICT &&
+	fs.stat(ren_old_path) != null && fs.readfile(ren_col_path) == '{"collision":true}\n',
+	'profile_meta_save rejects rename onto existing disk file');
+let ren_ok = call_rpc('profile_meta_save', { section_id: ren_p.section_id, name: 'Renamed', type: 'local', filename: 'ren_new.json', as_config: true });
+check(ren_ok.ok === true && fs.stat(ren_old_path) == null && fs.readfile(ren_new_path) == '{"outbounds":[]}\n',
+	'profile_meta_save atomically migrates file on filename rename');
+fs.unlink(ren_new_path);
+fs.symlink('/etc/hosts', ren_new_path);
+let ren_sym = call_rpc('profile_meta_save', { section_id: ren_p.section_id, name: 'Renamed', type: 'local', filename: 'ren_sym.json', as_config: true });
+check(ren_sym.ok === false && ren_sym.code == common.ERR_INVALID_ARG,
+	'profile_meta_save rejects renaming symlink profile source');
+fs.unlink(ren_new_path);
+fs.unlink(ren_col_path);
+call_rpc('profile_delete', { section_id: ren_p.section_id });
+
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

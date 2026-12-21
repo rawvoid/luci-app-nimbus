@@ -331,4 +331,76 @@ check(plist.ok === true &&
 	by_id.local_p?.as_config === true,
 	'list_profiles exposes as_config, active, and used_by_composers metadata');
 
+// 7. TOCTOU: active composer replaced with symlink of identical content during download must fail closed
+let toctou_comp_dir = work_dir + '/toctou_composers';
+let toctou_prof_dir = work_dir + '/toctou_profiles';
+let toctou_conf_dir = work_dir + '/toctou_conf';
+let toctou_state = work_dir + '/toctou_state.json';
+let toctou_lock = work_dir + '/toctou.lock';
+for (let d in [ toctou_comp_dir, toctou_prof_dir, toctou_conf_dir ])
+	check(common.ensure_dir(d, 0755), 'create toctou dir');
+let toctou_uci =
+	"config main 'global'\n\toption enabled '1'\n\toption active_profile 'tc_comp'\n\n" +
+	"config composer 'tc_comp'\n\toption name 'TC'\n\toption filename 'tc.json'\n\n" +
+	"config profile 'tc_sub'\n\toption name 'TC Sub'\n\toption type 'subscription'\n\toption as_config '0'\n\toption url 'https://example.com/sub.json'\n\toption filename 'tc_sub.json'\n";
+check(common.atomic_write(toctou_conf_dir + '/nimbus', toctou_uci, 0644), 'write toctou uci');
+let tc_comp_raw = sprintf('%.2J\n', {
+	schema_version: 1,
+	node_sets: [ { id: 'ns1', enabled: true, name: 'N1', profile_id: 'tc_sub' } ],
+	inbounds: [],
+	outbound_groups: [ { id: 'g1', enabled: true, type: 'selector', tag: 'Proxy', outbounds: [], standalone_proxies: [], node_sets: [ '*' ], config: {} } ],
+	outbounds: [],
+	dns: { final: 'd', strategy: '', extra: {}, servers: [ { id: 'd1', enabled: true, type: 'local', tag: 'd', config: {} } ], rules: [] },
+	rule_sets: [],
+	route: { final: 'Proxy', default_domain_resolver: 'd', extra: {}, rules: [] },
+	override: {}
+});
+let tc_comp_path = toctou_comp_dir + '/tc.json';
+let tc_comp_target = work_dir + '/tc_target.json';
+check(common.atomic_write(tc_comp_path, tc_comp_raw, 0600), 'write initial tc.json');
+check(common.atomic_write(tc_comp_target, tc_comp_raw, 0600), 'write identical symlink target');
+check(common.atomic_write(toctou_prof_dir + '/tc_sub.json', '[]\n', 0600), 'seed tc_sub.json');
+check(common.write_state({ state: 'running', warnings: [], last_error: null }, toctou_state), 'seed toctou state');
+let tc_res = pu.update_profiles('tc_sub', {
+	uci_confdir: toctou_conf_dir,
+	profiles_dir: toctou_prof_dir,
+	composers_dir: toctou_comp_dir,
+	state_file: toctou_state,
+	lock_file: toctou_lock,
+	skip_check: true,
+	runner: (argv) => {
+		let out_idx = index(argv, '-o');
+		common.atomic_write(argv[out_idx + 1], nodes_arr_raw, 0600);
+		fs.unlink(tc_comp_path);
+		fs.symlink(tc_comp_target, tc_comp_path);
+		return 0;
+	}
+});
+check(tc_res.ok === false && tc_res.results?.[0]?.status == 'failed' &&
+	fs.readfile(toctou_prof_dir + '/tc_sub.json') == '[]\n',
+	'update_profiles rejects commit when active composer is swapped for same-content symlink during download');
+
+// 7b. TOCTOU: as_config flipped from 0 to 1 during download must reject commit
+fs.unlink(tc_comp_path);
+check(common.atomic_write(tc_comp_path, tc_comp_raw, 0600), 'restore regular tc.json');
+let toctou_uci_flipped = replace(toctou_uci, "option as_config '0'", "option as_config '1'");
+let tc_as_cfg_res = pu.update_profiles('tc_sub', {
+	uci_confdir: toctou_conf_dir,
+	profiles_dir: toctou_prof_dir,
+	composers_dir: toctou_comp_dir,
+	state_file: toctou_state,
+	lock_file: toctou_lock,
+	skip_check: true,
+	runner: (argv) => {
+		let out_idx = index(argv, '-o');
+		common.atomic_write(argv[out_idx + 1], nodes_arr_raw, 0600);
+		common.atomic_write(toctou_conf_dir + '/nimbus', toctou_uci_flipped, 0644);
+		return 0;
+	}
+});
+check(tc_as_cfg_res.ok === false &&
+	index(tc_as_cfg_res.results?.[0]?.error || '', 'as_config') >= 0 &&
+	fs.readfile(toctou_prof_dir + '/tc_sub.json') == '[]\n',
+	'update_profiles rejects commit when profile as_config flips 0->1 during download');
+
 printf('test_profile_updater.uc: %d assertions passed\n', passed);

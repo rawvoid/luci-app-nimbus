@@ -930,6 +930,17 @@ function renderWorkspace(opts) {
 		return used;
 	}
 
+	function hasEmptyRuleCondition(cfg) {
+		if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg))
+			return true;
+		if (cfg.type === 'logical') {
+			return !Array.isArray(cfg.rules) || cfg.rules.length === 0 || cfg.rules.some(function(sub) {
+				return hasEmptyRuleCondition(sub);
+			});
+		}
+		return Object.keys(cfg).length === 0;
+	}
+
 	function renderRuleMatchSummary(rule) {
 		var summary = snippets.summarizeRule(rule);
 		var refs = snippets.extractRuleSetRefs(rule && rule.config);
@@ -3157,12 +3168,22 @@ function renderWorkspace(opts) {
 						values[key] = res.value;
 					}
 				}
+				if (!isLogical && activeKeys.indexOf('rule_set') >= 0 &&
+					(!Array.isArray(values.rule_set) || values.rule_set.length === 0)) {
+					showModalError(_('Select at least one rule set, or remove the Rule Sets condition.'));
+					return;
+				}
 				var merged = snippets.mergeRuleConfig(values, extraObj, scope, isLogical);
 				if (!merged.ok) {
 					showModalError(merged.error);
 					return;
 				}
 				var act = actionCombo.getValue();
+				if (!isLogical && Object.keys(merged.value).length === 0 &&
+					[ 'route', 'bypass', 'reject', 'predefined', 'evaluate', 'respond' ].indexOf(act) >= 0) {
+					showModalError(_('Add at least one match condition for this action. Use Final routing for catch-all traffic.'));
+					return;
+				}
 				var saved = {
 					id: rule.id || snippets.makeId(cfg.idPrefix),
 					enabled: enabledCb.checked,
@@ -4403,27 +4424,47 @@ function renderWorkspace(opts) {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
 							'click': function() {
-								var msg = usedBy.length > 0
-									? _('Remove "%s"? It will also be unlinked from rule(s): %s.').format(
+								var removedTag = rs.tag;
+								var willDisable = [];
+								if (removedTag) {
+									usedBy.forEach(function(u) {
+										if (!u.enabled)
+											return;
+										var srcRule = (u.scope === 'dns' ? draft.dns.rules : draft.route.rules)[u.index];
+										var sim = srcRule ? snippets.removeRuleSetRef(srcRule.config, removedTag) : null;
+										if (sim && sim.changed && hasEmptyRuleCondition(sim.config))
+											willDisable.push(u.label);
+									});
+								}
+								var msg;
+								if (usedBy.length === 0) {
+									msg = _('Remove "%s" from the Composer draft?').format(rs.tag || rs.id);
+								} else if (willDisable.length > 0) {
+									msg = _('Remove "%s"? It will be unlinked from rule(s): %s. Rule(s) left without conditions will be disabled: %s.').format(
+										rs.tag || rs.id,
+										usedBy.map(function(u) { return u.label; }).join(', '),
+										willDisable.join(', ')
+									);
+								} else {
+									msg = _('Remove "%s"? It will also be unlinked from rule(s): %s.').format(
 										rs.tag || rs.id,
 										usedBy.map(function(u) { return u.label; }).join(', ')
-									)
-									: _('Remove "%s" from the Composer draft?').format(rs.tag || rs.id);
+									);
+								}
 								nimbusApi.confirmAction(_('Delete Rule Set'), msg).then(function(yes) {
 									if (!yes)
 										return;
-									var removedTag = rs.tag;
 									draft.rule_sets.splice(idx, 1);
 									if (removedTag) {
-										draft.dns.rules.forEach(function(r) {
-											var res = snippets.removeRuleSetRef(r.config, removedTag);
-											if (res.changed)
-												r.config = res.config;
-										});
-										draft.route.rules.forEach(function(r) {
-											var res = snippets.removeRuleSetRef(r.config, removedTag);
-											if (res.changed)
-												r.config = res.config;
+										[ draft.dns.rules, draft.route.rules ].forEach(function(list) {
+											list.forEach(function(r) {
+												var res = snippets.removeRuleSetRef(r.config, removedTag);
+												if (res.changed) {
+													r.config = res.config;
+													if (hasEmptyRuleCondition(r.config))
+														r.enabled = false;
+												}
+											});
 										});
 									}
 									markDirty();

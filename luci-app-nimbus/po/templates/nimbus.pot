@@ -2596,3 +2596,12 @@ msgstr ""
 
 msgid "Retry"
 msgstr ""
+
+msgid "Select at least one rule set, or remove the Rule Sets condition."
+msgstr ""
+
+msgid "Add at least one match condition for this action. Use Final routing for catch-all traffic."
+msgstr ""
+
+msgid "Remove \"%s\"? It will be unlinked from rule(s): %s. Rule(s) left without conditions will be disabled: %s."
+msgstr ""

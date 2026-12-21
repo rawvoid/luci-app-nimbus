@@ -991,9 +991,7 @@ function resolveRuleSetSnippetConfig(configObj, existingTags) {
 			});
 			if (filtered.length > 0) {
 				copy.rule_set = filtered;
-			} else if (isSubRule && tags.length > 0) {
-				copy.rule_set = [ tags[0] ];
-			} else {
+			} else if (!isSubRule) {
 				delete copy.rule_set;
 			}
 		}

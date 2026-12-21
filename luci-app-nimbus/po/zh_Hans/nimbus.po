@@ -2601,3 +2601,12 @@ msgstr "确定清除已持久化的 sing-box 缓存（含节点选择、规则�
 
 msgid "Retry"
 msgstr "重试"
+
+msgid "Select at least one rule set, or remove the Rule Sets condition."
+msgstr "请至少选择一个规则集，或移除“规则集”匹配条件。"
+
+msgid "Add at least one match condition for this action. Use Final routing for catch-all traffic."
+msgstr "请为该动作至少添加一条匹配条件；全量兜底请使用“默认出站 / DNS”。"
+
+msgid "Remove \"%s\"? It will be unlinked from rule(s): %s. Rule(s) left without conditions will be disabled: %s."
+msgstr "确定移除“%s”吗？将从以下规则解除关联：%s。移除后无剩余条件的规则将被自动禁用：%s。"

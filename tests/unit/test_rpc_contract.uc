@@ -337,13 +337,12 @@ check(sec_res.ok === true &&
 	sec_res.clash_api_secret == clash_secret_val,
 	'api_secret reads plaintext secrets from 0600 runtime config.json');
 
-// 3. Test non-blocking E_LOCKED contention across ALL 21 write methods
+// 3. Test non-blocking E_LOCKED contention across all 24 locking write methods (api_secret is write-ACL gated but lock-free)
 let held_lock = common.acquire_lock(0, lock_file);
 check(held_lock != null, 'acquire nimbus.lock externally');
 
 check(common.atomic_write(upload_bin_path, 'mockbin', 0644), 'stage upload bin for lock check');
 let locked_calls = [
-	[ 'api_secret', {} ],
 	[ 'service_action', { action: 'reload' } ],
 	[ 'log_clear', {} ],
 	[ 'clear_cache', {} ],
@@ -378,7 +377,10 @@ for (let c in locked_calls) {
 }
 let t_lock1 = clock(true);
 let lock_elapsed_ms = ((t_lock1[0] - t_lock0[0]) * 1000) + int((t_lock1[1] - t_lock0[1]) / 1000000);
-check(lock_elapsed_ms < 500, sprintf('all 25 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
+check(lock_elapsed_ms < 500, sprintf('all 24 E_LOCKED rejections were non-blocking (%dms)', lock_elapsed_ms));
+let sec_under_lock = call_rpc('api_secret', {});
+check(sec_under_lock.ok === true && sec_under_lock.singbox_api_secret == sb_secret_val,
+	'api_secret succeeds without acquiring nimbus.lock even under lock contention');
 common.release_lock(held_lock);
 fs.unlink(upload_bin_path);
 

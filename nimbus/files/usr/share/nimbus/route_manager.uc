@@ -231,7 +231,7 @@ function restore_side_sysctls(opts) {
 
 function delete_table_rules_loop(ip_bin, family_flag, route_table, opts) {
 	let options = opts || {};
-	let max_loops = options.max_del_loops || ((type(options.runner) == 'function') ? 1 : 16);
+	let max_loops = options.max_del_loops || 16;
 	let count = 0;
 
 	while (count < max_loops) {
@@ -307,12 +307,10 @@ function setup_routes(opts) {
 		}
 
 		let already_healthy = false;
-		if (type(options.runner) != 'function') {
-			let r_show = run_ip_cmd([ ip_bin, fam, 'rule', 'show' ], options);
-			if (r_show.rc == 0) {
-				let c = count_matching_rules(r_show.output, params.proxy_mark, params.route_table);
-				already_healthy = (c.exact == 1 && c.total == 1);
-			}
+		let r_show = run_ip_cmd([ ip_bin, fam, 'rule', 'show' ], options);
+		if (r_show.rc == 0) {
+			let c = count_matching_rules(r_show.output, params.proxy_mark, params.route_table);
+			already_healthy = (c.exact == 1 && c.total == 1);
 		}
 
 		if (!already_healthy) {
@@ -349,12 +347,10 @@ function setup_routes(opts) {
 		}
 	}
 
-	if (type(options.runner) != 'function' || options.route_state_path != null) {
-		common.write_json_atomic(state_path, {
-			route_table: params.route_table,
-			proxy_mark: params.proxy_mark
-		}, 0600);
-	}
+	common.write_json_atomic(state_path, {
+		route_table: params.route_table,
+		proxy_mark: params.proxy_mark
+	}, 0600);
 
 	tune_udp_buffers(options);
 
@@ -396,8 +392,7 @@ function cleanup_routes(opts) {
 		}
 	}
 
-	if (type(options.runner) != 'function' || options.route_state_path != null)
-		fs.unlink(state_path);
+	fs.unlink(state_path);
 
 	let sysctl_res = restore_side_sysctls(options);
 

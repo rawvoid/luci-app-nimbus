@@ -8,37 +8,11 @@ NIMBUS_LIB="/usr/share/nimbus"
 SUPERVISOR_UC="/usr/share/nimbus/supervisor.uc"
 UCODE_BIN="/usr/bin/ucode"
 
-compute_gomemlimit() {
-	cfg_val="$1"
-	if [ -n "$cfg_val" ] && [ "$cfg_val" != "auto" ]; then
-		printf '%s' "$cfg_val"
-		return 0
-	fi
-
-	mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || printf '262144')
-	case "$mem_kb" in
-		*[!0-9]*|'') mem_kb=262144 ;;
-	esac
-
-	mib=$(( (mem_kb * 4) / 10 / 1024 ))
-	if [ "$mib" -gt 256 ]; then
-		mib=256
-	elif [ "$mib" -lt 32 ]; then
-		mib=32
-	fi
-
-	printf '%sMiB' "$mib"
-}
-
 start_service() {
 	enabled=0
-	raw_memlimit="auto"
 	config_load nimbus
 	config_get_bool enabled global enabled 0
 	[ "$enabled" -eq 1 ] || return 0
-
-	config_get raw_memlimit global gomemlimit "auto"
-	gomemlimit=$(compute_gomemlimit "$raw_memlimit")
 
 	if [ "${NIMBUS_PREPARED:-0}" != "1" ]; then
 		rc=0
@@ -58,7 +32,7 @@ start_service() {
 		procd_set_param group "nimbus"
 	fi
 	procd_set_param file /var/run/nimbus/config.json
-	procd_set_param env GOMEMLIMIT="$gomemlimit" GOGC="50" NIMBUS_CORE_STAMP="$core_stamp"
+	procd_set_param env GOGC="50" NIMBUS_CORE_STAMP="$core_stamp"
 	procd_set_param limits nofile="65535 65535"
 	procd_set_param term_timeout 10
 	procd_set_param stdout 1

@@ -41,6 +41,18 @@ write_mock_proc('net/ipv4/conf/br-lan/rp_filter', '2');
 write_mock_proc('net/ipv4/conf/br-lan/send_redirects', '1');
 
 let backup_path = work_dir + '/sysctl_backup.json';
+let mock_state_path = work_dir + '/mock_route_state.json';
+
+function mock_ip_runner(log_arr, rule_show_output) {
+	return (argv) => {
+		push(log_arr, join(' ', argv));
+		if (index(argv, 'show') >= 0)
+			return { rc: 0, output: rule_show_output || '' };
+		if (index(argv, 'del') >= 0)
+			return 2;
+		return 0;
+	};
+}
 
 // 1. Dual-stack command sequence & UDP buffer tuning
 let recorded = [];
@@ -48,30 +60,52 @@ let res_dual = route.setup_routes({
 	ip_bin: '/sbin/ip',
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
+	route_state_path: mock_state_path,
 	topology: 'main',
 	kernel_ipv6: true,
 	proxy_mark: '0x1',
 	route_table: '100',
 	lan_ifaces: [ 'br-lan' ],
-	runner: (argv) => {
-		push(recorded, join(' ', argv));
-		return 0;
-	}
+	runner: mock_ip_runner(recorded, '')
 });
 
 check(res_dual.ok === true, 'dual-stack setup_routes succeeds');
-check(length(recorded) == 6, 'dual-stack setup_routes executes 6 ip commands');
+check(length(recorded) == 8, 'dual-stack setup_routes executes 8 ip commands');
 check(recorded[0] == '/sbin/ip -4 route replace local 0.0.0.0/0 dev lo table 100', 'cmd 0 replaces ipv4 local default route BEFORE policy rule');
-check(recorded[1] == '/sbin/ip -4 rule del lookup 100', 'cmd 1 deletes stale ipv4 rule');
-check(recorded[2] == '/sbin/ip -4 rule add fwmark 0x1 lookup 100 pref 1000', 'cmd 2 adds ipv4 fwmark rule');
-check(recorded[3] == '/sbin/ip -6 route replace local ::/0 dev lo table 100', 'cmd 3 replaces ipv6 local default route BEFORE policy rule');
-check(recorded[4] == '/sbin/ip -6 rule del lookup 100', 'cmd 4 deletes stale ipv6 rule');
-check(recorded[5] == '/sbin/ip -6 rule add fwmark 0x1 lookup 100 pref 1000', 'cmd 5 adds ipv6 fwmark rule');
+check(recorded[1] == '/sbin/ip -4 rule show', 'cmd 1 checks existing ipv4 rules');
+check(recorded[2] == '/sbin/ip -4 rule del lookup 100', 'cmd 2 deletes stale ipv4 rule');
+check(recorded[3] == '/sbin/ip -4 rule add fwmark 0x1 lookup 100 pref 1000', 'cmd 3 adds ipv4 fwmark rule');
+check(recorded[4] == '/sbin/ip -6 route replace local ::/0 dev lo table 100', 'cmd 4 replaces ipv6 local default route BEFORE policy rule');
+check(recorded[5] == '/sbin/ip -6 rule show', 'cmd 5 checks existing ipv6 rules');
+check(recorded[6] == '/sbin/ip -6 rule del lookup 100', 'cmd 6 deletes stale ipv6 rule');
+check(recorded[7] == '/sbin/ip -6 rule add fwmark 0x1 lookup 100 pref 1000', 'cmd 7 adds ipv6 fwmark rule');
 check(read_mock_proc('net/core/rmem_max') == '4194304', 'rmem_max raised from 212992 to 4194304');
 check(read_mock_proc('net/core/wmem_max') == '8388608', 'wmem_max >= 4194304 left untouched');
 check(read_mock_proc('net/ipv4/conf/all/send_redirects') == '1' &&
 	read_mock_proc('net/ipv4/conf/br-lan/rp_filter') == '2',
 	'main topology does not alter side-router sysctls');
+
+// 1b. already_healthy reload path skips rule del/add when matching rule already exists uniquely
+let rec_healthy = [];
+let res_healthy = route.setup_routes({
+	ip_bin: '/sbin/ip',
+	proc_sys_root: proc_sys,
+	sysctl_backup_path: backup_path,
+	route_state_path: mock_state_path,
+	topology: 'main',
+	kernel_ipv6: true,
+	proxy_mark: '0x1',
+	route_table: '100',
+	lan_ifaces: [ 'br-lan' ],
+	runner: mock_ip_runner(rec_healthy, '1000:\tfrom all fwmark 0x1 lookup 100\n')
+});
+check(res_healthy.ok === true &&
+	length(rec_healthy) == 4 &&
+	rec_healthy[0] == '/sbin/ip -4 route replace local 0.0.0.0/0 dev lo table 100' &&
+	rec_healthy[1] == '/sbin/ip -4 rule show' &&
+	rec_healthy[2] == '/sbin/ip -6 route replace local ::/0 dev lo table 100' &&
+	rec_healthy[3] == '/sbin/ip -6 rule show',
+	'already_healthy reload skips rule del and rule add');
 
 // 2. IPv6-disabled kernel skips -6 commands cleanly
 let rec_v4 = [];
@@ -79,16 +113,14 @@ let res_v4 = route.setup_routes({
 	ip_bin: '/sbin/ip',
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
+	route_state_path: work_dir + '/mock_route_state_v4.json',
 	kernel_ipv6: false,
 	proxy_mark: '0x20',
 	route_table: '150',
-	runner: (argv) => {
-		push(rec_v4, join(' ', argv));
-		return 0;
-	}
+	runner: mock_ip_runner(rec_v4, '')
 });
 check(res_v4.ok === true &&
-	length(rec_v4) == 3 &&
+	length(rec_v4) == 4 &&
 	index(rec_v4, '/sbin/ip -4 rule add fwmark 0x20 lookup 150 pref 1000') >= 0 &&
 	length(filter(rec_v4, (c) => index(c, ' -6 ') >= 0)) == 0,
 	'IPv6-disabled kernel configures IPv4 rule/route and skips all ip -6 commands');
@@ -102,9 +134,10 @@ let res_side1 = route.setup_routes({
 	ip_bin: '/sbin/ip',
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
+	route_state_path: mock_state_path,
 	topology: 'side',
 	lan_ifaces: [ 'br-lan' ],
-	runner: () => 0
+	runner: mock_ip_runner([], '')
 });
 check(res_side1.ok === true, 'side-router setup_routes succeeds');
 check(read_mock_proc('net/ipv4/conf/all/rp_filter') == '1' &&
@@ -119,9 +152,10 @@ let res_side2 = route.setup_routes({
 	ip_bin: '/sbin/ip',
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
+	route_state_path: mock_state_path,
 	topology: 'side',
 	lan_ifaces: [ 'br-lan', 'br-iot' ],
-	runner: () => 0
+	runner: mock_ip_runner([], '')
 });
 check(res_side2.ok === true, 'second side-router setup_routes reload with added br-iot succeeds');
 let saved_bkp = common.read_json(backup_path);
@@ -140,12 +174,10 @@ let res_clean = route.cleanup_routes({
 	ip_bin: '/sbin/ip',
 	proc_sys_root: proc_sys,
 	sysctl_backup_path: backup_path,
+	route_state_path: mock_state_path,
 	route_table: '100',
 	kernel_ipv6: true,
-	runner: (argv) => {
-		push(clean_cmds, join(' ', argv));
-		return 0;
-	}
+	runner: mock_ip_runner(clean_cmds, '')
 });
 check(res_clean.ok === true &&
 	clean_cmds[0] == '/sbin/ip -4 rule del lookup 100' &&
@@ -248,6 +280,7 @@ let res_auto_side = route.setup_routes({
 	uci_savedir: auto_side_dir + '/.uci',
 	proc_sys_root: auto_side_proc,
 	sysctl_backup_path: auto_side_bkp,
+	route_state_path: work_dir + '/auto_side_route_state.json',
 	ubus_dump: {
 		interface: [
 			{
@@ -259,7 +292,7 @@ let res_auto_side = route.setup_routes({
 			}
 		]
 	},
-	runner: () => 0
+	runner: mock_ip_runner([], '')
 });
 check(res_auto_side.ok === true &&
 	res_auto_side.params.topology == 'side' &&

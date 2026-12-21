@@ -222,12 +222,13 @@ function resolve_core_bin(paths, uci_cfg) {
 	return common.resolve_active_core_bin(uci_cfg, { bin_path: paths.bin_path, bin_dir: paths.bin_dir });
 }
 
-function compute_core_stamp(core_bin, version_str, bin_sha256) {
+function compute_core_stamp(core_bin, version_str, bin_sha256, gomemlimit) {
 	let ver = version_str || '';
+	let mem = gomemlimit || '';
 	if (type(bin_sha256) == 'string' && length(bin_sha256) > 0)
-		return sprintf('%s:%s:%s', core_bin, ver, bin_sha256);
+		return sprintf('%s:%s:%s:%s', core_bin, ver, bin_sha256, mem);
 	let st_bin = fs.stat(core_bin);
-	return sprintf('%s:%s:%d:%d', core_bin, ver, st_bin?.size ?? 0, st_bin?.mtime ?? 0);
+	return sprintf('%s:%s:%d:%d:%s', core_bin, ver, st_bin?.size ?? 0, st_bin?.mtime ?? 0, mem);
 }
 
 function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, source_entries, paths, precompiled, net_ctx) {
@@ -817,11 +818,11 @@ function cmd_prepare_start(paths, mode) {
 		}
 	}
 	let new_bin_sha = common.sha256_file(core_bin);
-	let core_stamp = compute_core_stamp(core_bin, ver_str, new_bin_sha);
+	let effective_gomemlimit = compute_gomemlimit(uci_cfg?.global?.gomemlimit);
+	let core_stamp = compute_core_stamp(core_bin, ver_str, new_bin_sha, effective_gomemlimit);
 
 	let new_hash = common.sha256_file(paths.config_file);
 	let proxy_local = common.is_proxy_local(uci_cfg);
-	let effective_gomemlimit = compute_gomemlimit(uci_cfg?.global?.gomemlimit);
 	let expected_skgid = common.resolve_group_gid(common.NIMBUS_GROUP, paths.group_file);
 	let warnings = [ ...(bres.context?.warnings || []) ];
 	if (proxy_local && expected_skgid == null) {

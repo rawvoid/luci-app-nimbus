@@ -23,7 +23,7 @@
 				"network.interface": [ "dump" ],
 				"luci-rpc": [ "getHostHints" ]
 			},
-			"uci": [ "nimbus", "network", "firewall" ]
+			"uci": [ "nimbus" ]
 		},
 		"write": {
 			"cgi-io": [ "upload" ],

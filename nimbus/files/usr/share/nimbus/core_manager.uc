@@ -1383,8 +1383,11 @@ function install_core(opts) {
 
 	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, task_opts);
 	let install_lock = null;
-	if (options.skip_lock !== true)
+	if (options.skip_lock !== true) {
 		install_lock = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
+		if (!install_lock)
+			return fail_install(common.ERR_LOCKED, 'timed out acquiring nimbus lock before replacing core binary');
+	}
 	let rep = atomic_replace_binary(tmp_bin, bin_path);
 	if (install_lock) {
 		common.release_lock(install_lock);

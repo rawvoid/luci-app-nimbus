@@ -440,8 +440,9 @@ let init_script = fs.readfile(repo_root + '/nimbus/files/etc/init.d/nimbus') || 
 check(index(init_script, 'procd_set_param file /var/run/nimbus/config.json') >= 0,
 	'init.d/nimbus registers /var/run/nimbus/config.json with procd_set_param file');
 check(index(init_script, 'core_stamp=$(cat /var/run/nimbus/core.stamp 2>/dev/null || true)') >= 0 &&
-	index(init_script, 'NIMBUS_CORE_STAMP="$core_stamp"') >= 0,
-	'init.d/nimbus reads /var/run/nimbus/core.stamp and exports NIMBUS_CORE_STAMP in procd_set_param env');
+	index(init_script, 'NIMBUS_CORE_STAMP="$core_stamp"') >= 0 &&
+	index(init_script, 'compute_gomemlimit') < 0,
+	'init.d/nimbus delegates gomemlimit to supervisor.uc and exports NIMBUS_CORE_STAMP in procd_set_param env');
 check(index(init_script, 'if [ "${NIMBUS_PREPARED:-0}" != "1" ]; then') >= 0 &&
 	index(init_script, 'NIMBUS_PREPARED=1') >= 0,
 	'init.d/nimbus guards --prepare-start with NIMBUS_PREPARED when triggered from reload_service');
@@ -596,12 +597,16 @@ check(common.read_state(state_file)?.state == 'running',
 common.release_lock(held_lock);
 
 // Changing global.gomemlimit forces restart (rc=0) instead of skip_restart (rc=10)
+let stamp_before_mem = trim(fs.readfile(core_stamp_file) || '');
 let uci_mem_changed = replace(fs.readfile(conf_dir + '/nimbus') || '', "option gomemlimit 'auto'", "option gomemlimit '96MiB'");
 check(common.atomic_write(conf_dir + '/nimbus', uci_mem_changed, 0644), 'change gomemlimit to 96MiB');
-check(run_sup_cmd('--prepare-reload', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
+check(run_sup_cmd('--prepare-reload', { NIMBUS_GROUP_FILE: grp_without_nimbus, NIMBUS_CORE_STAMP_FILE: core_stamp_file }) == 0,
 	'--prepare-reload detects gomemlimit change and forces restart (rc=0)');
+let stamp_after_mem = trim(fs.readfile(core_stamp_file) || '');
 check(common.read_state(state_file)?.effective?.gomemlimit == '96MiB',
 	'state.json records updated effective.gomemlimit=96MiB');
+check(stamp_after_mem != stamp_before_mem && index(stamp_after_mem, ':96MiB') >= 0,
+	'--prepare-reload embeds updated gomemlimit in core.stamp');
 
 // Fail Handler preserves running proxy_local=1 + Fake-IP tproxy_redirect table in-place (zero leak for both LAN and router-local!)
 // and warns that router-local proxied outbound traffic stays blocked until stopped

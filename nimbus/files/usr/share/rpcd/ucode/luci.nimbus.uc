@@ -87,7 +87,6 @@ function get_cfg() {
 		skip_reload: (ov.skip_reload === true || getenv('NIMBUS_SKIP_RELOAD') == '1'),
 		disable_ubus: (ov.disable_ubus === true),
 		mock_counters: ov.mock_counters ?? null,
-		mock_service_list: ov.mock_service_list ?? null,
 		mock_core_info: ov.mock_core_info ?? null,
 		mock_core_check: ov.mock_core_check ?? null,
 		resolv_auto_path: ov.resolv_auto_path ?? getenv('NIMBUS_RESOLV_AUTO_PATH') ?? null,
@@ -174,6 +173,30 @@ function open_uci(cfg) {
 
 function read_uci(cfg) {
 	return common.uci_get_all('nimbus', cfg.uci_confdir, cfg.uci_savedir);
+}
+
+function with_uci_commit(cfg, mutate_fn, commit_err_msg) {
+	let cur = open_uci(cfg);
+	if (!cur)
+		return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
+
+	let mres = null;
+	try {
+		mres = mutate_fn(cur);
+	} catch (e) {
+		cur.unload('nimbus');
+		return fail(common.ERR_INTERNAL, '' + (e?.message || e));
+	}
+	if (type(mres) == 'object' && mres.ok === false) {
+		cur.unload('nimbus');
+		return mres;
+	}
+
+	let committed = cur.commit('nimbus');
+	cur.unload('nimbus');
+	if (!committed)
+		return fail(common.ERR_INTERNAL, commit_err_msg || 'failed to commit UCI changes');
+	return { ok: true };
 }
 
 function build_worker_opts(cfg) {
@@ -324,6 +347,17 @@ function get_ubus_conn(cfg) {
 	return shared_ubus;
 }
 
+function disconnect_ubus() {
+	if (!shared_ubus)
+		return;
+	try {
+		shared_ubus.disconnect();
+	} catch (e) {
+		// Best-effort teardown of stale ubus connection before reconnecting
+	}
+	shared_ubus = null;
+}
+
 function run_detached(cmd, argv, env, on_exit) {
 	let jid = ++job_seq;
 	let job = { proc: null };
@@ -334,6 +368,7 @@ function run_detached(cmd, argv, env, on_exit) {
 			try {
 				on_exit(rc);
 			} catch (e) {
+				common.log_msg('warn', sprintf('detached callback error for %s: %s', cmd, '' + (e?.message || e)), env?.NIMBUS_LOG_FILE || null);
 			}
 		}
 	});
@@ -360,6 +395,7 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 			try {
 				on_cleanup();
 			} catch (e) {
+				common.log_msg('warn', sprintf('async cleanup error for %s: %s', cmd, '' + (e?.message || e)), cfg.log_file);
 			}
 		}
 	}
@@ -371,11 +407,7 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 				job.defer = null;
 			});
 			if (!job.defer) {
-				try {
-					shared_ubus.disconnect();
-				} catch (e) {
-				}
-				shared_ubus = null;
+				disconnect_ubus();
 				conn = get_ubus_conn(cfg);
 				if (conn) {
 					job.defer = conn.defer('luci.nimbus', 'core_task_status', {}, () => {
@@ -407,6 +439,7 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 			try {
 				job.defer.abort();
 			} catch (e) {
+				// Best-effort abort when process spawn fails
 			}
 		}
 		job.defer = null;
@@ -449,27 +482,26 @@ function run_ucode_worker_manual(req, cfg, op, worker_args, on_result, on_cleanu
 
 	if (!common.write_json_atomic(args_path, worker_args || {}, 0600)) {
 		fs.unlink(args_path);
+		let cleanup_err = () => {
+			if (type(on_cleanup) == 'function') {
+				try {
+					on_cleanup();
+				} catch (e2) {
+					common.log_msg('warn', sprintf('worker cleanup error for %s: %s', op, '' + (e2?.message || e2)), cfg.log_file);
+				}
+			}
+		};
 		let sync_reply = null;
 		try {
 			on_result(fail(common.ERR_INTERNAL, 'failed to stage worker arguments'), -1, (obj) => {
 				sync_reply = obj;
 			});
 		} catch (e) {
-			if (type(on_cleanup) == 'function') {
-				try {
-					on_cleanup();
-				} catch (e2) {
-				}
-			}
+			cleanup_err();
 			sync_reply = fail(common.ERR_INTERNAL, '' + (e?.message || e));
 		}
 		if (sync_reply == null) {
-			if (type(on_cleanup) == 'function') {
-				try {
-					on_cleanup();
-				} catch (e2) {
-				}
-			}
+			cleanup_err();
 			sync_reply = fail(common.ERR_INTERNAL, 'failed to stage worker arguments');
 		}
 		return { started: false, deferred: null, reply: sync_reply };
@@ -846,11 +878,7 @@ function fetch_ubus_interface_dump(cfg) {
 		dump = null;
 	}
 	if (dump == null) {
-		try {
-			shared_ubus.disconnect();
-		} catch (e) {
-		}
-		shared_ubus = null;
+		disconnect_ubus();
 		conn = get_ubus_conn(cfg);
 		if (conn) {
 			try {
@@ -1277,22 +1305,21 @@ const methods = {
 		args: {},
 		call: function(req) {
 			let cfg = get_cfg();
-			return with_write_lock(cfg, () => {
-				let runtime_cfg = common.read_json(cfg.config_file);
-				if (type(runtime_cfg) != 'object') {
-					return {
-						ok: true,
-						singbox_api_secret: null,
-						clash_api_secret: null
-					};
-				}
-				let secrets = cb.extract_api_secrets(runtime_cfg);
+			// Write-ACL gated for privilege separation, but pure read of atomically replaced config.json needs no lock.
+			let runtime_cfg = common.read_json(cfg.config_file);
+			if (type(runtime_cfg) != 'object') {
 				return {
 					ok: true,
-					singbox_api_secret: secrets.singbox_api_secret ?? null,
-					clash_api_secret: secrets.clash_api_secret ?? null
+					singbox_api_secret: null,
+					clash_api_secret: null
 				};
-			});
+			}
+			let secrets = cb.extract_api_secrets(runtime_cfg);
+			return {
+				ok: true,
+				singbox_api_secret: secrets.singbox_api_secret ?? null,
+				clash_api_secret: secrets.clash_api_secret ?? null
+			};
 		}
 	},
 
@@ -1753,30 +1780,22 @@ const methods = {
 				if (length(ua) == 0)
 					ua = 'sing-box/nimbus';
 
-				let cur = open_uci(cfg);
-				if (!cur) {
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.set('nimbus', target_id, 'profile');
+					cur.set('nimbus', target_id, 'name', name);
+					cur.set('nimbus', target_id, 'type', ptype);
+					cur.set('nimbus', target_id, 'filename', filename);
+					cur.set('nimbus', target_id, 'as_config', as_cfg ? '1' : '0');
+					cur.set('nimbus', target_id, 'url', (ptype == 'subscription') ? url : '');
+					cur.set('nimbus', target_id, 'user_agent', ua);
+					cur.set('nimbus', target_id, 'via_proxy', to_uci_bool(a.via_proxy, false));
+					cur.set('nimbus', target_id, 'auto_update', to_uci_bool(a.auto_update, false));
+					cur.set('nimbus', target_id, 'update_interval_hours', '' + interval_hours);
+				}, 'failed to commit profile metadata');
+				if (!uci_res.ok) {
 					if (moved_from && moved_to)
 						fs.rename(moved_to, moved_from);
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-				}
-
-				cur.set('nimbus', target_id, 'profile');
-				cur.set('nimbus', target_id, 'name', name);
-				cur.set('nimbus', target_id, 'type', ptype);
-				cur.set('nimbus', target_id, 'filename', filename);
-				cur.set('nimbus', target_id, 'as_config', as_cfg ? '1' : '0');
-				cur.set('nimbus', target_id, 'url', (ptype == 'subscription') ? url : '');
-				cur.set('nimbus', target_id, 'user_agent', ua);
-				cur.set('nimbus', target_id, 'via_proxy', to_uci_bool(a.via_proxy, false));
-				cur.set('nimbus', target_id, 'auto_update', to_uci_bool(a.auto_update, false));
-				cur.set('nimbus', target_id, 'update_interval_hours', '' + interval_hours);
-
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed) {
-					if (moved_from && moved_to)
-						fs.rename(moved_to, moved_from);
-					return fail(common.ERR_INTERNAL, 'failed to commit profile metadata');
+					return uci_res;
 				}
 
 				sync_cron_nonblocking('profile', read_uci(cfg), cfg);
@@ -1811,15 +1830,11 @@ const methods = {
 						sprintf('cannot delete profile "%s" while enabled in composer(s): %s', section_id, join(', ', names)));
 				}
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				cur.delete('nimbus', section_id);
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to delete profile section');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.delete('nimbus', section_id);
+				}, 'failed to delete profile section');
+				if (!uci_res.ok)
+					return uci_res;
 
 				let fname = sec.filename;
 				if (common.is_valid_profile_filename(fname) && !find_profile_by_filename(read_uci(cfg), fname, null))
@@ -1900,20 +1915,16 @@ const methods = {
 				if (!lu.is_valid_cron_expr(cron_expr))
 					return fail(common.ERR_INVALID_ARG, sprintf('invalid 5-field cron expression: %s', cron_expr));
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				cur.set('nimbus', 'access', 'access');
-				cur.set('nimbus', 'access', 'enabled', enabled_str);
-				cur.set('nimbus', 'access', 'default_policy', def_pol);
-				cur.set('nimbus', 'access', 'lan_device_mode', dev_mode);
-				cur.set('nimbus', 'access', 'auto_update', auto_str);
-				cur.set('nimbus', 'access', 'update_cron', cron_expr);
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to commit access policy config');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.set('nimbus', 'access', 'access');
+					cur.set('nimbus', 'access', 'enabled', enabled_str);
+					cur.set('nimbus', 'access', 'default_policy', def_pol);
+					cur.set('nimbus', 'access', 'lan_device_mode', dev_mode);
+					cur.set('nimbus', 'access', 'auto_update', auto_str);
+					cur.set('nimbus', 'access', 'update_cron', cron_expr);
+				}, 'failed to commit access policy config');
+				if (!uci_res.ok)
+					return uci_res;
 
 				sync_cron_nonblocking('access', read_uci(cfg), cfg);
 
@@ -2032,35 +2043,30 @@ const methods = {
 					target_id = make_unique_section_id(uci_cfg, pref, 'rule');
 				}
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.set('nimbus', target_id, 'access_rule');
+					cur.set('nimbus', target_id, 'name', name);
+					cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
+					cur.set('nimbus', target_id, 'match_type', mtype);
+					cur.set('nimbus', target_id, 'proto', proto);
+					cur.set('nimbus', target_id, 'policy', policy);
 
-				cur.set('nimbus', target_id, 'access_rule');
-				cur.set('nimbus', target_id, 'name', name);
-				cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
-				cur.set('nimbus', target_id, 'match_type', mtype);
-				cur.set('nimbus', target_id, 'proto', proto);
-				cur.set('nimbus', target_id, 'policy', policy);
+					cur.delete('nimbus', target_id, 'ips');
+					cur.delete('nimbus', target_id, 'ports');
+					cur.delete('nimbus', target_id, 'domains');
+					cur.delete('nimbus', target_id, 'list_id');
 
-				cur.delete('nimbus', target_id, 'ips');
-				cur.delete('nimbus', target_id, 'ports');
-				cur.delete('nimbus', target_id, 'domains');
-				cur.delete('nimbus', target_id, 'list_id');
-
-				if (length(norm_ips) > 0)
-					cur.set('nimbus', target_id, 'ips', norm_ips);
-				if (length(norm_ports) > 0)
-					cur.set('nimbus', target_id, 'ports', norm_ports);
-				if (length(norm_domains) > 0)
-					cur.set('nimbus', target_id, 'domains', norm_domains);
-				if (length(list_id) > 0)
-					cur.set('nimbus', target_id, 'list_id', list_id);
-
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to commit access_rule');
+					if (length(norm_ips) > 0)
+						cur.set('nimbus', target_id, 'ips', norm_ips);
+					if (length(norm_ports) > 0)
+						cur.set('nimbus', target_id, 'ports', norm_ports);
+					if (length(norm_domains) > 0)
+						cur.set('nimbus', target_id, 'domains', norm_domains);
+					if (length(list_id) > 0)
+						cur.set('nimbus', target_id, 'list_id', list_id);
+				}, 'failed to commit access_rule');
+				if (!uci_res.ok)
+					return uci_res;
 
 				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
@@ -2089,15 +2095,11 @@ const methods = {
 				if (type(sec) != 'object' || sec['.type'] != 'access_rule')
 					return fail(common.ERR_NOT_FOUND, sprintf('access_rule section "%s" not found', section_id));
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				cur.delete('nimbus', section_id);
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to delete access_rule section');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.delete('nimbus', section_id);
+				}, 'failed to delete access_rule section');
+				if (!uci_res.ok)
+					return uci_res;
 
 				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
@@ -2162,21 +2164,16 @@ const methods = {
 					target_id = make_unique_section_id(uci_cfg, pref, 'dev');
 				}
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				cur.set('nimbus', target_id, 'lan_device');
-				cur.set('nimbus', target_id, 'name', name);
-				cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
-				cur.set('nimbus', target_id, 'mac', join(', ', mac_upper));
-				cur.set('nimbus', target_id, 'ip', join(', ', ip_res.ips));
-				cur.set('nimbus', target_id, 'policy', policy);
-
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to commit lan_device');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.set('nimbus', target_id, 'lan_device');
+					cur.set('nimbus', target_id, 'name', name);
+					cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
+					cur.set('nimbus', target_id, 'mac', join(', ', mac_upper));
+					cur.set('nimbus', target_id, 'ip', join(', ', ip_res.ips));
+					cur.set('nimbus', target_id, 'policy', policy);
+				}, 'failed to commit lan_device');
+				if (!uci_res.ok)
+					return uci_res;
 
 				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
@@ -2205,15 +2202,11 @@ const methods = {
 				if (type(sec) != 'object' || sec['.type'] != 'lan_device')
 					return fail(common.ERR_NOT_FOUND, sprintf('lan_device section "%s" not found', section_id));
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				cur.delete('nimbus', section_id);
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to delete lan_device section');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.delete('nimbus', section_id);
+				}, 'failed to delete lan_device section');
+				if (!uci_res.ok)
+					return uci_res;
 
 				return reload_access_async(req, cfg, release_once, {}, (rl) => {
 					return {
@@ -2266,20 +2259,16 @@ const methods = {
 					return fail(common.ERR_INVALID_ARG, sprintf('section_ids must include all %d existing %s sections', length(existing_secs), sec_type));
 
 				if (length(ordered_ids) > 1) {
-					let cur = open_uci(cfg);
-					if (!cur)
-						return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-					let all_map = cur.get_all('nimbus') || {};
-					let total = length(keys(all_map));
-					if (total > 1) {
-						for (let id in ordered_ids)
-							cur.reorder('nimbus', id, total - 1);
-					}
-					let committed = cur.commit('nimbus');
-					cur.unload('nimbus');
-					if (!committed)
-						return fail(common.ERR_INTERNAL, 'failed to commit reordered sections');
+					let uci_res = with_uci_commit(cfg, (cur) => {
+						let all_map = cur.get_all('nimbus') || {};
+						let total = length(keys(all_map));
+						if (total > 1) {
+							for (let id in ordered_ids)
+								cur.reorder('nimbus', id, total - 1);
+						}
+					}, 'failed to commit reordered sections');
+					if (!uci_res.ok)
+						return uci_res;
 				}
 
 				return reload_access_async(req, cfg, release_once, {}, (rl) => {
@@ -2395,30 +2384,25 @@ const methods = {
 				}
 
 				function commit_list_source() {
-					let cur = open_uci(cfg);
-					if (!cur)
-						return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-					cur.set('nimbus', target_id, 'list_source');
-					cur.set('nimbus', target_id, 'name', name);
-					cur.set('nimbus', target_id, 'type', ltype);
-					cur.set('nimbus', target_id, 'format', fmt);
-					cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
-					cur.set('nimbus', target_id, 'family', family);
-					if (ltype == 'local') {
-						cur.set('nimbus', target_id, 'filename', filename);
-						cur.set('nimbus', target_id, 'url', '');
-						cur.set('nimbus', target_id, 'via_proxy', '0');
-					} else {
-						cur.set('nimbus', target_id, 'filename', '');
-						cur.set('nimbus', target_id, 'url', url);
-						cur.set('nimbus', target_id, 'via_proxy', to_uci_bool(a.via_proxy, false));
-					}
-
-					let committed = cur.commit('nimbus');
-					cur.unload('nimbus');
-					if (!committed)
-						return fail(common.ERR_INTERNAL, 'failed to commit list_source metadata');
+					let uci_res = with_uci_commit(cfg, (cur) => {
+						cur.set('nimbus', target_id, 'list_source');
+						cur.set('nimbus', target_id, 'name', name);
+						cur.set('nimbus', target_id, 'type', ltype);
+						cur.set('nimbus', target_id, 'format', fmt);
+						cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
+						cur.set('nimbus', target_id, 'family', family);
+						if (ltype == 'local') {
+							cur.set('nimbus', target_id, 'filename', filename);
+							cur.set('nimbus', target_id, 'url', '');
+							cur.set('nimbus', target_id, 'via_proxy', '0');
+						} else {
+							cur.set('nimbus', target_id, 'filename', '');
+							cur.set('nimbus', target_id, 'url', url);
+							cur.set('nimbus', target_id, 'via_proxy', to_uci_bool(a.via_proxy, false));
+						}
+					}, 'failed to commit list_source metadata');
+					if (!uci_res.ok)
+						return uci_res;
 
 					if (existing) {
 						if (old_type == 'local' && (ltype != 'local' || old_fname != filename)) {
@@ -2599,15 +2583,11 @@ const methods = {
 						sprintf('cannot delete list_source "%s" while referenced by access rule(s): %s', section_id, join(', ', names)));
 				}
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				cur.delete('nimbus', section_id);
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to delete list_source section');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.delete('nimbus', section_id);
+				}, 'failed to delete list_source section');
+				if (!uci_res.ok)
+					return uci_res;
 
 				if ((sec.type || 'url') == 'local') {
 					if (common.is_valid_list_filename(sec.filename) && !find_list_by_filename(read_uci(cfg), sec.filename, null))
@@ -2833,26 +2813,18 @@ const methods = {
 						return;
 					}
 
-					let cur = open_uci(cfg);
-					if (!cur) {
-						in_flight_write = false;
-						release_once();
-						reply_once(fail(common.ERR_INTERNAL, 'failed to open UCI cursor'));
-						return;
-					}
-
 					let cur_uci = read_uci(cfg);
-					if (!cur_uci?.core)
-						cur.set('nimbus', 'core', 'core');
-					if (!cur_uci?.core?.bin_dir)
-						cur.set('nimbus', 'core', 'bin_dir', common.resolve_core_dir(cur_uci, { bin_dir: cfg.bin_dir }));
-					cur.set('nimbus', 'core', 'active_bin', res.bin_path);
-					let committed = cur.commit('nimbus');
-					cur.unload('nimbus');
-					if (!committed) {
+					let uci_res = with_uci_commit(cfg, (cur) => {
+						if (!cur_uci?.core)
+							cur.set('nimbus', 'core', 'core');
+						if (!cur_uci?.core?.bin_dir)
+							cur.set('nimbus', 'core', 'bin_dir', common.resolve_core_dir(cur_uci, { bin_dir: cfg.bin_dir }));
+						cur.set('nimbus', 'core', 'active_bin', res.bin_path);
+					}, 'failed to commit active_bin to UCI');
+					if (!uci_res.ok) {
 						in_flight_write = false;
 						release_once();
-						reply_once(fail(common.ERR_INTERNAL, 'failed to commit active_bin to UCI'));
+						reply_once(uci_res);
 						return;
 					}
 
@@ -2938,16 +2910,13 @@ const methods = {
 				}
 
 				if (is_active) {
-					let cur = open_uci(cfg);
-					if (!cur)
-						return fail(common.ERR_INTERNAL, 'failed to initialize UCI cursor');
-					if (!uci_cfg?.core)
-						cur.set('nimbus', 'core', 'core');
-					cur.set('nimbus', 'core', 'active_bin', '');
-					let committed = cur.commit('nimbus');
-					cur.unload('nimbus');
-					if (!committed)
-						return fail(common.ERR_INTERNAL, 'failed to clear active_bin in UCI');
+					let uci_res = with_uci_commit(cfg, (cur) => {
+						if (!uci_cfg?.core)
+							cur.set('nimbus', 'core', 'core');
+						cur.set('nimbus', 'core', 'active_bin', '');
+					}, 'failed to clear active_bin in UCI');
+					if (!uci_res.ok)
+						return uci_res;
 
 					let st = common.read_state(cfg.state_file);
 					if (type(st) == 'object' && type(st.core) == 'object') {
@@ -3017,26 +2986,21 @@ const methods = {
 				if (!common.ensure_dir(bin_dir, 0755))
 					return fail(common.ERR_INTERNAL, sprintf('failed to create core directory: %s', bin_dir));
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				if (!uci_cfg?.core)
-					cur.set('nimbus', 'core', 'core');
-				cur.set('nimbus', 'core', 'bin_dir', bin_dir);
-				if (remapped_bin)
-					cur.set('nimbus', 'core', 'active_bin', remapped_bin);
-				cur.set('nimbus', 'core', 'repo', repo);
-				if (length(mirror_prefix) > 0)
-					cur.set('nimbus', 'core', 'mirror_prefix', mirror_prefix);
-				else
-					cur.delete('nimbus', 'core', 'mirror_prefix');
-				cur.set('nimbus', 'core', 'download_via_proxy', via_proxy);
-
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to commit core settings');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					if (!uci_cfg?.core)
+						cur.set('nimbus', 'core', 'core');
+					cur.set('nimbus', 'core', 'bin_dir', bin_dir);
+					if (remapped_bin)
+						cur.set('nimbus', 'core', 'active_bin', remapped_bin);
+					cur.set('nimbus', 'core', 'repo', repo);
+					if (length(mirror_prefix) > 0)
+						cur.set('nimbus', 'core', 'mirror_prefix', mirror_prefix);
+					else
+						cur.delete('nimbus', 'core', 'mirror_prefix');
+					cur.set('nimbus', 'core', 'download_via_proxy', via_proxy);
+				}, 'failed to commit core settings');
+				if (!uci_res.ok)
+					return uci_res;
 
 				if (!remapped_bin) {
 					return {
@@ -3251,20 +3215,14 @@ const methods = {
 				if (!sv || !sv.ok)
 					return sv || fail(common.ERR_INTERNAL, 'failed to write composer file');
 
-				let cur = open_uci(cfg);
-				if (!cur) {
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.set('nimbus', target_id, 'composer');
+					cur.set('nimbus', target_id, 'name', name);
+					cur.set('nimbus', target_id, 'filename', filename);
+				}, 'failed to commit composer metadata');
+				if (!uci_res.ok) {
 					fs.unlink(target_path);
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-				}
-
-				cur.set('nimbus', target_id, 'composer');
-				cur.set('nimbus', target_id, 'name', name);
-				cur.set('nimbus', target_id, 'filename', filename);
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed) {
-					fs.unlink(target_path);
-					return fail(common.ERR_INTERNAL, 'failed to commit composer metadata');
+					return uci_res;
 				}
 
 				return {
@@ -3425,20 +3383,13 @@ const methods = {
 					}
 
 					if (want_name != null && want_name != resolved.name) {
-						let cur = open_uci(cfg);
-						if (!cur) {
+						let uci_res = with_uci_commit(cfg, (cur) => {
+							cur.set('nimbus', section_id, 'name', want_name);
+						}, 'failed to commit composer name');
+						if (!uci_res.ok) {
 							in_flight_write = false;
 							release_once();
-							reply_once(fail(common.ERR_INTERNAL, 'failed to open UCI cursor'));
-							return;
-						}
-						cur.set('nimbus', section_id, 'name', want_name);
-						let committed = cur.commit('nimbus');
-						cur.unload('nimbus');
-						if (!committed) {
-							in_flight_write = false;
-							release_once();
-							reply_once(fail(common.ERR_INTERNAL, 'failed to commit composer name'));
+							reply_once(uci_res);
 							return;
 						}
 					}
@@ -3518,15 +3469,11 @@ const methods = {
 				if (uci_cfg?.global?.active_profile == section_id)
 					return fail(common.ERR_CONFLICT, sprintf('cannot delete active composer "%s"', section_id));
 
-				let cur = open_uci(cfg);
-				if (!cur)
-					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-				cur.delete('nimbus', section_id);
-				let committed = cur.commit('nimbus');
-				cur.unload('nimbus');
-				if (!committed)
-					return fail(common.ERR_INTERNAL, 'failed to delete composer section');
+				let uci_res = with_uci_commit(cfg, (cur) => {
+					cur.delete('nimbus', section_id);
+				}, 'failed to delete composer section');
+				if (!uci_res.ok)
+					return uci_res;
 
 				let fname = sec.filename;
 				if (common.is_valid_profile_filename(fname) && !find_composer_by_filename(read_uci(cfg), fname, null))

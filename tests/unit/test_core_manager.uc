@@ -572,6 +572,37 @@ check(st_after_ok_reload.state == 'running' &&
 	st_after_ok_reload.core?.bin_sha256 == 'new_bin_sha_from_reload',
 	'install_core preserves config_hash, warnings, apis, and core.bin_sha256 written by successful reload');
 
+// 8c. Lock contention before binary replacement must fail fast with E_LOCKED and clean up without touching target binary
+let pre_lock_bin_bytes = fs.readfile(reg_bin);
+let held_install_lock = common.acquire_lock(0, lock_file);
+check(held_install_lock != null, 'acquire lock externally for install_core contention test');
+let lock_contend_res = cm.install_core({
+	source: 'github',
+	channel: 'stable',
+	bin_path: reg_bin,
+	work_dir: dl_work_dir,
+	task_file: task_file,
+	state_file: reg_state_file,
+	lock_file: lock_file,
+	lock_timeout_ms: 40,
+	download_url: 'https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	asset_name: 'sing-box-1.14.4-linux-arm64-musl.tar.gz',
+	digest: 'sha256:' + built_sha256,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	fetcher: (url, out_path) => {
+		system([ '/bin/cp', '-f', built_tgz, out_path ]);
+		return { ok: true, rc: 0 };
+	}
+});
+common.release_lock(held_install_lock);
+check(lock_contend_res.ok === false && lock_contend_res.code == common.ERR_LOCKED,
+	'install_core fails fast with E_LOCKED when nimbus.lock cannot be acquired before binary replacement');
+check(fs.readfile(reg_bin) == pre_lock_bin_bytes,
+	'install_core leaves existing target binary untouched on lock contention');
+check(fs.stat(dl_work_dir) == null && common.read_json(task_file)?.state == 'failed',
+	'install_core cleans up work_dir and marks task failed on lock contention');
+
 // 9. Dual-slot core management: strict prerelease selection, inactive-slot install without reload, and dual-slot update checks
 let mixed_releases_json = sprintf('%.2J', [
 	{

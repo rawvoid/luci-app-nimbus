@@ -10,7 +10,7 @@
 - **实现位置**：`/usr/share/rpcd/ucode/luci.nimbus.uc`（由 `rpcd-mod-ucode` 进程内加载）
 - **非阻塞与并发安全**：
   - `rpcd-mod-ucode` 运行在 `rpcd` 单线程 `uloop` 主循环内，**严禁阻塞等锁或同步执行长耗时外部命令**。
-  - 所有写方法均须先以非阻塞 `f.lock('xn')` 获取 `/var/run/nimbus/nimbus.lock`；若锁被占用，立即返回 `code: "E_LOCKED"`。
+  - 除仅读取原子落盘 `config.json` 的 `api_secret` 外，其余写方法均须先以非阻塞 `f.lock('xn')` 获取 `/var/run/nimbus/nimbus.lock`；若锁被占用，立即返回 `code: "E_LOCKED"`。
   - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()` 异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`core_switch`、`core_settings_save`（变更目录重载时）、`service_action`、`clear_cache`（活动态重启时）、`profile_preview`、`profile_save`、`profile_update`、`composer_list`、`composer_nodes`、`composer_import`（`source="profile"` 时）、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
 - **文件名安全校验**：
   - Profile / Composer 文件名必须匹配 `^[A-Za-z0-9._-]+\.json$`，分别固定映射至 `/etc/nimbus/profiles/` 与 `/etc/nimbus/composers/`。
@@ -157,7 +157,7 @@
 > `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`static_guard` 为 `true` 表示当前 `table inet nimbus` 挂载的是 20 行极简静态护栏（阻断 LAN 公网转发与非 `lo` `:53` DNS，不接管 `dnsmasq`，路由器本机可自救）；在 `lockdown` 且 `static_guard == false` 时表示运行期崩溃后的原地保表锁定。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`cache.source` 枚举值：`"runtime"` | `"persisted"` | `"none"`，`cache.size` 单位为字节。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。当前 `proxy_mode` 固定为 `"tproxy_redirect"`。
 
 ### 2.2 `api_secret`（写）
-仅在前端用户点击“打开 / 复制控制面板连接配置”时按需调用，从 `/var/run/nimbus/config.json`（`0600`）实时读取探测到的明文 API `secret`。
+仅在前端用户点击“打开 / 复制控制面板连接配置”时按需调用，从 `/var/run/nimbus/config.json`（`0600`）实时读取探测到的明文 API `secret`。保留在写权限 ACL 中仅用于读写权限隔离（阻止只读会话读取密钥）；因底层为原子替换的纯只读操作，该方法不获取 `nimbus.lock`。
 
 - **请求**：`{}`
 - **响应**：
@@ -1076,7 +1076,7 @@
 				"network.interface": [ "dump" ],
 				"luci-rpc": [ "getHostHints" ]
 			},
-			"uci": [ "nimbus", "network", "firewall" ]
+			"uci": [ "nimbus" ]
 		},
 		"write": {
 			"cgi-io": [ "upload" ],

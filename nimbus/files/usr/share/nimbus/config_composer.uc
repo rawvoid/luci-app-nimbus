@@ -2364,6 +2364,31 @@ function import_from_profile_file(profile_path, filename) {
 	};
 }
 
+function build_preset(preset_name) {
+	if (preset_name != null && type(preset_name) != 'string')
+		return fail(common.ERR_INVALID_ARG, 'preset must be "standard" or "blank"');
+
+	let name = (preset_name != null && length(trim(preset_name)) > 0)
+		? lc(trim(preset_name))
+		: 'standard';
+
+	if (name == 'blank')
+		return { ok: true, preset: 'blank', composer: create_empty_composer() };
+
+	if (name == 'standard') {
+		let comp = create_standard_preset();
+		let api_svc = comp?.override?.services?.[0];
+		if (type(api_svc) == 'object' && api_svc.type == 'api' && !api_svc.secret) {
+			let sec = generate_api_secret();
+			if (sec)
+				api_svc.secret = sec;
+		}
+		return { ok: true, preset: 'standard', composer: comp };
+	}
+
+	return fail(common.ERR_INVALID_ARG, 'preset must be "standard" or "blank"');
+}
+
 function create_composer(args, opts) {
 	let a = args || {};
 	let options = opts || {};
@@ -2393,16 +2418,11 @@ function create_composer(args, opts) {
 	let initial_comp = null;
 	let warnings = [];
 
-	if (init_mode == 'blank') {
-		initial_comp = create_empty_composer();
-	} else if (init_mode == 'standard') {
-		initial_comp = create_standard_preset();
-		let api_svc = initial_comp?.override?.services?.[0];
-		if (type(api_svc) == 'object' && api_svc.type == 'api' && !api_svc.secret) {
-			let sec = generate_api_secret();
-			if (sec)
-				api_svc.secret = sec;
-		}
+	if (init_mode == 'blank' || init_mode == 'standard') {
+		let pres = build_preset(init_mode);
+		if (!pres.ok)
+			return pres;
+		initial_comp = pres.composer;
 	} else if (init_mode == 'clone') {
 		let src_id = (type(a.clone_from) == 'string') ? trim(a.clone_from) : '';
 		if (!common.is_valid_section_id(src_id))
@@ -2512,6 +2532,7 @@ export {
 	merge_patch,
 	create_empty_composer,
 	create_standard_preset,
+	build_preset,
 	compile_regex,
 	normalize_composer,
 	load_composer_file,

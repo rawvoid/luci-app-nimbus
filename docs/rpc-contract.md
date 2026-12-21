@@ -455,9 +455,32 @@
     "server": "202.96.128.86",
     "interface": "wan",
     "side_lan_risk": false
+  },
+  "defaults": {
+    "exclude_types": [ "selector", "urltest", "direct", "block", "dns" ],
+    "strip_fields": [ "domain_resolver", "routing_mark" ]
   }
 }
 ```
+
+### 3.9b `composer_preset`（只读）
+返回后端权威编排预设（单一事实源，供前端“预设与导入”弹窗直接拉取，避免前后端镜像维护预设与默认常量）。
+
+- **请求**：`{ "preset": "standard" | "blank" }`（默认 `"standard"`）
+- **响应**：
+```json
+{
+  "ok": true,
+  "preset": "standard",
+  "composer": { "...": "..." },
+  "composer_json": "{ ... }",
+  "defaults": {
+    "exclude_types": [ "selector", "urltest", "direct", "block", "dns" ],
+    "strip_fields": [ "domain_resolver", "routing_mark" ]
+  }
+}
+```
+> `"standard"` 预设每次调用均由服务端生成新的 32 位随机 hex API `secret`；非法 `preset` 返回 `E_INVALID_ARG`。
 
 ### 3.10 `composer_create`（写）
 新建一套 `config composer` 实例（创建 UCI Section 并原子写入 `/etc/nimbus/composers/<filename>`，权限 `0600`）。支持从预设（`init_mode: "standard"` 会自动生成 32 位随机 hex `services[0].secret`）、空白画布、克隆已有编排、导入已有订阅/本地文件或原始 JSON 初始化；显式 `filename` 若与磁盘未登记文件冲突则返回 `E_CONFLICT`（自动生成文件名时跳过已有磁盘文件）。
@@ -1070,6 +1093,7 @@
 					"core_task_status",
 					"composer_list",
 					"composer_get",
+					"composer_preset",
 					"composer_nodes",
 					"composer_preview",
 					"composer_import"

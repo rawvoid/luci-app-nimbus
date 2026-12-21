@@ -7,6 +7,7 @@ import * as uloop from 'uloop';
 import * as common from 'common';
 import * as state_store from 'state_store';
 import * as cb from 'config_builder';
+import * as cc from 'config_composer';
 
 let passed = 0;
 
@@ -175,11 +176,11 @@ function call_rpc(name, args) {
 	return out;
 }
 
-// 1. Verify exact 40 methods (15 read + 25 write) and 100% parity with acl.d & menu.d
+// 1. Verify exact 41 public methods (16 read + 25 write) + internal _defer_noop and parity with acl.d & menu.d
 let expected_read = [
 	'status', 'log_read', 'profile_list', 'profile_read', 'profile_preview',
 	'access_status', 'list_read', 'core_info', 'core_check_update', 'core_task_status',
-	'composer_list', 'composer_get', 'composer_nodes', 'composer_preview', 'composer_import'
+	'composer_list', 'composer_get', 'composer_preset', 'composer_nodes', 'composer_preview', 'composer_import'
 ];
 let expected_write = [
 	'api_secret', 'service_action', 'log_clear', 'clear_cache', 'profile_save',
@@ -198,12 +199,12 @@ check(type(menu_doc?.['admin/services/nimbus']) == 'object', 'menu.d JSON is val
 
 let acl_read = acl_doc['luci-app-nimbus']?.read?.ubus?.['luci.nimbus'] || [];
 let acl_write = acl_doc['luci-app-nimbus']?.write?.ubus?.['luci.nimbus'] || [];
-check(length(acl_read) == 15 && length(acl_write) == 25, 'acl.d splits 15 read + 25 write methods');
+check(length(acl_read) == 16 && length(acl_write) == 25, 'acl.d splits 16 read + 25 write methods');
 check(exists(rpc, '_defer_noop') && index(acl_read, '_defer_noop') < 0 && index(acl_write, '_defer_noop') < 0,
 	'internal _defer_noop exists and is excluded from LuCI ACL');
 let noop_res = rpc._defer_noop.call({ args: {} });
 check(type(noop_res) == 'object' && length(keys(noop_res)) == 0, '_defer_noop returns empty object');
-check(length(keys(rpc)) == 41, 'luci.nimbus exposes exact 40 public methods plus internal _defer_noop');
+check(length(keys(rpc)) == 42, 'luci.nimbus exposes exact 41 public methods plus internal _defer_noop');
 
 for (let m in expected_read) {
 	check(index(acl_read, m) >= 0 && index(acl_write, m) < 0, sprintf('acl.d places "%s" strictly in read', m));
@@ -1257,8 +1258,33 @@ let cg1 = call_rpc('composer_get', { section_id: cc_main.section_id });
 check(cg1.ok === true && cg1.id == cc_main.section_id && cg1.name == 'Main Router Renamed' &&
 	cg1.active === true && cg1.exists === true && cg1.mtime != null &&
 	cg1.composer.override?.dns?.disable_cache === null &&
-	cg1.auto_inbounds?.redirect_port == 7891 && cg1.auto_inbounds?.tproxy_port == 7892,
-	'composer_get returns saved composer preserving RFC 7396 null patch keys and auto_inbounds');
+	cg1.auto_inbounds?.redirect_port == 7891 && cg1.auto_inbounds?.tproxy_port == 7892 &&
+	type(cg1.defaults?.exclude_types) == 'array' &&
+	sprintf('%J', cg1.defaults.exclude_types) == sprintf('%J', cc.DEFAULT_EXCLUDE_TYPES) &&
+	sprintf('%J', cg1.defaults.strip_fields) == sprintf('%J', cc.DEFAULT_STRIP_FIELDS),
+	'composer_get returns saved composer preserving RFC 7396 null patch keys, auto_inbounds, and backend defaults');
+
+let cp_std = call_rpc('composer_preset', { preset: 'standard' });
+let cp_std_2 = call_rpc('composer_preset', {});
+let cp_std_sec = cp_std?.composer?.override?.services?.[0]?.secret;
+let cp_std_sec_2 = cp_std_2?.composer?.override?.services?.[0]?.secret;
+check(cp_std.ok === true && cp_std.preset == 'standard' &&
+	cp_std_2.ok === true && cp_std_2.preset == 'standard' &&
+	type(cp_std.composer_json) == 'string' &&
+	type(cp_std_sec) == 'string' && length(cp_std_sec) == 32 && match(cp_std_sec, /^[0-9a-f]+$/) != null &&
+	cp_std_sec != cp_std_sec_2 &&
+	sprintf('%J', cp_std.defaults?.exclude_types) == sprintf('%J', cc.DEFAULT_EXCLUDE_TYPES) &&
+	sprintf('%J', cp_std.defaults?.strip_fields) == sprintf('%J', cc.DEFAULT_STRIP_FIELDS),
+	'composer_preset(standard/default) returns preset with fresh unique 32-char hex secrets, composer_json, and defaults');
+let cp_blank = call_rpc('composer_preset', { preset: 'BLANK' });
+check(cp_blank.ok === true && cp_blank.preset == 'blank' &&
+	sprintf('%J', cp_blank.composer) == sprintf('%J', cc.create_empty_composer()),
+	'composer_preset(BLANK) is case-insensitive and matches cc.create_empty_composer()');
+let cp_bad = call_rpc('composer_preset', { preset: 'invalid' });
+let cp_bad_type = cc.build_preset(123);
+check(cp_bad.ok === false && cp_bad.code == common.ERR_INVALID_ARG &&
+	cp_bad_type.ok === false && cp_bad_type.code == common.ERR_INVALID_ARG,
+	'composer_preset and cc.build_preset reject invalid preset name or non-string input with E_INVALID_ARG');
 
 let st_comp = call_rpc('status', {});
 check(st_comp.ok === true && st_comp.active_kind == 'composer' && st_comp.active_name == 'Main Router Renamed' &&

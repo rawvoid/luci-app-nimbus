@@ -2210,6 +2210,29 @@ const methods = {
 					server: up_dns?.server ?? null,
 					interface: up_dns?.interface ?? null,
 					side_lan_risk: (up_dns?.side_lan_risk === true)
+				},
+				defaults: {
+					exclude_types: cc.DEFAULT_EXCLUDE_TYPES,
+					strip_fields: cc.DEFAULT_STRIP_FIELDS
+				}
+			};
+		}
+	},
+
+	composer_preset: {
+		args: { preset: '' },
+		call: function(req) {
+			let res = cc.build_preset(req.args?.preset);
+			if (!res.ok)
+				return res;
+			return {
+				ok: true,
+				preset: res.preset,
+				composer: res.composer,
+				composer_json: sprintf('%.2J\n', res.composer),
+				defaults: {
+					exclude_types: cc.DEFAULT_EXCLUDE_TYPES,
+					strip_fields: cc.DEFAULT_STRIP_FIELDS
 				}
 			};
 		}

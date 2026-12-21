@@ -231,7 +231,7 @@ run_container_checks() {
         -e TMPDIR=/tmp \
         -w /tmp \
         "$BASE_IMAGE" \
-        sh -eu -s <<'CONTAINER_EOF' > "${TMP_DIR}/container.log" 2>&1 || rc=$?
+        sh -eu -s <<'CONTAINER_EOF' || rc=$?
 printf '[container] sing-box version:\n'
 /usr/local/bin/sing-box version
 
@@ -366,11 +366,6 @@ fi
 
 printf '[container] ucode checks passed (%d module(s), %d script(s))\n' "$uc_mod_count" "$uc_script_count"
 
-printf '<<<NIMBUS_PRESETS_BEGIN>>>\n'
-ucode -S -L "$NIMBUS_LIB" \
-    -e "import * as cc from 'config_composer'; print(sprintf('%J\n', { blank: cc.create_empty_composer(), standard: cc.create_standard_preset() }));"
-printf '<<<NIMBUS_PRESETS_END>>>\n'
-
 if [ -f /work/tests/run_tests.sh ]; then
     printf '[container] running /work/tests/run_tests.sh ...\n'
     sh /work/tests/run_tests.sh
@@ -378,50 +373,7 @@ else
     printf '[container] /work/tests/run_tests.sh not present yet (skipping)\n'
 fi
 CONTAINER_EOF
-    cat "${TMP_DIR}/container.log"
     [ "$rc" -eq 0 ] || die "container verification failed (rc=${rc})"
-}
-
-check_preset_parity() {
-    if ! command -v node >/dev/null 2>&1; then
-        printf '[host] node not found; skipping JS/ucode composer preset parity check\n'
-        return 0
-    fi
-    if [ ! -f "${TMP_DIR}/container.log" ]; then
-        die "missing ${TMP_DIR}/container.log from container check"
-    fi
-    printf '[host] checking JS/ucode composer preset parity ...\n'
-    node -e '
-const fs = require("fs");
-const vm = require("vm");
-const assert = require("assert");
-const src = fs.readFileSync(process.argv[1], "utf8");
-const log = fs.readFileSync(process.argv[2], "utf8");
-const m = log.match(/<<<NIMBUS_PRESETS_BEGIN>>>\r?\n([\s\S]*?)\r?\n<<<NIMBUS_PRESETS_END>>>/);
-if (!m) throw new Error("preset parity payload not found in container output");
-const uc = JSON.parse(m[1]);
-let exported = null;
-const ctx = {
-  baseclass: { extend(obj) { exported = obj; return obj; } },
-  ui: { Combobox: function() {}, Dropdown: function() {} },
-  _: (s) => s,
-  Array, Object, String, Number, Boolean, Date, JSON, RegExp, parseInt, isNaN
-};
-const body = src.replace(/^\s*\x27require [^\x27]+\x27;\s*$/gm, "");
-vm.runInNewContext("(function(){" + body + "})()", ctx);
-const canon = (v) => {
-  if (Array.isArray(v)) return v.map(canon);
-  if (v && typeof v === "object") {
-    const out = {};
-    Object.keys(v).sort().forEach((k) => { out[k] = canon(v[k]); });
-    return out;
-  }
-  return v;
-};
-assert.strictEqual(JSON.stringify(canon(exported.createBlankPreset())), JSON.stringify(canon(uc.blank)), "blank preset drifted between JS and ucode");
-assert.strictEqual(JSON.stringify(canon(exported.createStandardPreset())), JSON.stringify(canon(uc.standard)), "standard preset drifted between JS and ucode");
-' "${REPO_ROOT}/luci-app-nimbus/htdocs/luci-static/resources/nimbus/composer_snippets.js" "${TMP_DIR}/container.log"
-    printf '[host] JS/ucode composer preset parity OK\n'
 }
 
 check_no_uc_out() {
@@ -445,7 +397,6 @@ main() {
     ensure_docker_image
     run_host_checks
     run_container_checks
-    check_preset_parity
     check_no_uc_out
 
     printf '[ok] all local verification checks passed!\n'

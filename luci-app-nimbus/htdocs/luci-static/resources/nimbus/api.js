@@ -250,6 +250,12 @@ var callComposerGet = rpc.declare({
 	params: [ 'section_id' ]
 });
 
+var callComposerPreset = rpc.declare({
+	object: 'luci.nimbus',
+	method: 'composer_preset',
+	params: [ 'preset' ]
+});
+
 var callComposerCreate = rpc.declare({
 	object: 'luci.nimbus',
 	method: 'composer_create',
@@ -544,6 +550,10 @@ return baseclass.extend({
 
 	composerGet: function(sectionId) {
 		return callComposerGet(sectionId || '');
+	},
+
+	composerPreset: function(preset) {
+		return callComposerPreset(preset || 'standard');
 	},
 
 	composerCreate: function(opts) {

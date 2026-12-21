@@ -16,6 +16,7 @@
 					"core_task_status",
 					"composer_list",
 					"composer_get",
+					"composer_preset",
 					"composer_nodes",
 					"composer_preview",
 					"composer_import"

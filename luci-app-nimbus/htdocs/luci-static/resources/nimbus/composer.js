@@ -5,9 +5,6 @@
 'require nimbus.api as nimbusApi';
 'require nimbus.composer_snippets as snippets';
 
-var DEFAULT_EXCLUDE_TYPES = [ 'selector', 'urltest', 'direct', 'block', 'dns' ];
-var DEFAULT_STRIP_FIELDS = [ 'domain_resolver', 'routing_mark' ];
-
 function parseCsvList(str) {
 	return String(str || '')
 		.split(/[\n,]+/)
@@ -67,7 +64,7 @@ function normalizeRefList(arr) {
 function normalizeDraft(raw) {
 	var d = (raw && typeof raw === 'object' && !Array.isArray(raw))
 		? snippets.deepClone(raw)
-		: snippets.createBlankPreset();
+		: {};
 
 	d.schema_version = 1;
 	d.node_sets = Array.isArray(d.node_sets) ? d.node_sets : [];
@@ -125,7 +122,7 @@ function sameStringList(a, b) {
 	return true;
 }
 
-function defaultNodeSetConfig(existing) {
+function defaultNodeSetConfig(existing, defaultExcludeTypes, defaultStripFields) {
 	var s = (existing && typeof existing === 'object') ? existing : {};
 	return {
 		id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : snippets.makeId('ns'),
@@ -135,8 +132,8 @@ function defaultNodeSetConfig(existing) {
 		tag_prefix: typeof s.tag_prefix === 'string' ? s.tag_prefix : '',
 		include_regex: typeof s.include_regex === 'string' ? s.include_regex : '',
 		exclude_regex: typeof s.exclude_regex === 'string' ? s.exclude_regex : '',
-		exclude_types: Array.isArray(s.exclude_types) ? s.exclude_types.slice() : DEFAULT_EXCLUDE_TYPES.slice(),
-		strip_fields: Array.isArray(s.strip_fields) ? s.strip_fields.slice() : DEFAULT_STRIP_FIELDS.slice(),
+		exclude_types: Array.isArray(s.exclude_types) ? s.exclude_types.slice() : defaultExcludeTypes.slice(),
+		strip_fields: Array.isArray(s.strip_fields) ? s.strip_fields.slice() : defaultStripFields.slice(),
 		node_override: (s.node_override && typeof s.node_override === 'object' && !Array.isArray(s.node_override))
 			? snippets.deepClone(s.node_override)
 			: {}
@@ -508,6 +505,9 @@ function renderWorkspace(opts) {
 		singbox_dns_port: 5353
 	};
 	var upstreamDns = initComp.upstream_dns || null;
+	var backendDefaults = (initComp.defaults && typeof initComp.defaults === 'object') ? initComp.defaults : {};
+	var defaultExcludeTypes = Array.isArray(backendDefaults.exclude_types) ? backendDefaults.exclude_types.slice() : [];
+	var defaultStripFields = Array.isArray(backendDefaults.strip_fields) ? backendDefaults.strip_fields.slice() : [];
 	var hostHints = (options.initialHostHints && typeof options.initialHostHints === 'object') ? options.initialHostHints : {};
 	var networkInterfaces = Array.isArray(options.initialInterfaces) ? options.initialInterfaces : [];
 
@@ -1003,7 +1003,7 @@ function renderWorkspace(opts) {
 			o &&
 			typeof o.type === 'string' && o.type.trim() &&
 			typeof o.tag === 'string' && o.tag.trim() &&
-			DEFAULT_EXCLUDE_TYPES.indexOf(o.type.trim()) < 0
+			defaultExcludeTypes.indexOf(o.type.trim()) < 0
 		);
 	}
 
@@ -1433,6 +1433,12 @@ function renderWorkspace(opts) {
 				autoInbounds = res.auto_inbounds;
 			if (res.upstream_dns !== undefined)
 				upstreamDns = res.upstream_dns || null;
+			if (res.defaults && typeof res.defaults === 'object') {
+				if (Array.isArray(res.defaults.exclude_types))
+					defaultExcludeTypes = res.defaults.exclude_types.slice();
+				if (Array.isArray(res.defaults.strip_fields))
+					defaultStripFields = res.defaults.strip_fields.slice();
+			}
 			isActive = Boolean(res.active);
 			savedExists = Boolean(res.exists);
 			savedMtime = res.mtime || null;
@@ -1573,23 +1579,29 @@ function renderWorkspace(opts) {
 			errBox.hide();
 			var mode = modeSelect.value;
 
-			if (mode === 'standard') {
-				var preset = snippets.createStandardPreset();
-				var apiSvc = preset.override && Array.isArray(preset.override.services) ? preset.override.services[0] : null;
-				var cryptoObj = (typeof window !== 'undefined' && window.crypto) ? window.crypto : null;
-				if (apiSvc && apiSvc.type === 'api' && !apiSvc.secret &&
-					cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-					var buf = new Uint8Array(16);
-					cryptoObj.getRandomValues(buf);
-					apiSvc.secret = Array.prototype.map.call(buf, function(b) {
-						return ('0' + b.toString(16)).slice(-2);
-					}).join('');
-				}
-				applyNewDraft(preset, []);
-				return;
-			}
-			if (mode === 'blank') {
-				applyNewDraft(snippets.createBlankPreset(), []);
+			if (mode === 'standard' || mode === 'blank') {
+				setBusy(true);
+				nimbusApi.composerPreset(mode).then(function(res) {
+					if (isModalStale())
+						return;
+					setBusy(false);
+					if (!res || res.ok === false) {
+						errBox.show(nimbusApi.formatError(res));
+						return;
+					}
+					if (res.defaults && typeof res.defaults === 'object') {
+						if (Array.isArray(res.defaults.exclude_types))
+							defaultExcludeTypes = res.defaults.exclude_types.slice();
+						if (Array.isArray(res.defaults.strip_fields))
+							defaultStripFields = res.defaults.strip_fields.slice();
+					}
+					applyNewDraft(parseComposerFromPayload(res), []);
+				}).catch(function(err) {
+					if (isModalStale())
+						return;
+					setBusy(false);
+					errBox.show(nimbusApi.formatError(err));
+				});
 				return;
 			}
 			if (mode === 'import_profile') {
@@ -1940,14 +1952,14 @@ function renderWorkspace(opts) {
 	function openNodeSetModal(editIndex, seedItem, initialError) {
 		var isEdit = (editIndex != null && editIndex >= 0);
 		var base = isEdit
-			? defaultNodeSetConfig(draft.node_sets[editIndex])
+			? defaultNodeSetConfig(draft.node_sets[editIndex], defaultExcludeTypes, defaultStripFields)
 			: defaultNodeSetConfig(seedItem ? Object.assign({}, seedItem, {
 				id: makeUniqueNodeSetId(),
 				name: seedItem.name ? _('%s (Copy)').format(seedItem.name) : ''
 			}) : {
 				id: makeUniqueNodeSetId(),
 				enabled: true
-			});
+			}, defaultExcludeTypes, defaultStripFields);
 
 		var errBox = nimbusApi.createErrBox();
 		var testResultBox = E('div', {});
@@ -2020,14 +2032,14 @@ function renderWorkspace(opts) {
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.exclude_types.join(', '),
-			'placeholder': DEFAULT_EXCLUDE_TYPES.join(', ')
+			'placeholder': defaultExcludeTypes.join(', ')
 		});
 		var stripInput = E('input', {
 			'id': 'nimbus-ns-strip-fields',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.strip_fields.join(', '),
-			'placeholder': DEFAULT_STRIP_FIELDS.join(', ')
+			'placeholder': defaultStripFields.join(', ')
 		});
 		var nodeOvTextarea = E('textarea', {
 			'id': 'nimbus-ns-override',
@@ -2037,8 +2049,8 @@ function renderWorkspace(opts) {
 			'style': 'width:100%;font-family:monospace;resize:vertical;'
 		}, snippets.prettyJson(base.node_override));
 
-		var hasCustomAdvanced = !sameStringList(base.exclude_types, DEFAULT_EXCLUDE_TYPES) ||
-			!sameStringList(base.strip_fields, DEFAULT_STRIP_FIELDS) ||
+		var hasCustomAdvanced = !sameStringList(base.exclude_types, defaultExcludeTypes) ||
+			!sameStringList(base.strip_fields, defaultStripFields) ||
 			Object.keys(base.node_override || {}).length > 0;
 
 		function readNodeSetForm(forTest) {

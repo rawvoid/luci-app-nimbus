@@ -1,6 +1,6 @@
 # Dataplane & sing-box Specification
 
-本文档是 `nft_manager.uc`、`route_manager.uc`、`config_composer.uc`、`config_builder.uc`、`network.uc`、`dns_manager.uc`、`access_config.uc`、`access_manager.uc`、`list_updater.uc`、`profile_updater.uc`、`core_manager.uc` 与 `supervisor.uc` 的底层实现契约。所有防火墙规则、策略路由、配置合成、监督轮转与版本兼容逻辑必须严格按本规范实现。
+本文档是 `nft_builder.uc`、`fw4_diag.uc`、`nft_manager.uc`、`route_manager.uc`、`config_composer.uc`、`config_builder.uc`、`network.uc`、`dns_manager.uc`、`access_config.uc`、`access_manager.uc`、`list_updater.uc`、`profile_updater.uc`、`core_manager.uc` 与 `supervisor.uc` 的底层实现契约。所有防火墙规则、策略路由、配置合成、监督轮转与版本兼容逻辑必须严格按本规范实现。
 
 ---
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. `table inet nimbus` 防火墙与访问控制规范 (`nft_manager.uc`)
+## 2. `table inet nimbus` 防火墙与访问控制规范 (`nft_manager.uc` / `nft_builder.uc` / `fw4_diag.uc`)
 
 ### 2.1 生成铁律（防 `nft -f` 语法错误与内核边界故障）
 
@@ -374,7 +374,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 ### 2.6 计数器读取规范（供 `rpcd` 状态页）
 仅执行轻量级 `nft -j list counters table inet nimbus` 直接解析表级具名计数器（`running` 主表声明 `tcp_proxied` / `udp_proxied` / `acl_blocked`；静态护栏声明 `lockdown_dropped`），不回退扫描 `list table` 规则内联计数器。
 
-### 2.7 `fw4` / `dnsmasq` 边界只读诊断
+### 2.7 `fw4` / `dnsmasq` 边界只读诊断 (`fw4_diag.uc`)
 `nimbus` 严禁向 `table inet fw4` 注入代理链或访问控制 Set，也严禁修改 `/etc/config/firewall` 或 `/etc/config/dhcp`（除 6.1 节明确声明的受管 `dnsmasq` 上游接管外）。以下场景在启动/重载时执行只读检测并写入 `state.json` 的 `warnings`：
 - **LAN Zone `input` 策略**：跳过 `enabled='0'` 的 Zone，按 `sec.network` 与已解析物理 `sec.device` 双维度匹配，Zone 未声明 `option input` 时正确继承 `defaults.input`；若策略非 `ACCEPT` 或未归属任何 Zone 且 `defaults.input != 'ACCEPT'`，输出拦截提示。
 - **`fw4::syn_flood` 限速提示**：若 `defaults.syn_flood == '1'`，提示高并发 LAN TCP REDIRECT 流量经 `INPUT` 链可能触发 25/s burst 50 限速丢包。
@@ -711,7 +711,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 4. **启动/重载永远“先路由、后规则”**：若先装 `table inet nimbus` 再建 `ip rule`/`table 100`，或重载时先删正在生效的 `ip rule`，未命中 TPROXY 或 `output_udp` 打标包将沿 `main` 表直接漏出 WAN。
 5. **OpenWrt `dnsmasq` 默认 `rebind_protection='1'` 会 100% 吞掉 `fc00::/18`**：`dnsmasq` 将 RFC 4193 `fc00::/7` 视作私有重绑定空间且无 IP 前缀白名单选项；`dns.mode='dnsmasq_singbox'` 仅当生效 Fake-IP 与私有/ULA 网段重叠时按需关闭 `rebind_protection` 并支持旧备份补录无损还原。
 6. **旁路由 IPv6 无 `send_redirects` sysctl 且 `all.rp_filter=0` 有副作用**：IPv6 必须靠 `nft` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` 防止客户端绕过旁路由；IPv4 严禁修改 `all.rp_filter`（会削弱 WAN 侧严格 RPF），利用 Linux `max(all, dev) = max(1, 2) = 2` 仅在开启严格 RPF 时为 LAN 设备设宽松值 `2`。
-7. **IP 列表源必须防超网折叠且严禁 `O(N²)` 去重**：`1.0.0.0/1 + 128.0.0.0/1` 经 `nftables auto-merge` 会折叠为 `0.0.0.0/0` 击穿代理与 Lockdown，必须执行双向重叠拦截 + 最小前缀限制（v4 `>= 8`、v6 `>= 16`）；`nft_manager.uc` 必须用 `O(1)` 哈希去重（8500 条列表 `O(N²)` 在嵌入式路由器可卡死 20–45s 并打爆 5s 锁超时）；保留 `auto-merge`（不在 `ucode` 手写易溢出的 128 位 IPv6 区间合并）。
+7. **IP 列表源必须防超网折叠且严禁 `O(N²)` 去重**：`1.0.0.0/1 + 128.0.0.0/1` 经 `nftables auto-merge` 会折叠为 `0.0.0.0/0` 击穿代理与 Lockdown，必须执行双向重叠拦截 + 最小前缀限制（v4 `>= 8`、v6 `>= 16`）；`nft_builder.uc` 必须用 `O(1)` 哈希去重（8500 条列表 `O(N²)` 在嵌入式路由器可卡死 20–45s 并打爆 5s 锁超时）；保留 `auto-merge`（不在 `ucode` 手写易溢出的 128 位 IPv6 区间合并）。
 8. **OpenWrt `rc.common` / BusyBox / `apk` 生命周期铁律**：
    - `/etc/rc.common` 的 `stop()` 先跑 `stop_service` 再异步 `procd_kill`，最后无条件跑 `service_stopped`——因此清理必须在 `service_stopped()` 执行并先等旧进程退出；
    - OpenWrt BusyBox `sleep` 不支持小数（`sleep 0.1` 直接报错）且无 `usleep`，等待逻辑必须放在 `ucode`（`supervisor.uc --wait-exit`）；

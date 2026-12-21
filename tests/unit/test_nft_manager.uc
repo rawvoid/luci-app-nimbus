@@ -2249,7 +2249,7 @@ check(pos_byp_macs >= 0 && pos_byp_v4h > pos_byp_macs && pos_byp_v4c > pos_byp_v
 	'emit_device_rules merges consecutive same-verdict MACs/host IPs with dedup, keeps CIDRs separate, preserves First-Match Wins, and merges bypass+block in prerouting_dns');
 
 // 17. Control-plane refactor regressions: missing-table snapshot/counter short-circuit,
-//     single-pass compile/render bundle with caller IP overrides, and resolve_skgid bounds
+//     single-pass build/render bundle with caller IP overrides, and resolve_skgid bounds
 let mt_path = work_dir + '/missing_table_rules.nft';
 let mt_uci = {
 	global: {},
@@ -2313,7 +2313,7 @@ check(ov_res.ok === true &&
 	index(ov_disk, '10.99.0.0/24') >= 0 &&
 	index(ov_disk, '93.184.216.34') < 0 &&
 	index(ov_disk, 'packets 5') < 0,
-	'compile/render bundle preserves caller IP overrides and writes canonical structural rules.nft while loading live dom/counters');
+	'build/render bundle preserves caller IP overrides and writes canonical structural rules.nft while loading live dom/counters');
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up bundle override live table');
 
 check(nft.resolve_skgid({ skgid: false }) === null &&

@@ -25,10 +25,11 @@
 |                 v                                  v                  |
 |  +-----------------------------------------------------------------+  |
 |  | /usr/share/nimbus/*.uc  (受 /var/run/nimbus/nimbus.lock 串行保护) |  |
-|  |  config_composer | config_builder | nft_manager | route_manager |  |
-|  |  dns_manager     | access_config  |access_manager| list_updater |  |
-|  |  profile_updater | core_manager   | runtime_ctx | state_store    |  |
-|  |  supervisor      | rpc_worker     | network     | common         |  |
+|  |  config_composer | config_builder | nft_builder   | nft_manager   |  |
+|  |  fw4_diag        | route_manager  | dns_manager   | access_config |  |
+|  |  access_manager  | list_updater   |profile_updater| core_manager  |  |
+|  |  runtime_ctx     | state_store    | supervisor    | rpc_worker    |  |
+|  |  network         | common                                         |  |
 |  +--------+---------------+---------------+---------------+--------+  |
 +-----------|---------------|---------------|---------------|-----------+
             |               |               |               |
@@ -213,7 +214,7 @@
      - 内部维护崩溃重试窗口（默认 60s 窗口 / 1s 退避 / 最多 3 次）；瞬时崩溃期间保留防火墙表与路由；耗尽重试次数后删除 PID 文件、执行统一 Fail Handler（按 `fail_open` 切入 `LOCKDOWN` 或回落直连，**不回写** `cache.db`）并自身退出；
      - 每 30s 通过 `uloop.timer` 检查 `/var/log/nimbus.log`：超过 512KB 时就地截断保留尾部 256KB（对齐换行边界），配合 `sing-box` 原生 `O_APPEND` 打开模式避免管道转发开销与空洞文件。
 - **异常回调**：启动校验失败或 `supervisor.uc` 重试耗尽时，统一调用 Fail Handler 按 `fail_open` 执行切入 `LOCKDOWN` 或回落直连。
-- **进程身份与双防环路（`UID=0` + `GID=nimbus`）**：`nimbus` 包通过 `USERID:=nimbus:nimbus`（并在 `uci-defaults` / `postinst` 经 `/lib/functions.sh` 的 `group_add_next nimbus` 兜底兼容 `apk` 升级）创建专用 `nimbus` 组；`init.d/nimbus` 在该组存在时仅声明 `procd_set_param group "nimbus"`（不降 `user`，保留 `UID=0` 与 `CAP_NET_ADMIN`，零 `procd-ujail`/`libcap` 依赖），由 `nft_manager.uc` 在 `output` 链注入 `meta skgid <gid> return` 叠加 `meta mark $OUTBOUND_MARK return`。
+- **进程身份与双防环路（`UID=0` + `GID=nimbus`）**：`nimbus` 包通过 `USERID:=nimbus:nimbus`（并在 `uci-defaults` / `postinst` 经 `/lib/functions.sh` 的 `group_add_next nimbus` 兜底兼容 `apk` 升级）创建专用 `nimbus` 组；`init.d/nimbus` 在该组存在时仅声明 `procd_set_param group "nimbus"`（不降 `user`，保留 `UID=0` 与 `CAP_NET_ADMIN`，零 `procd-ujail`/`libcap` 依赖），由 `nft_builder.uc` 在 `output` 链注入 `meta skgid <gid> return` 叠加 `meta mark $OUTBOUND_MARK return`。
 - **智能差异化重载（`reload_service`）与无删表原子重启（`restart`）**：`init.d` 通过 `procd_add_reload_trigger "nimbus"` 响应 UCI 变更，并由共享的在线切换路径同时驱动 `reload_service`（`--prepare-reload`）与 `restart`（`--prepare-restart`）。双方以统一命名退出码协同（`common.uc` 的 `EXIT_SKIP_RESTART=10`、`EXIT_LOCKED=11`、`EXIT_WAIT_UPSTREAM=12`、`EXIT_PRESERVE_LIVE_FAIL=13` 与 `init.d/nimbus` 同名常量对齐）：当健康运行中的服务在新配置预检阶段（接口校验、缺失内核、`sing-box check`）失败时，仅写入 `last_error` 并返回退出码 `13`（`EXIT_PRESERVE_LIVE_FAIL`），`init.d` 跳过 `stop_daemon_only` 原地保护健康的旧进程与规则不中断；互斥锁超时时统一返回退出码 `11`（`EXIT_LOCKED`）同样跳过 `procd_kill`；等待上游 DNS 时返回退出码 `12`（`EXIT_WAIT_UPSTREAM`）。校验通过后按**先策略路由、后防火墙规则**顺序原子替换 `table inet nimbus`，全程不触发 `service_stopped()` / `nft delete table`，彻底消除重启期间的 Fail-Closed 泄漏窗口。差异仅在于：`reload_service` 在 `config.json` 哈希、内核二进制、`GOMEMLIMIT` 与运行进程有效 `Gid` 均未变化时返回 `10`（`EXIT_SKIP_RESTART`）跳过重启 `sing-box` 并保留计数器；`restart` 则重置计数器并在准备完成后仅停止旧守护进程（`procd_kill` + `--wait-exit` + `--persist-cache`）再拉起全新 `sing-box` 实例。
 
 ### 6.3 `hotplug.d/iface/90-nimbus` 事件自愈与上游 DNS 感知

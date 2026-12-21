@@ -127,6 +127,8 @@ define Package/nimbus/install
 	$(INSTALL_DATA) ./files/usr/share/nimbus/network.uc $(1)/usr/share/nimbus/network.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/config_composer.uc $(1)/usr/share/nimbus/config_composer.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/config_builder.uc $(1)/usr/share/nimbus/config_builder.uc
+	$(INSTALL_DATA) ./files/usr/share/nimbus/nft_builder.uc $(1)/usr/share/nimbus/nft_builder.uc
+	$(INSTALL_DATA) ./files/usr/share/nimbus/fw4_diag.uc $(1)/usr/share/nimbus/fw4_diag.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/nft_manager.uc $(1)/usr/share/nimbus/nft_manager.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/route_manager.uc $(1)/usr/share/nimbus/route_manager.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/dns_manager.uc $(1)/usr/share/nimbus/dns_manager.uc

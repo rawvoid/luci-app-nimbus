@@ -3,17 +3,12 @@
 'require dom';
 'require ui';
 'require nimbus.api as nimbusApi';
+'require nimbus.ui_helpers as uiHelpers';
 'require nimbus.composer as composerView';
 'require nimbus.composer_snippets as snippets';
 
-function isValidComposerFilename(name) {
-	if (typeof name !== 'string' || !/^[A-Za-z0-9._-]+\.json$/.test(name))
-		return false;
-	return (name.indexOf('..') < 0 && name !== '.json');
-}
-
 function showStandalonePreviewModal(profile) {
-	var copyErrBox = nimbusApi.createErrBox();
+	var copyErrBox = uiHelpers.createErrBox();
 	var bodyBox = E('div', {}, [
 		E('p', {}, E('span', { 'class': 'spinning' }, _('Synthesizing configuration and running sing-box check...')))
 	]);
@@ -24,7 +19,7 @@ function showStandalonePreviewModal(profile) {
 		'disabled': 'disabled',
 		'click': function(ev) {
 			copyErrBox.hide();
-			nimbusApi.copyWithFeedback(ev.currentTarget, effectiveText, copyErrBox.show);
+			uiHelpers.copyWithFeedback(ev.currentTarget, effectiveText, copyErrBox.show);
 		}
 	}, _('Copy JSON'));
 
@@ -46,41 +41,7 @@ function showStandalonePreviewModal(profile) {
 
 		effectiveText = res.effective_json || snippets.prettyJson(res.effective || {});
 		copyBtn.disabled = false;
-		var statusBadge;
-		if (res.checked) {
-			statusBadge = [
-				E('span', {}, _('sing-box check:')),
-				' ',
-				res.check_ok
-					? E('span', { 'class': 'label success' }, _('Passed'))
-					: E('span', { 'class': 'label warning' }, _('Failed'))
-			];
-		} else {
-			statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
-		}
-
-		var blocks = [
-			E('p', {}, (Array.isArray(statusBadge) ? statusBadge : [ statusBadge ]).concat([
-				' ',
-				E('code', {}, profile.filename || '-')
-			]))
-		];
-
-		if (res.checked && !res.check_ok && res.check_error) {
-			blocks.push(E('div', { 'class': 'alert-message error' }, [
-				E('strong', {}, _('Validation Error:')),
-				E('pre', { 'style': 'white-space:pre-wrap;word-break:break-word;' }, res.check_error)
-			]));
-		}
-
-		if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-			blocks.push(E('div', { 'class': 'alert-message warning' }, [
-				E('strong', {}, _('Warnings:')),
-				E('ul', {}, res.warnings.map(function(w) {
-					return E('li', {}, nimbusApi.formatWarning(w));
-				}))
-			]));
-		}
+		var blocks = uiHelpers.renderPreviewResultBlocks(res, profile.filename || '-');
 
 		blocks.push(E('h4', {}, _('Effective Runtime JSON (Stage B)')));
 		blocks.push(E('textarea', {
@@ -143,9 +104,9 @@ return view.extend({
 		var rawComposers = (initialData && initialData[0]) ? initialData[0] : null;
 		var rawProfiles = (initialData && initialData[1]) ? initialData[1] : null;
 		if (rawComposers && rawComposers.ok === false)
-			nimbusApi.notifyError(rawComposers);
+			uiHelpers.notifyError(rawComposers);
 		if (rawProfiles && rawProfiles.ok === false)
-			nimbusApi.notifyError(rawProfiles);
+			uiHelpers.notifyError(rawProfiles);
 
 		var composerListData = (rawComposers && rawComposers.ok !== false)
 			? rawComposers
@@ -183,16 +144,16 @@ return view.extend({
 				if (cRes && cRes.ok !== false)
 					composerListData = cRes;
 				else if (cRes && cRes.ok === false)
-					nimbusApi.notifyError(cRes);
+					uiHelpers.notifyError(cRes);
 
 				if (pRes && pRes.ok !== false)
 					profileListData = pRes;
 				else if (pRes && pRes.ok === false)
-					nimbusApi.notifyError(pRes);
+					uiHelpers.notifyError(pRes);
 
 				renderListViews();
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 
@@ -233,7 +194,7 @@ return view.extend({
 			};
 
 			if (self._composerCtrl && typeof self._composerCtrl.isDirty === 'function' && self._composerCtrl.isDirty()) {
-				return nimbusApi.confirmAction(
+				return uiHelpers.confirmAction(
 					_('Discard Unsaved Changes'),
 					_('You have unsaved changes in this Composer configuration. Discard them and return to the list?')
 				).then(function(yes) {
@@ -262,7 +223,7 @@ return view.extend({
 				var hostHints = (results[2] && typeof results[2] === 'object') ? results[2] : {};
 				var netIfaces = Array.isArray(results[3]) ? results[3] : [];
 				if (!cRes || cRes.ok === false) {
-					nimbusApi.notifyError(cRes);
+					uiHelpers.notifyError(cRes);
 					renderListViews();
 					return;
 				}
@@ -299,7 +260,7 @@ return view.extend({
 				self._syncFooter();
 			}).catch(function(err) {
 				busy = false;
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 				renderListViews();
 			});
 		}
@@ -308,7 +269,7 @@ return view.extend({
 			var opts = presetOpts || {};
 			var isClone = Boolean(opts.cloneFrom);
 			var allProfiles = profileListData.profiles || [];
-			var errBox = nimbusApi.createErrBox();
+			var errBox = uiHelpers.createErrBox();
 
 			var nameInput = E('input', {
 				'id': 'nimbus-comp-create-name',
@@ -383,7 +344,7 @@ return view.extend({
 					errBox.show(_('Configuration name is required.'));
 					return;
 				}
-				if (fname && !isValidComposerFilename(fname)) {
+				if (fname && !uiHelpers.isValidJsonFilename(fname)) {
 					errBox.show(_('Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or "..").'));
 					return;
 				}
@@ -429,7 +390,7 @@ return view.extend({
 						return;
 					}
 					ui.hideModal();
-					nimbusApi.notifyWarnings(_('Import Warnings:'), res.warnings);
+					uiHelpers.notifyWarnings(_('Import Warnings:'), res.warnings);
 					if (isClone)
 						return refreshLists();
 					return refreshLists().then(function() {
@@ -487,7 +448,7 @@ return view.extend({
 		}
 
 		function deleteComposer(comp) {
-			return nimbusApi.confirmAction(
+			return uiHelpers.confirmAction(
 				_('Delete Composer Configuration'),
 				_('Delete Composer "%s" (%s) and its JSON file?').format(comp.name || comp.id, comp.filename)
 			).then(function(yes) {
@@ -495,11 +456,11 @@ return view.extend({
 					return;
 				return nimbusApi.composerDelete(comp.id).then(function(res) {
 					if (!res || res.ok === false)
-						nimbusApi.notifyError(res);
+						uiHelpers.notifyError(res);
 					return refreshLists();
 				});
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 

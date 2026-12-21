@@ -3,16 +3,7 @@
 'require dom';
 'require ui';
 'require nimbus.api as nimbusApi';
-
-function isValidProfileFilename(name) {
-	if (typeof name !== 'string' || !/^[A-Za-z0-9._-]+\.json$/.test(name))
-		return false;
-	return (name.indexOf('..') < 0 && name !== '.json');
-}
-
-function isHttpUrl(url) {
-	return (typeof url === 'string' && /^https?:\/\/[^\s]+$/.test(url.trim()));
-}
+'require nimbus.ui_helpers as uiHelpers';
 
 return view.extend({
 	handleSave: null,
@@ -26,7 +17,7 @@ return view.extend({
 	render: function(initialData) {
 		var rawList = initialData || null;
 		if (rawList && rawList.ok === false)
-			nimbusApi.notifyError(rawList);
+			uiHelpers.notifyError(rawList);
 
 		var listData = (rawList && rawList.ok !== false)
 			? rawList
@@ -46,18 +37,18 @@ return view.extend({
 		function refreshAll() {
 			return nimbusApi.profileList().then(function(pRes) {
 				if (!pRes || pRes.ok === false) {
-					nimbusApi.notifyError(pRes);
+					uiHelpers.notifyError(pRes);
 					return;
 				}
 				listData = pRes;
 				renderTable();
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 
-		function handleUploadJson(filename, validate, btn, onDone) {
-			return nimbusApi.uploadProfileFile(btn).then(function() {
+		function handleUploadJson(filename, validate, btn) {
+			return uiHelpers.uploadProfileFile(btn).then(function() {
 				return nimbusApi.profileSave({
 					filename: filename,
 					from_upload: true,
@@ -65,16 +56,13 @@ return view.extend({
 				});
 			}).then(function(res) {
 				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
+					uiHelpers.notifyError(res);
 					return;
 				}
-				return refreshAll().then(function() {
-					if (onDone)
-						onDone(res);
-				});
+				return refreshAll();
 			}).catch(function(err) {
 				if (!nimbusApi.isUploadCancelled(err))
-					nimbusApi.notifyError(err);
+					uiHelpers.notifyError(err);
 			});
 		}
 
@@ -84,120 +72,80 @@ return view.extend({
 				if (res && res.ok)
 					content = res.content || '';
 				else if (res && res.code !== 'E_NOT_FOUND') {
-					nimbusApi.notifyError(res);
+					uiHelpers.notifyError(res);
 					return;
 				}
 
-				var errBox = nimbusApi.createErrBox();
-				var textarea = E('textarea', {
-					'class': 'cbi-input-textarea',
-					'rows': '18',
-					'spellcheck': 'false',
-					'style': 'width:100%;font-family:monospace;resize:vertical;'
-				}, content);
-
-				var sizeLabel = E('div', { 'class': 'cbi-value-description' });
 				var validateCb = E('input', { 'id': 'nimbus-sub-edit-validate', 'type': 'checkbox', 'checked': 'checked' });
-				var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-save' }, _('Save'));
-
-				function updateByteCount() {
-					var len = nimbusApi.utf8ByteLength(textarea.value);
-					var over = len > nimbusApi.MAX_DIRECT_TEXT_BYTES;
-					var txt = _('%s / %s direct limit').format(
-						nimbusApi.formatBytes(len),
-						nimbusApi.formatBytes(nimbusApi.MAX_DIRECT_TEXT_BYTES)
-					);
-					dom.content(sizeLabel, over ? [ E('span', { 'class': 'label warning' }, _('Over Limit')), ' ', txt ] : txt);
-				}
-
-				textarea.addEventListener('input', updateByteCount);
-				updateByteCount();
-
-				saveBtn.addEventListener('click', function() {
-					errBox.hide();
-					var raw = textarea.value;
-					if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
-						errBox.show(_('Content exceeds the 256 KiB inline transfer limit. Save locally and use "Upload .json" instead.'));
-						return;
-					}
-					try {
-						var parsed = JSON.parse(raw);
-						if (profile.as_config) {
-							if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-								errBox.show(_('Standalone configuration JSON must be a top-level object.'));
-								return;
-							}
-						} else {
-							if (!parsed || typeof parsed !== 'object' || (Array.isArray(parsed) && parsed.length === 0)) {
-								errBox.show(_('Source JSON must be a top-level object or a non-empty array.'));
-								return;
-							}
-						}
-					} catch (e) {
-						errBox.show(_('Invalid JSON syntax: %s').format(e.message));
-						return;
-					}
-
-					saveBtn.disabled = true;
-					nimbusApi.profileSave({
-						filename: profile.filename,
-						content: raw,
-						from_upload: false,
-						validate: validateCb.checked
-					}).then(function(sres) {
-						saveBtn.disabled = false;
-						if (!sres || sres.ok === false) {
-							errBox.show(nimbusApi.formatError(sres));
+				uiHelpers.openTextEditorModal({
+					title: _('Edit Profile JSON: %s').format(profile.filename),
+					content: content,
+					rows: 18,
+					saveLabel: _('Save'),
+					uploadLabel: _('Upload .json File'),
+					extraNodes: [
+						E('div', { 'class': 'cbi-section-node' }, [
+							E('div', { 'class': 'cbi-value' }, [
+								E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-edit-validate' }, _('Validate with sing-box check before saving')),
+								E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [
+									validateCb,
+									E('label', { 'for': 'nimbus-sub-edit-validate' })
+								]))
+							])
+						])
+					],
+					onUpload: function() {
+						handleUploadJson(profile.filename, validateCb.checked, null);
+					},
+					onSave: function(raw, ctx) {
+						if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
+							ctx.errBox.show(_('Content exceeds the 256 KiB inline transfer limit. Save locally and use "Upload .json" instead.'));
 							return;
 						}
-						ui.hideModal();
-						return refreshAll();
-					}).catch(function(err) {
-						saveBtn.disabled = false;
-						errBox.show(nimbusApi.formatError(err));
-					});
-				});
-
-				ui.showModal(_('Edit Profile JSON: %s').format(profile.filename), [
-					errBox.el,
-					textarea,
-					sizeLabel,
-					E('div', { 'class': 'cbi-section-node' }, [
-						E('div', { 'class': 'cbi-value' }, [
-							E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-edit-validate' }, _('Validate with sing-box check before saving')),
-							E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [
-								validateCb,
-								E('label', { 'for': 'nimbus-sub-edit-validate' })
-							]))
-						])
-					]),
-					E('div', { 'class': 'button-row' }, [
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button cbi-button-action',
-							'click': function(ev) {
-								handleUploadJson(profile.filename, validateCb.checked, ev.currentTarget, function() {
-									ui.hideModal();
-								});
+						try {
+							var parsed = JSON.parse(raw);
+							if (profile.as_config) {
+								if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+									ctx.errBox.show(_('Standalone configuration JSON must be a top-level object.'));
+									return;
+								}
+							} else {
+								if (!parsed || typeof parsed !== 'object' || (Array.isArray(parsed) && parsed.length === 0)) {
+									ctx.errBox.show(_('Source JSON must be a top-level object or a non-empty array.'));
+									return;
+								}
 							}
-						}, _('Upload .json File')),
-						E('button', {
-							'type': 'button',
-							'class': 'btn cbi-button cbi-button-neutral',
-							'click': ui.hideModal
-						}, _('Cancel')),
-						saveBtn
-					])
-				], 'cbi-modal');
+						} catch (e) {
+							ctx.errBox.show(_('Invalid JSON syntax: %s').format(e.message));
+							return;
+						}
+
+						ctx.saveBtn.disabled = true;
+						return nimbusApi.profileSave({
+							filename: profile.filename,
+							content: raw,
+							from_upload: false,
+							validate: validateCb.checked
+						}).then(function(sres) {
+							ctx.saveBtn.disabled = false;
+							if (!sres || sres.ok === false) {
+								ctx.errBox.show(nimbusApi.formatError(sres));
+								return;
+							}
+							ctx.close();
+							return refreshAll();
+						});
+					}
+				});
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 
 		function openMetaModal(existing) {
 			var isEdit = Boolean(existing && existing.id);
 			var p = existing || {};
-			var errBox = nimbusApi.createErrBox();
+			var errBox = uiHelpers.createErrBox();
 
 			var nameInput = E('input', {
 				'id': 'nimbus-sub-name',
@@ -311,12 +259,12 @@ return view.extend({
 					errBox.show(_('Profile name is required.'));
 					return;
 				}
-				if (!isValidProfileFilename(fname)) {
+				if (!uiHelpers.isValidJsonFilename(fname)) {
 					errBox.show(_('Filename must match ^[A-Za-z0-9._-]+\\.json$ (no path separators or "..").'));
 					return;
 				}
 				if (ptype === 'subscription') {
-					if (!isHttpUrl(url)) {
+					if (!uiHelpers.isHttpUrl(url)) {
 						errBox.show(_('Subscription profile requires a valid http:// or https:// URL.'));
 						return;
 					}
@@ -410,7 +358,7 @@ return view.extend({
 					}
 				});
 				if (!res || (res.ok === false && failed === 0)) {
-					nimbusApi.notifyError(res);
+					uiHelpers.notifyError(res);
 				} else if (failed > 0) {
 					var summary = res.reloaded
 						? _('Subscription update finished: %d updated, %d unchanged, %d failed, service reloaded.').format(updated, unchanged, failed)
@@ -418,18 +366,18 @@ return view.extend({
 					var notice = errs.length
 						? E('div', {}, [ E('p', {}, summary), E('p', {}, errs.join('; ')) ])
 						: E('p', {}, summary);
-					nimbusApi.notifyWarning(notice);
+					uiHelpers.notifyWarning(notice);
 				}
 				return refreshAll();
 			}).catch(function(err) {
 				busy = false;
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 				return refreshAll();
 			});
 		}
 
 		function deleteProfile(profile) {
-			return nimbusApi.confirmAction(
+			return uiHelpers.confirmAction(
 				_('Delete Profile'),
 				_('Delete profile "%s" (%s) and its configuration file?').format(profile.name || profile.id, profile.filename)
 			).then(function(yes) {
@@ -437,11 +385,11 @@ return view.extend({
 					return;
 				return nimbusApi.profileDelete(profile.id).then(function(res) {
 					if (!res || res.ok === false)
-						nimbusApi.notifyError(res);
+						uiHelpers.notifyError(res);
 					return refreshAll();
 				});
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 

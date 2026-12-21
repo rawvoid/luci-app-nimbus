@@ -2613,3 +2613,12 @@ msgstr "重新加载期间草稿已发生改动，已跳过重置以避免覆盖
 
 msgid "Invalid"
 msgstr "无效"
+
+msgid "Discard Unsaved Changes?"
+msgstr "放弃未保存的更改？"
+
+msgid "Uploading a file will discard your unsaved edits in the editor. Continue?"
+msgstr "上传文件将丢弃编辑器中未保存的更改，是否继续？"
+
+msgid "Upload File"
+msgstr "上传文件"

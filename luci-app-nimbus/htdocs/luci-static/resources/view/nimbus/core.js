@@ -3,6 +3,7 @@
 'require dom';
 'require poll';
 'require nimbus.api as nimbusApi';
+'require nimbus.ui_helpers as uiHelpers';
 
 var ACTIVE_STATES = [
 	'checking_space',
@@ -59,19 +60,6 @@ function normalizeAbsDir(val) {
 	return s;
 }
 
-function cbiRow(title, field, descr, forId) {
-	var content = Array.isArray(field) ? field.slice() : [ field ];
-	if (descr)
-		content.push(E('div', { 'class': 'cbi-value-description' }, descr));
-	var labelAttrs = { 'class': 'cbi-value-title' };
-	if (forId)
-		labelAttrs['for'] = forId;
-	return E('div', { 'class': 'cbi-value' }, [
-		E('label', labelAttrs, title),
-		E('div', { 'class': 'cbi-value-field' }, content)
-	]);
-}
-
 function formatPublishedDate(isoStr) {
 	if (!isoStr)
 		return '';
@@ -115,7 +103,7 @@ return view.extend({
 		var channelsSection = E('div', { 'class': 'cbi-section cbi-tblsection' });
 		var settingsSection = E('div', { 'class': 'cbi-section' });
 		var progressBox = E('div', { 'style': 'display:none;' });
-		var settingsErrBox = nimbusApi.createErrBox();
+		var settingsErrBox = uiHelpers.createErrBox();
 
 		function showSettingsError(msg) {
 			settingsErrBox.show(msg);
@@ -244,7 +232,7 @@ return view.extend({
 			return nimbusApi.coreInfo().then(function(res) {
 				if (!res || res.ok === false) {
 					if (res)
-						nimbusApi.notifyError(res);
+						uiHelpers.notifyError(res);
 					return;
 				}
 				info = res;
@@ -264,7 +252,7 @@ return view.extend({
 				renderChannelsSection();
 				syncSettingsButtonState();
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 
@@ -334,11 +322,11 @@ return view.extend({
 				}
 				if (o.warnOnState) {
 					if (res.reloaded && res.state === 'waiting') {
-						nimbusApi.notifyWarning(
+						uiHelpers.notifyWarning(
 							_('Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available.')
 						);
 					} else if (res.core_missing) {
-						nimbusApi.notifyWarning(
+						uiHelpers.notifyWarning(
 							_('Core directory updated. Install a sing-box binary into the new directory before reloading the service.')
 						);
 					}
@@ -383,7 +371,7 @@ return view.extend({
 				return nimbusApi.coreCheckUpdate('all').then(function(res) {
 					checkingUpdate = false;
 					if (!res || res.ok === false) {
-						nimbusApi.notifyError(res);
+						uiHelpers.notifyError(res);
 						renderChannelsSection();
 						syncSettingsButtonState();
 						return;
@@ -398,7 +386,7 @@ return view.extend({
 					syncSettingsButtonState();
 				}).catch(function(err) {
 					checkingUpdate = false;
-					nimbusApi.notifyError(err);
+					uiHelpers.notifyError(err);
 					renderChannelsSection();
 					syncSettingsButtonState();
 				});
@@ -424,7 +412,7 @@ return view.extend({
 					asset_size: assetSize
 				}).then(function(res) {
 					if (!res || res.ok === false) {
-						nimbusApi.notifyError(res);
+						uiHelpers.notifyError(res);
 						return;
 					}
 					showTaskBanner = true;
@@ -442,7 +430,7 @@ return view.extend({
 					startTaskPolling();
 				});
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 
@@ -454,12 +442,12 @@ return view.extend({
 				if (!ok)
 					return;
 
-				return nimbusApi.uploadCoreFile(btn).then(function() {
+				return uiHelpers.uploadCoreFile(btn).then(function() {
 					triggerInstall('', 'upload');
 				});
 			}).catch(function(err) {
 				if (!nimbusApi.isUploadCancelled(err))
-					nimbusApi.notifyError(err);
+					uiHelpers.notifyError(err);
 			});
 		}
 
@@ -474,20 +462,20 @@ return view.extend({
 			nimbusApi.coreSwitch(binPath).then(function(res) {
 				switchingBin = '';
 				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
+					uiHelpers.notifyError(res);
 					renderChannelsSection();
 					syncSettingsButtonState();
 					return;
 				}
 				if (res.reloaded && res.state === 'waiting') {
-					nimbusApi.notifyWarning(
+					uiHelpers.notifyWarning(
 						_('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(displayLabel || binPath, res.version || '')
 					);
 				}
 				return refreshInfo(false);
 			}).catch(function(err) {
 				switchingBin = '';
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 				renderChannelsSection();
 				syncSettingsButtonState();
 			});
@@ -501,7 +489,7 @@ return view.extend({
 			var confirmMsg = slot.active
 				? _('Delete active %s core binary (%s) to free disk space? Active core will be cleared; click "Activate" on an installed core to activate it again.').format(label, slot.bin_path || '')
 				: _('Delete %s core binary (%s) to free disk space?').format(label, slot.bin_path || '');
-			nimbusApi.confirmAction(
+			uiHelpers.confirmAction(
 				_('Delete Core Binary'),
 				confirmMsg
 			).then(function(yes) {
@@ -515,7 +503,7 @@ return view.extend({
 				return nimbusApi.coreRemove(slot.channel).then(function(res) {
 					removingChannel = '';
 					if (!res || res.ok === false) {
-						nimbusApi.notifyError(res);
+						uiHelpers.notifyError(res);
 						renderChannelsSection();
 						syncSettingsButtonState();
 						return;
@@ -524,7 +512,7 @@ return view.extend({
 				});
 			}).catch(function(err) {
 				removingChannel = '';
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 				renderChannelsSection();
 				syncSettingsButtonState();
 			});
@@ -828,25 +816,25 @@ return view.extend({
 				E('h3', {}, _('Core Download & Path Settings')),
 				settingsErrBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
-					cbiRow(
+					uiHelpers.cbiRow(
 						_('Core Directory'),
 						dirInput,
 						_('Directory storing Nimbus-managed sing-box-stable and sing-box-prerelease binaries (may point to external storage or /tmp).'),
 						'nimbus-core-dir'
 					),
-					cbiRow(
+					uiHelpers.cbiRow(
 						_('GitHub Repository'),
 						repoInput,
 						null,
 						'nimbus-core-repo'
 					),
-					cbiRow(
+					uiHelpers.cbiRow(
 						_('GitHub Mirror Prefix'),
 						mirrorInput,
 						_('Optional http(s):// prefix prepended to GitHub asset download URLs.'),
 						'nimbus-core-mirror'
 					),
-					cbiRow(
+					uiHelpers.cbiRow(
 						_('Download via Proxy'),
 						E('div', { 'class': 'cbi-checkbox' }, [ proxyCb, E('label', { 'for': 'nimbus-core-via-proxy' }) ]),
 						_('Route GitHub API queries and asset downloads through an active local proxy inbound when available.'),

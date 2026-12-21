@@ -4,6 +4,7 @@
 'require poll';
 'require ui';
 'require nimbus.api as nimbusApi';
+'require nimbus.ui_helpers as uiHelpers';
 
 function renderStateBadge(state) {
 	switch (state) {
@@ -57,7 +58,7 @@ function renderKeyValueRows(rows) {
 function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 	var masked = true;
 	var secretText = secretVal || '';
-	var errBox = nimbusApi.createErrBox();
+	var errBox = uiHelpers.createErrBox();
 	var secretInput = E('input', {
 		'id': 'nimbus-api-secret',
 		'type': 'password',
@@ -76,7 +77,7 @@ function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 			'class': 'btn cbi-button cbi-button-action',
 			'click': function(ev) {
 				errBox.hide();
-				nimbusApi.copyWithFeedback(ev.currentTarget, apiUrl, errBox.show);
+				uiHelpers.copyWithFeedback(ev.currentTarget, apiUrl, errBox.show);
 			}
 		}, _('Copy')));
 	}
@@ -108,7 +109,7 @@ function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 						'class': 'btn cbi-button cbi-button-action',
 						'click': function(ev) {
 							errBox.hide();
-							nimbusApi.copyWithFeedback(ev.currentTarget, secretText, errBox.show);
+							uiHelpers.copyWithFeedback(ev.currentTarget, secretText, errBox.show);
 						}
 					}, _('Copy'))
 				])
@@ -199,7 +200,7 @@ return view.extend({
 			if (!res || res.ok === false) {
 				var errText = (res && res.error) ? String(res.error) : '';
 				if (!errText || status.last_error !== errText)
-					nimbusApi.notifyError(res);
+					uiHelpers.notifyError(res);
 			}
 		}
 
@@ -235,7 +236,7 @@ return view.extend({
 				});
 			}).catch(function(err) {
 				actionPending = false;
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 				return refreshStatus();
 			});
 		}
@@ -248,7 +249,7 @@ return view.extend({
 				? _('Clear the sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)? sing-box will restart briefly to apply.')
 				: _('Clear the persisted sing-box cache (selected outbounds, rule-set cache, and Fake-IP state)?');
 
-			nimbusApi.confirmAction(_('Clear sing-box Cache'), msg).then(function(confirmed) {
+			uiHelpers.confirmAction(_('Clear sing-box Cache'), msg).then(function(confirmed) {
 				if (!confirmed || actionPending)
 					return;
 				actionPending = true;
@@ -261,7 +262,7 @@ return view.extend({
 				});
 			}).catch(function(err) {
 				actionPending = false;
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 				return refreshStatus();
 			});
 		}
@@ -269,14 +270,14 @@ return view.extend({
 		function openSecretCredentials(kind, apiInfo, apiUrl) {
 			nimbusApi.apiSecret().then(function(res) {
 				if (!res || res.ok === false) {
-					nimbusApi.notifyError(res);
+					uiHelpers.notifyError(res);
 					return;
 				}
 				var secret = kind === 'singbox' ? res.singbox_api_secret : res.clash_api_secret;
 				var title = kind === 'singbox' ? _('sing-box Native API Credentials') : _('Clash API Credentials');
 				showSecretModal(title, apiUrl, secret, apiInfo.has_secret);
 			}).catch(function(err) {
-				nimbusApi.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 
@@ -781,13 +782,46 @@ return view.extend({
 			}
 		}
 
+		var lastKeys = {
+			alerts: null,
+			status: null,
+			apis: null,
+			counters: null,
+			dataplane: null
+		};
+
+		function updateSectionIfChanged(keyName, slice, renderFn, st) {
+			var nextKey = JSON.stringify(slice);
+			if (lastKeys[keyName] === nextKey)
+				return;
+			lastKeys[keyName] = nextKey;
+			renderFn(st);
+		}
+
 		function renderAll(st) {
 			status = st || {};
-			renderAlerts(status);
-			renderStatusAndOverview(status);
-			renderApis(status);
-			renderCounters(status);
-			renderDataplane(status);
+			updateSectionIfChanged('alerts', [
+				status.state, status.static_guard, status.enabled, status.fail_open,
+				status.last_error, status.warnings, status.effective,
+				status.core && status.core.bin_path,
+				status.core && status.core.installed,
+				status.active_profile, status.active_kind,
+				status.composer && status.composer.initialized,
+				showStartPrereqAlerts
+			], renderAlerts, status);
+			updateSectionIfChanged('status', [
+				status.state, status.enabled, status.fail_open,
+				status.topology, status.proxy_mode, status.active_profile,
+				status.active_kind, status.active_name, status.core, status.process,
+				status.cache, status.access, status.composer, actionPending
+			], renderStatusAndOverview, status);
+			updateSectionIfChanged('apis', [ status.state, status.apis ], renderApis, status);
+			updateSectionIfChanged('counters', [
+				status.state, status.fail_open, status.static_guard, status.counters
+			], renderCounters, status);
+			updateSectionIfChanged('dataplane', [
+				status.state, status.effective
+			], renderDataplane, status);
 		}
 
 		function refreshStatus() {

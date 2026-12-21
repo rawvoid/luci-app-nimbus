@@ -1,8 +1,6 @@
 'use strict';
 'require baseclass';
-'require dom';
 'require rpc';
-'require ui';
 
 var MAX_DIRECT_TEXT_BYTES = 262144;
 var DEFAULT_UPDATE_CRON = '30 3 * * *';
@@ -624,18 +622,6 @@ return baseclass.extend({
 		return callGetHostHints();
 	},
 
-	uploadProfileFile: function(btn) {
-		return ui.uploadFile(UPLOAD_PROFILE_PATH, btn);
-	},
-
-	uploadListFile: function(btn) {
-		return ui.uploadFile(UPLOAD_LIST_PATH, btn);
-	},
-
-	uploadCoreFile: function(btn) {
-		return ui.uploadFile(UPLOAD_BIN_PATH, btn);
-	},
-
 	isUploadCancelled: function(err) {
 		var msg = err ? String(err.message || err) : '';
 		return /cancel|abort/i.test(msg);
@@ -727,75 +713,10 @@ return baseclass.extend({
 		return detail || _('Operation failed');
 	},
 
-	notifyError: function(errOrRes) {
-		ui.addNotification(null, E('p', this.formatError(errOrRes)), 'error');
-	},
-
-	notifyWarning: function(msgOrNode) {
-		var content = (typeof msgOrNode === 'string') ? E('p', msgOrNode) : msgOrNode;
-		ui.addNotification(null, content, 'warning');
-	},
-
 	formatWarning: function(w) {
 		if (w && typeof w === 'object')
 			return String(w.message || w.code || '');
 		return String(w || '');
-	},
-
-	notifyWarnings: function(title, warnings) {
-		var self = this;
-		if (!Array.isArray(warnings) || warnings.length === 0)
-			return;
-		this.notifyWarning(E('div', {}, [
-			E('strong', {}, title),
-			E('ul', {}, warnings.map(function(w) {
-				return E('li', {}, self.formatWarning(w));
-			}))
-		]));
-	},
-
-	createErrBox: function() {
-		var el = E('div', { 'class': 'alert-message error', 'style': 'display:none;' });
-		return {
-			el: el,
-			show: function(msgOrNode) {
-				el.style.display = '';
-				dom.content(el, (msgOrNode != null && (typeof msgOrNode === 'object' || Array.isArray(msgOrNode)))
-					? msgOrNode
-					: String(msgOrNode || ''));
-			},
-			hide: function() {
-				el.style.display = 'none';
-				dom.content(el, '');
-			}
-		};
-	},
-
-	confirmAction: function(title, message) {
-		return new Promise(function(resolve) {
-			ui.showModal(title, [
-				E('p', {}, message),
-				E('div', { 'class': 'right' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-neutral',
-						'click': function() {
-							ui.hideModal();
-							resolve(false);
-						}
-					}, _('Cancel')),
-					' ',
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-negative',
-						'click': function() {
-							ui.hideModal();
-							resolve(true);
-						}
-					}, _('Confirm'))
-				])
-			]);
-		});
 	},
 
 	buildApiUrl: function(apiInfo, pathSuffix) {
@@ -810,68 +731,5 @@ return baseclass.extend({
 			host = '[' + host + ']';
 		var suffix = (pathSuffix != null) ? String(pathSuffix) : '/';
 		return '%s://%s:%d%s'.format(scheme, host, apiInfo.port, suffix);
-	},
-
-	copyWithFeedback: function(btn, text, onError) {
-		var self = this;
-		return this.copyToClipboard(text).then(function() {
-			if (btn) {
-				if (btn._nimbusCopyOrig == null)
-					btn._nimbusCopyOrig = btn.textContent;
-				if (btn._nimbusCopyTimer) {
-					clearTimeout(btn._nimbusCopyTimer);
-					btn._nimbusCopyTimer = null;
-				}
-				dom.content(btn, _('Copied!'));
-				btn._nimbusCopyTimer = setTimeout(function() {
-					btn._nimbusCopyTimer = null;
-					if (btn._nimbusCopyOrig != null)
-						dom.content(btn, btn._nimbusCopyOrig);
-				}, 1800);
-			}
-			return true;
-		}, function() {
-			var errMsg = _('Failed to copy to clipboard.');
-			if (btn) {
-				if (btn._nimbusCopyTimer) {
-					clearTimeout(btn._nimbusCopyTimer);
-					btn._nimbusCopyTimer = null;
-				}
-				if (btn._nimbusCopyOrig != null)
-					dom.content(btn, btn._nimbusCopyOrig);
-			}
-			if (typeof onError === 'function')
-				onError(errMsg);
-			else
-				self.notifyError(errMsg);
-			return false;
-		});
-	},
-
-	copyToClipboard: function(text) {
-		var val = text != null ? String(text) : '';
-		if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function')
-			return navigator.clipboard.writeText(val);
-
-		return new Promise(function(resolve, reject) {
-			var ta = document.createElement('textarea');
-			ta.value = val;
-			ta.setAttribute('readonly', '');
-			ta.style.position = 'fixed';
-			ta.style.left = '-9999px';
-			document.body.appendChild(ta);
-			ta.select();
-			try {
-				var ok = document.execCommand('copy');
-				document.body.removeChild(ta);
-				if (ok)
-					resolve();
-				else
-					reject(new Error('Copy command failed'));
-			} catch (e) {
-				document.body.removeChild(ta);
-				reject(e);
-			}
-		});
 	}
 });

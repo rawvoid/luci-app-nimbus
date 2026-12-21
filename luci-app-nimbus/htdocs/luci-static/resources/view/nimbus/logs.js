@@ -3,6 +3,7 @@
 'require dom';
 'require poll';
 'require nimbus.api as nimbusApi';
+'require nimbus.ui_helpers as uiHelpers';
 
 return view.extend({
 	handleSave: null,
@@ -15,7 +16,7 @@ return view.extend({
 
 	render: function(initialData) {
 		if (initialData && initialData.ok === false)
-			nimbusApi.notifyError(initialData);
+			uiHelpers.notifyError(initialData);
 
 		var logData = (initialData && initialData.ok !== false)
 			? initialData
@@ -102,14 +103,14 @@ return view.extend({
 			return nimbusApi.logRead(lineCount).then(function(res) {
 				if (!res || res.ok === false) {
 					if (notifyErrors)
-						nimbusApi.notifyError(res);
+						uiHelpers.notifyError(res);
 				} else {
 					renderLogContent(res, false);
 				}
 				return finishRefresh();
 			}, function(err) {
 				if (notifyErrors)
-					nimbusApi.notifyError(err);
+					uiHelpers.notifyError(err);
 				return finishRefresh();
 			});
 		}
@@ -133,7 +134,7 @@ return view.extend({
 			'click': function() {
 				if (clearing)
 					return;
-				nimbusApi.confirmAction(
+				uiHelpers.confirmAction(
 					_('Clear Logs'),
 					_('Truncate /var/log/nimbus.log to 0 bytes?')
 				).then(function(yes) {
@@ -145,13 +146,13 @@ return view.extend({
 						clearing = false;
 						clearBtn.disabled = false;
 						if (!res || res.ok === false)
-							nimbusApi.notifyError(res);
+							uiHelpers.notifyError(res);
 						return refreshLog(true, true);
 					});
 				}).catch(function(err) {
 					clearing = false;
 					clearBtn.disabled = false;
-					nimbusApi.notifyError(err);
+					uiHelpers.notifyError(err);
 				});
 			}
 		}, _('Clear Logs'));

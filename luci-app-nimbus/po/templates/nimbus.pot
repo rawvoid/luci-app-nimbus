@@ -2608,3 +2608,12 @@ msgstr ""
 
 msgid "Invalid"
 msgstr ""
+
+msgid "Discard Unsaved Changes?"
+msgstr ""
+
+msgid "Uploading a file will discard your unsaved edits in the editor. Continue?"
+msgstr ""
+
+msgid "Upload File"
+msgstr ""

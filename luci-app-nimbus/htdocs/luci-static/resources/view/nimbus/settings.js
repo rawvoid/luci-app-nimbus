@@ -3,6 +3,7 @@
 'require form';
 'require uci';
 'require nimbus.api as nimbusApi';
+'require nimbus.ui_helpers as uiHelpers';
 
 function parseHexU32(val) {
 	if (typeof val !== 'string')
@@ -30,11 +31,11 @@ function reloadWithRetry(attemptsLeft) {
 			});
 		}
 		if (!res || res.ok === false)
-			nimbusApi.notifyError(res);
+			uiHelpers.notifyError(res);
 		else if (res && res.state === 'waiting')
-			nimbusApi.notifyWarning(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
+			uiHelpers.notifyWarning(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
 	}).catch(function(err) {
-		nimbusApi.notifyError(err);
+		uiHelpers.notifyError(err);
 	});
 }
 
@@ -45,9 +46,9 @@ function waitForProcdReload(attemptsLeft) {
 		if (st && st.state === 'preparing' && attemptsLeft > 0)
 			return waitForProcdReload(attemptsLeft - 1);
 		if (st && st.last_error)
-			nimbusApi.notifyError(st.last_error);
+			uiHelpers.notifyError(st.last_error);
 		else if (st && st.state === 'waiting')
-			nimbusApi.notifyWarning(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
+			uiHelpers.notifyWarning(_('Configuration applied. Service is waiting for upstream DNS from OpenWrt network interfaces.'));
 	}).catch(function() {
 	});
 }

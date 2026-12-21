@@ -504,7 +504,42 @@ let reload_nonempty = nft.reload_sets({
 });
 let set_json_path = work_dir + '/live_set_v4.json';
 let rc_list_set = system([ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', set_json_path, nft_bin, '-j', 'list', 'set', 'inet', 'nimbus', 'src_cn_ipv4_v4' ]);
-let merged_v4 = nft.parse_set_elem_count(fs.readfile(set_json_path) || '', 'src_cn_ipv4_v4');
+function parse_set_elem_count(raw_input, expected_name) {
+	let parsed = null;
+	if (type(raw_input) == 'string') {
+		if (length(trim(raw_input)) == 0)
+			return { ok: false, count: null };
+		try {
+			parsed = json(raw_input);
+		} catch (e) {
+			return { ok: false, count: null };
+		}
+	} else if (type(raw_input) == 'object') {
+		parsed = raw_input;
+	} else {
+		return { ok: false, count: null };
+	}
+
+	let entries = parsed?.nftables;
+	if (type(entries) != 'array')
+		return { ok: false, count: null };
+
+	for (let entry in entries) {
+		let s = entry?.set;
+		if (type(s) != 'object')
+			continue;
+		if (s.table != null && s.table != 'nimbus')
+			continue;
+		if (expected_name != null && s.name != expected_name)
+			continue;
+		let count = (type(s.elem) == 'array') ? length(s.elem) : 0;
+		return { ok: true, count: count };
+	}
+
+	return { ok: false, count: null };
+}
+
+let merged_v4 = parse_set_elem_count(fs.readfile(set_json_path) || '', 'src_cn_ipv4_v4');
 check(reload_nonempty.ok === true && rc_list_set == 0 &&
 	reload_nonempty.counts?.src_cn_ipv4_v4 == 4 &&
 	reload_nonempty.counts?.src_cn_ipv4_v6 == 1 &&
@@ -2212,5 +2247,81 @@ check(pos_byp_macs >= 0 && pos_byp_v4h > pos_byp_macs && pos_byp_v4c > pos_byp_v
 	pos_byp2_mac > pos_prx_mac && pos_blk_mac > pos_byp2_mac &&
 	index(opt_pdns, 'ether saddr { aa:bb:cc:dd:ee:04, aa:bb:cc:dd:ee:05 } return') >= 0,
 	'emit_device_rules merges consecutive same-verdict MACs/host IPs with dedup, keeps CIDRs separate, preserves First-Match Wins, and merges bypass+block in prerouting_dns');
+
+// 17. Control-plane refactor regressions: missing-table snapshot/counter short-circuit,
+//     single-pass compile/render bundle with caller IP overrides, and resolve_skgid bounds
+let mt_path = work_dir + '/missing_table_rules.nft';
+let mt_uci = {
+	global: {},
+	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
+	r_dom: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'domain', domains: [ 'example.com' ], policy: 'bypass' }
+};
+let mt_seed = nft.apply_rules({
+	nft_bin: nft_bin,
+	dry_run: true,
+	output_path: mt_path,
+	uci: mt_uci,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	lan_v6: [ 'fd00::/64' ],
+	wan_v4: [ '203.0.113.10' ],
+	wan_v6: [ '2001:db8::1' ]
+});
+check(mt_seed.ok === true, 'seed structural rules.nft for missing-table short-circuit test');
+
+let mt_cmds = [];
+let mt_res = nft.apply_rules({
+	nft_bin: '/usr/sbin/nft',
+	output_path: mt_path,
+	uci: mt_uci,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	lan_v6: [ 'fd00::/64' ],
+	wan_v4: [ '203.0.113.10' ],
+	wan_v6: [ '2001:db8::1' ],
+	runner: (argv) => {
+		let cmd = join(' ', argv);
+		push(mt_cmds, cmd);
+		if (index(cmd, 'list counters') >= 0)
+			return { rc: 1, output: 'Error: No such file or directory' };
+		return { rc: 0, output: '' };
+	}
+});
+check(mt_res.ok === true && mt_res.unchanged === false &&
+	length(mt_cmds) == 2 &&
+	index(mt_cmds[0], '-j list counters table inet nimbus') >= 0 &&
+	index(mt_cmds[1], ' -f ') >= 0,
+	'apply_rules skips snapshot_dynamic_dom_sets and redundant get_counters when table_exists returns false');
+
+let ov_path = work_dir + '/bundle_override_rules.nft';
+let ov_res = nft.apply_rules({
+	nft_bin: nft_bin,
+	output_path: ov_path,
+	uci: mt_uci,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '10.99.0.0/24' ],
+	wan_v4: [ '198.51.100.42' ],
+	preserved_dom_sets: { dom_r_dom_v4: [ '93.184.216.34 timeout 2h expires 120s' ] },
+	preserved_counters: { tcp_proxied: [ 5, 500 ], udp_proxied: [ 0, 0 ], acl_blocked: [ 0, 0 ] }
+});
+let ov_disk = fs.readfile(ov_path) || '';
+check(ov_res.ok === true &&
+	index(ov_res.rules, '10.99.0.0/24') >= 0 &&
+	index(ov_res.rules, '198.51.100.42') >= 0 &&
+	index(ov_res.rules, '93.184.216.34 timeout 2h expires 120s') >= 0 &&
+	index(ov_res.rules, 'counter tcp_proxied { packets 5 bytes 500 }') >= 0 &&
+	index(ov_disk, '10.99.0.0/24') >= 0 &&
+	index(ov_disk, '93.184.216.34') < 0 &&
+	index(ov_disk, 'packets 5') < 0,
+	'compile/render bundle preserves caller IP overrides and writes canonical structural rules.nft while loading live dom/counters');
+check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up bundle override live table');
+
+check(nft.resolve_skgid({ skgid: false }) === null &&
+	nft.resolve_skgid({ skgid: 0 }) === null &&
+	nft.resolve_skgid({ skgid: '' }) === null &&
+	nft.resolve_skgid({ skgid: ' 450 ' }) === 450 &&
+	nft.resolve_skgid({ skgid: '4294967295' }) === null &&
+	nft.resolve_skgid({ skgid: 4294967294 }) === 4294967294,
+	'resolve_skgid delegates bounds validation cleanly to common.parse_int_range');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

@@ -8,6 +8,16 @@ import * as ac from 'access_config';
 
 const DEFAULT_NFT_BIN = '/usr/sbin/nft';
 const NFT_TIMEOUT_MS = 10000;
+const DOM_SET_TIMEOUT_EXPR = (common.DOM_SET_TIMEOUT_SEC % 3600 == 0)
+	? sprintf('%dh', common.DOM_SET_TIMEOUT_SEC / 3600)
+	: sprintf('%ds', common.DOM_SET_TIMEOUT_SEC);
+const DOM_SET_FLAGS = [ 'flags timeout', 'timeout ' + DOM_SET_TIMEOUT_EXPR ];
+const LAN_RULE_POLICIES = { bypass: true, proxy: true, block: true };
+const OUTPUT_RULE_POLICIES = { bypass: true, proxy: true };
+
+// Conntrack mark 2-bit verdict layout (mask 0x30):
+//   0x10 = bypass, 0x20 = proxy, 0x30 = block
+// Always clear mask before writing: `ct mark set ct mark & 0xffffffcf | <val>`.
 
 function sanitize_set_token(raw_id) {
 	if (raw_id != null && type(raw_id) != 'string' && type(raw_id) != 'int')
@@ -64,15 +74,6 @@ function make_dom_set_names(rule_id) {
 		v4: 'dom_' + tok + '_v4',
 		v6: 'dom_' + tok + '_v6'
 	};
-}
-
-function parse_port_num(s) {
-	if (type(s) == 'int')
-		return (s >= 1 && s <= 65535) ? s : null;
-	if (type(s) != 'string' || !match(s, /^[0-9]+$/))
-		return null;
-	let n = int(s, 10);
-	return (!common.isnan(n) && n >= 1 && n <= 65535) ? n : null;
 }
 
 function parse_port_elements(val) {
@@ -348,17 +349,8 @@ function format_set_block(name, set_type, flags_line, elements, quote_elems) {
 
 function resolve_skgid(opts) {
 	let options = opts || {};
-	if (exists(options, 'skgid')) {
-		if (options.skgid === false || options.skgid === 0 || options.skgid == null || options.skgid === '')
-			return null;
-		if (type(options.skgid) == 'int')
-			return (options.skgid > 0 && options.skgid <= 4294967294) ? options.skgid : null;
-		if (type(options.skgid) == 'string' && match(trim(options.skgid), /^[0-9]+$/)) {
-			let n = int(trim(options.skgid), 10);
-			return (!common.isnan(n) && n > 0 && n <= 4294967294) ? n : null;
-		}
-		return null;
-	}
+	if (exists(options, 'skgid'))
+		return common.parse_int_range(options.skgid, 1, 4294967294);
 	return common.resolve_group_gid(common.NIMBUS_GROUP, options.group_file);
 }
 
@@ -384,6 +376,10 @@ function rule_matches_output(r, l4) {
 	if (r.match_type == 'port' || r.match_type == 'ip_port')
 		return false;
 	return (r.proto == 'all' || r.proto == 'tcp_udp' || r.proto == l4);
+}
+
+function rule_applies_to_output(r, l4) {
+	return exists(OUTPUT_RULE_POLICIES, r.policy) && rule_matches_output(r, l4);
 }
 
 function emit_device_run(out, act, macs, v4_hosts, v4_cidrs, v6_hosts, v6_cidrs) {
@@ -485,7 +481,7 @@ function emit_family_eval_rules(fam, spec, used_sets) {
 		let v = spec.verdicts[r.policy];
 		if (v == null)
 			continue;
-		if (out_l4 != null && !rule_matches_output(r, out_l4))
+		if (out_l4 != null && !rule_applies_to_output(r, out_l4))
 			continue;
 
 		if (mt == 'ip' || mt == 'ip_list' || mt == 'domain' || mt == 'domain_list') {
@@ -651,11 +647,13 @@ function prepare_rules_plan_ctx(uci_cfg, options) {
 		options.proxy_mark ?? p.proxy_mark ?? common.DEFAULT_PROXY_MARK
 	) ?? common.DEFAULT_PROXY_MARK;
 
-	let redirect_port = parse_port_num(
-		'' + (options.redirect_port ?? ctx.effective_redirect_port ?? p.redirect_port ?? common.DEFAULT_REDIRECT_PORT)
+	let redirect_port = common.parse_int_range(
+		options.redirect_port ?? ctx.effective_redirect_port ?? p.redirect_port ?? common.DEFAULT_REDIRECT_PORT,
+		1, 65535
 	) ?? common.DEFAULT_REDIRECT_PORT;
-	let tproxy_port = parse_port_num(
-		'' + (options.tproxy_port ?? ctx.effective_tproxy_port ?? p.tproxy_port ?? common.DEFAULT_TPROXY_PORT)
+	let tproxy_port = common.parse_int_range(
+		options.tproxy_port ?? ctx.effective_tproxy_port ?? p.tproxy_port ?? common.DEFAULT_TPROXY_PORT,
+		1, 65535
 	) ?? common.DEFAULT_TPROXY_PORT;
 
 	let eval_in = prepare_eval_inputs(uci_cfg, options);
@@ -1011,16 +1009,11 @@ function get_declared_src_sets(uci_cfg, opts) {
 	for (let r in eval_in.acl_rules) {
 		if (r.match_type != 'ip_list')
 			continue;
-		let in_lan = eval_in.need_traffic_eval && (r.policy == 'bypass' || r.policy == 'proxy' || r.policy == 'block');
-		let can_out = (r.policy == 'bypass' || r.policy == 'proxy');
-		let in_out_v4 = can_out && (
-			(eval_in.out_tcp_v4 && rule_matches_output(r, 'tcp')) ||
-			(eval_in.out_udp_v4 && rule_matches_output(r, 'udp'))
-		);
-		let in_out_v6 = can_out && (
-			(eval_in.out_tcp_v6 && rule_matches_output(r, 'tcp')) ||
-			(eval_in.out_udp_v6 && rule_matches_output(r, 'udp'))
-		);
+		let in_lan = eval_in.need_traffic_eval && exists(LAN_RULE_POLICIES, r.policy);
+		let in_out_v4 = (eval_in.out_tcp_v4 && rule_applies_to_output(r, 'tcp')) ||
+			(eval_in.out_udp_v4 && rule_applies_to_output(r, 'udp'));
+		let in_out_v6 = (eval_in.out_tcp_v6 && rule_applies_to_output(r, 'tcp')) ||
+			(eval_in.out_udp_v6 && rule_applies_to_output(r, 'udp'));
 		if (r.set_v4 != null && (in_lan || in_out_v4))
 			out[r.set_v4] = true;
 		if (r.set_v6 != null && (in_lan || in_out_v6))
@@ -1029,42 +1022,31 @@ function get_declared_src_sets(uci_cfg, opts) {
 	return out;
 }
 
-function generate_rules(opts) {
+function compile_rules_bundle(uci_cfg, net_ctx, opts) {
 	let options = opts || {};
-	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let net_ctx = net.resolve_context(uci_cfg, options);
 	let plan = build_rules_plan(uci_cfg, { ...options, topology: net_ctx.topology });
 	let used_sets = plan.used_sets;
-
 	let source_map = (type(options.source_entries) == 'object') ? options.source_entries : {};
-	let preserved_dom = (type(options.preserved_dom_sets) == 'object') ? options.preserved_dom_sets : {};
-	let preserved_counters = (type(options.preserved_counters) == 'object') ? options.preserved_counters : null;
-
 	let interval_flags = [ 'flags interval', 'auto-merge' ];
-	let dom_flags = [ 'flags timeout', 'timeout 2h' ];
-	let out = [];
-
-	push(out, 'table inet nimbus');
-	push(out, 'delete table inet nimbus');
-	push(out, '');
-	push(out, 'table inet nimbus {');
+	let set_slots = [];
+	let target_dom_sets = [];
 
 	// Core interface sets (always preserved for hotplug reload_iface_sets) & referenced static sets
-	push(out, format_set_block('lan_ifaces', 'ifname', null, net_ctx.lan_ifaces, true));
+	push(set_slots, format_set_block('lan_ifaces', 'ifname', null, net_ctx.lan_ifaces, true));
 	if (used_sets.reserved_v4)
-		push(out, format_set_block('reserved_v4', 'ipv4_addr', interval_flags, common.RESERVED_V4, false));
+		push(set_slots, format_set_block('reserved_v4', 'ipv4_addr', interval_flags, common.RESERVED_V4, false));
 	if (used_sets.reserved_v6)
-		push(out, format_set_block('reserved_v6', 'ipv6_addr', interval_flags, common.RESERVED_V6, false));
-	push(out, format_set_block('lan_v4', 'ipv4_addr', interval_flags, net_ctx.lan_v4, false));
-	push(out, format_set_block('lan_v6', 'ipv6_addr', interval_flags, net_ctx.lan_v6, false));
+		push(set_slots, format_set_block('reserved_v6', 'ipv6_addr', interval_flags, common.RESERVED_V6, false));
+	push(set_slots, format_set_block('lan_v4', 'ipv4_addr', interval_flags, net_ctx.lan_v4, false));
+	push(set_slots, format_set_block('lan_v6', 'ipv6_addr', interval_flags, net_ctx.lan_v6, false));
 	if (net_ctx.topology == 'main') {
-		push(out, format_set_block('wan_v4', 'ipv4_addr', interval_flags, net_ctx.wan_v4, false));
-		push(out, format_set_block('wan_v6', 'ipv6_addr', interval_flags, net_ctx.wan_v6, false));
+		push(set_slots, format_set_block('wan_v4', 'ipv4_addr', interval_flags, net_ctx.wan_v4, false));
+		push(set_slots, format_set_block('wan_v6', 'ipv6_addr', interval_flags, net_ctx.wan_v6, false));
 	}
 	if (used_sets.fakeip_v4)
-		push(out, format_set_block('fakeip_v4', 'ipv4_addr', interval_flags, plan.fakeip_v4, false));
+		push(set_slots, format_set_block('fakeip_v4', 'ipv4_addr', interval_flags, plan.fakeip_v4, false));
 	if (used_sets.fakeip_v6)
-		push(out, format_set_block('fakeip_v6', 'ipv6_addr', interval_flags, plan.fakeip_v6, false));
+		push(set_slots, format_set_block('fakeip_v6', 'ipv6_addr', interval_flags, plan.fakeip_v6, false));
 
 	// Deduplicated list_source & per-rule sets driven by used_sets; active non-block dom_* sets always declared for dnsmasq nftset=
 	let declared_sets = {};
@@ -1077,23 +1059,23 @@ function generate_rules(opts) {
 				let elems4 = (src_data.trusted === true)
 					? ((type(src_data.v4) == 'array') ? src_data.v4 : [])
 					: filter_source_ip_list(src_data.v4, 4);
-				push(out, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, elems4, false));
+				push(set_slots, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, elems4, false));
 			}
 			if (r.set_v6 != null && used_sets[r.set_v6] && !exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
 				let elems6 = (src_data.trusted === true)
 					? ((type(src_data.v6) == 'array') ? src_data.v6 : [])
 					: filter_source_ip_list(src_data.v6, 6);
-				push(out, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, elems6, false));
+				push(set_slots, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, elems6, false));
 			}
 		} else if (mt == 'ip' || mt == 'ip_port') {
 			if (r.set_v4 != null && used_sets[r.set_v4] && !exists(declared_sets, r.set_v4)) {
 				declared_sets[r.set_v4] = true;
-				push(out, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, r.v4, false));
+				push(set_slots, format_set_block(r.set_v4, 'ipv4_addr', interval_flags, r.v4, false));
 			}
 			if (r.set_v6 != null && used_sets[r.set_v6] && !exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
-				push(out, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, r.v6, false));
+				push(set_slots, format_set_block(r.set_v6, 'ipv6_addr', interval_flags, r.v6, false));
 			}
 		}
 		if ((mt == 'port' || mt == 'ip_port') && used_sets[r.set_ports] && !exists(declared_sets, r.set_ports)) {
@@ -1106,29 +1088,63 @@ function generate_rules(opts) {
 				}
 			}
 			let port_flags = has_range ? interval_flags : [ 'flags constant' ];
-			push(out, format_set_block(r.set_ports, 'inet_service', port_flags, r.ports, false));
+			push(set_slots, format_set_block(r.set_ports, 'inet_service', port_flags, r.ports, false));
 		}
 		if (mt == 'domain' || mt == 'domain_list') {
 			if (!exists(declared_sets, r.set_v4)) {
 				declared_sets[r.set_v4] = true;
-				push(out, format_set_block(r.set_v4, 'ipv4_addr', dom_flags, preserved_dom[r.set_v4] || [], false));
+				push(target_dom_sets, r.set_v4);
+				push(set_slots, { dom_set: r.set_v4, set_type: 'ipv4_addr' });
 			}
 			if (!exists(declared_sets, r.set_v6)) {
 				declared_sets[r.set_v6] = true;
-				push(out, format_set_block(r.set_v6, 'ipv6_addr', dom_flags, preserved_dom[r.set_v6] || [], false));
+				push(target_dom_sets, r.set_v6);
+				push(set_slots, { dom_set: r.set_v6, set_type: 'ipv6_addr' });
 			}
 		}
 	}
 
-	push(out, format_counter_decl('tcp_proxied', preserved_counters));
-	push(out, format_counter_decl('udp_proxied', preserved_counters));
-	push(out, format_counter_decl('acl_blocked', preserved_counters));
+	return {
+		set_slots: set_slots,
+		target_dom_sets: target_dom_sets,
+		chains_text: join('\n', plan.chains)
+	};
+}
 
-	for (let line in plan.chains)
-		push(out, line);
+function render_rules_bundle(bundle, preserved_dom, preserved_counters) {
+	let dom_map = (type(preserved_dom) == 'object') ? preserved_dom : {};
+	let ctrs = (type(preserved_counters) == 'object') ? preserved_counters : null;
+	let out = [
+		'table inet nimbus',
+		'delete table inet nimbus',
+		'',
+		'table inet nimbus {'
+	];
+
+	for (let slot in bundle.set_slots) {
+		if (type(slot) == 'string')
+			push(out, slot);
+		else
+			push(out, format_set_block(slot.dom_set, slot.set_type, DOM_SET_FLAGS, dom_map[slot.dom_set] || [], false));
+	}
+
+	push(out, format_counter_decl('tcp_proxied', ctrs));
+	push(out, format_counter_decl('udp_proxied', ctrs));
+	push(out, format_counter_decl('acl_blocked', ctrs));
+
+	if (length(bundle.chains_text) > 0)
+		push(out, bundle.chains_text);
 
 	push(out, '}');
 	return join('\n', out) + '\n';
+}
+
+function generate_rules(opts) {
+	let options = opts || {};
+	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let net_ctx = net.resolve_context(uci_cfg, options);
+	let bundle = compile_rules_bundle(uci_cfg, net_ctx, options);
+	return render_rules_bundle(bundle, options.preserved_dom_sets, options.preserved_counters);
 }
 
 function run_nft_cmd(argv, opts) {
@@ -1201,7 +1217,7 @@ function parse_dynamic_dom_snapshot(raw_input, exclude_map) {
 						continue;
 					seen[canon] = true;
 					let clamped = (exp > common.DOM_SET_TIMEOUT_SEC) ? common.DOM_SET_TIMEOUT_SEC : exp;
-					push(elems, sprintf('%s timeout 2h expires %ds', canon, clamped));
+					push(elems, sprintf('%s timeout %s expires %ds', canon, DOM_SET_TIMEOUT_EXPR, clamped));
 				} else {
 					seen[canon] = true;
 					push(elems, canon);
@@ -1295,41 +1311,6 @@ function snapshot_dynamic_dom_sets(opts) {
 	return combined;
 }
 
-function parse_set_elem_count(raw_input, expected_name) {
-	let parsed = null;
-	if (type(raw_input) == 'string') {
-		if (length(trim(raw_input)) == 0)
-			return { ok: false, count: null };
-		try {
-			parsed = json(raw_input);
-		} catch (e) {
-			return { ok: false, count: null };
-		}
-	} else if (type(raw_input) == 'object') {
-		parsed = raw_input;
-	} else {
-		return { ok: false, count: null };
-	}
-
-	let entries = parsed?.nftables;
-	if (type(entries) != 'array')
-		return { ok: false, count: null };
-
-	for (let entry in entries) {
-		let s = entry?.set;
-		if (type(s) != 'object')
-			continue;
-		if (s.table != null && s.table != 'nimbus')
-			continue;
-		if (expected_name != null && s.name != expected_name)
-			continue;
-		let count = (type(s.elem) == 'array') ? length(s.elem) : 0;
-		return { ok: true, count: count };
-	}
-
-	return { ok: false, count: null };
-}
-
 function replay_rules_file(file_path, opts) {
 	let options = opts || {};
 	if (type(file_path) != 'string' || length(file_path) == 0 || !fs.stat(file_path)) {
@@ -1358,22 +1339,6 @@ function replay_rules_file(file_path, opts) {
 	}
 
 	return { ok: true, output_path: file_path };
-}
-
-function collect_target_dom_sets(options) {
-	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-
-	let acl_rules = parse_access_rules(uci_cfg, options);
-	let needed = [];
-	for (let r in acl_rules) {
-		if (r.match_type == 'domain' || r.match_type == 'domain_list') {
-			if (r.set_v4)
-				common.push_unique(needed, r.set_v4);
-			if (r.set_v6)
-				common.push_unique(needed, r.set_v6);
-		}
-	}
-	return needed;
 }
 
 function table_exists(opts) {
@@ -1455,6 +1420,64 @@ function get_counters(opts) {
 	return parse_counters(res.output);
 }
 
+function resolve_sidecar_paths(out_path, opts) {
+	let options = opts || {};
+	let run_dir = fs.dirname(out_path);
+	return {
+		list_sets_path: options.list_sets_file ||
+			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null),
+		wan_sets_path: options.wan_sets_file ||
+			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null)
+	};
+}
+
+function unlink_sidecar_sets(out_path, opts) {
+	let sidecars = resolve_sidecar_paths(out_path, opts);
+	if (sidecars.list_sets_path != null)
+		fs.unlink(sidecars.list_sets_path);
+	if (sidecars.wan_sets_path != null)
+		fs.unlink(sidecars.wan_sets_path);
+}
+
+function stage_and_commit_nft(script, out_path, opts) {
+	let options = opts || {};
+	let label = options.label || 'nftables rules';
+	let run_label = options.run_label || 'nft';
+	let tmp_path = common.next_tmp_path(out_path);
+	if (!common.atomic_write(tmp_path, script, 0600)) {
+		return {
+			ok: false,
+			code: common.ERR_INTERNAL,
+			error: sprintf('failed to stage %s at %s', label, tmp_path)
+		};
+	}
+
+	let nft_bin = get_nft_bin(options);
+	let argv = options.check_only
+		? [ nft_bin, '-c', '-f', tmp_path ]
+		: [ nft_bin, '-f', tmp_path ];
+	let res = run_nft_cmd(argv, options);
+	if (res.rc != 0) {
+		fs.unlink(tmp_path);
+		return {
+			ok: false,
+			code: common.ERR_INTERNAL,
+			error: length(res.output) > 0 ? res.output : sprintf('%s exited with code %d', run_label, res.rc)
+		};
+	}
+
+	if (!fs.rename(tmp_path, out_path)) {
+		fs.unlink(tmp_path);
+		return {
+			ok: false,
+			code: common.ERR_INTERNAL,
+			error: sprintf('failed to commit %s to %s', label, out_path)
+		};
+	}
+
+	return { ok: true };
+}
+
 function apply_rules(opts) {
 	let options = opts || {};
 	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
@@ -1467,28 +1490,12 @@ function apply_rules(opts) {
 	}
 
 	let net_ctx = net.resolve_context(uci_cfg, options);
-	let base_opts = {
-		...options,
-		uci: uci_cfg,
-		topology: net_ctx.topology,
-		net_ctx: net_ctx,
-		lan_interfaces: null,
-		lan_ifaces: null,
-		wan_interfaces: null,
-		lan_v4: null,
-		lan_v6: null,
-		wan_v4: null,
-		wan_v6: null
-	};
-	let out_path = base_opts.output_path || common.RULES_NFT_FILE;
-	let run_dir = fs.dirname(out_path);
-	let list_sets_path = base_opts.list_sets_file ||
-		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
-	let wan_sets_path = base_opts.wan_sets_file ||
-		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);
+	let bundle = compile_rules_bundle(uci_cfg, net_ctx, options);
+	let out_path = options.output_path || common.RULES_NFT_FILE;
+	let sidecars = resolve_sidecar_paths(out_path, options);
 
-	if (base_opts.dry_run === true) {
-		let script = generate_rules(base_opts);
+	if (options.dry_run === true) {
+		let script = render_rules_bundle(bundle, options.preserved_dom_sets, options.preserved_counters);
 		if (!common.atomic_write(out_path, script, 0600)) {
 			return {
 				ok: false,
@@ -1499,80 +1506,51 @@ function apply_rules(opts) {
 		return { ok: true, rules: script, output_path: out_path };
 	}
 
-	if (base_opts.check_only === true) {
-		let script = generate_rules(base_opts);
-		let tmp_path = common.next_tmp_path(out_path);
-		if (!common.atomic_write(tmp_path, script, 0600)) {
-			return {
-				ok: false,
-				code: common.ERR_INTERNAL,
-				error: sprintf('failed to stage nftables rules at %s', tmp_path)
-			};
-		}
-
-		let nft_bin = get_nft_bin(base_opts);
-		let res = run_nft_cmd([ nft_bin, '-c', '-f', tmp_path ], base_opts);
-		if (res.rc != 0) {
-			fs.unlink(tmp_path);
-			return {
-				ok: false,
-				code: common.ERR_INTERNAL,
-				error: length(res.output) > 0 ? res.output : sprintf('nft exited with code %d', res.rc),
-				rules: script,
-				output_path: out_path
-			};
-		}
-
-		if (!fs.rename(tmp_path, out_path)) {
-			fs.unlink(tmp_path);
-			return {
-				ok: false,
-				code: common.ERR_INTERNAL,
-				error: sprintf('failed to commit nftables rules to %s', out_path),
-				rules: script,
-				output_path: out_path
-			};
-		}
-
+	if (options.check_only === true) {
+		let script = render_rules_bundle(bundle, options.preserved_dom_sets, options.preserved_counters);
+		let sres = stage_and_commit_nft(script, out_path, options);
+		if (!sres.ok)
+			return { ...sres, rules: script, output_path: out_path };
 		return { ok: true, rules: script, output_path: out_path };
 	}
 
-	let structural_script = generate_rules({
-		...base_opts,
-		preserved_dom_sets: null,
-		preserved_counters: null
-	});
-
-	let excluded_map = build_exclude_dom_map(base_opts.exclude_dom_sets);
-	if (base_opts.force_apply !== true &&
-		base_opts.reset_counters !== true &&
-		base_opts.preserved_dom_sets == null &&
-		base_opts.preserved_counters == null &&
+	let structural_script = render_rules_bundle(bundle, null, null);
+	let table_present = null;
+	let excluded_map = build_exclude_dom_map(options.exclude_dom_sets);
+	if (options.force_apply !== true &&
+		options.reset_counters !== true &&
+		options.preserved_dom_sets == null &&
+		options.preserved_counters == null &&
 		length(keys(excluded_map)) == 0 &&
-		(list_sets_path == null || fs.stat(list_sets_path) == null) &&
-		(wan_sets_path == null || fs.stat(wan_sets_path) == null)) {
+		(sidecars.list_sets_path == null || fs.stat(sidecars.list_sets_path) == null) &&
+		(sidecars.wan_sets_path == null || fs.stat(sidecars.wan_sets_path) == null)) {
 		let prev_structural = fs.readfile(out_path);
-		if (type(prev_structural) == 'string' &&
-			prev_structural == structural_script &&
-			table_exists(base_opts)) {
-			return {
-				ok: true,
-				unchanged: true,
-				rules: structural_script,
-				output_path: out_path
-			};
+		if (type(prev_structural) == 'string' && prev_structural == structural_script) {
+			table_present = table_exists(options);
+			if (table_present) {
+				return {
+					ok: true,
+					unchanged: true,
+					rules: structural_script,
+					output_path: out_path
+				};
+			}
 		}
 	}
 
-	let preserved_dom = base_opts.preserved_dom_sets;
+	let preserved_dom = options.preserved_dom_sets;
 	if (preserved_dom == null) {
-		let target_dom_sets = base_opts.target_dom_sets ?? collect_target_dom_sets(base_opts);
-		preserved_dom = snapshot_dynamic_dom_sets({ ...base_opts, target_dom_sets: target_dom_sets });
+		preserved_dom = (table_present === false)
+			? {}
+			: snapshot_dynamic_dom_sets({
+				...options,
+				target_dom_sets: options.target_dom_sets ?? bundle.target_dom_sets
+			});
 	}
 
-	let preserved_counters = base_opts.preserved_counters;
-	if (preserved_counters == null && base_opts.reset_counters !== true) {
-		let c = get_counters(base_opts);
+	let preserved_counters = options.preserved_counters;
+	if (preserved_counters == null && options.reset_counters !== true && table_present !== false) {
+		let c = get_counters(options);
 		if (c?.ok === true) {
 			preserved_counters = {
 				tcp_proxied: [ c.tcp_packets, c.tcp_bytes ],
@@ -1585,11 +1563,7 @@ function apply_rules(opts) {
 	let has_dom = (type(preserved_dom) == 'object' && length(keys(preserved_dom)) > 0);
 	let has_ctrs = has_nonzero_counters(preserved_counters);
 	let live_script = (has_dom || has_ctrs)
-		? generate_rules({
-			...base_opts,
-			preserved_dom_sets: preserved_dom,
-			preserved_counters: preserved_counters
-		})
+		? render_rules_bundle(bundle, preserved_dom, preserved_counters)
 		: structural_script;
 
 	let tmp_path = common.next_tmp_path(out_path);
@@ -1601,8 +1575,8 @@ function apply_rules(opts) {
 		};
 	}
 
-	let nft_bin = get_nft_bin(base_opts);
-	let res = run_nft_cmd([ nft_bin, '-f', tmp_path ], base_opts);
+	let nft_bin = get_nft_bin(options);
+	let res = run_nft_cmd([ nft_bin, '-f', tmp_path ], options);
 	fs.unlink(tmp_path);
 	if (res.rc != 0) {
 		return {
@@ -1624,10 +1598,7 @@ function apply_rules(opts) {
 		};
 	}
 
-	if (list_sets_path != null)
-		fs.unlink(list_sets_path);
-	if (wan_sets_path != null)
-		fs.unlink(wan_sets_path);
+	unlink_sidecar_sets(out_path, options);
 
 	return { ok: true, unchanged: false, rules: live_script, output_path: out_path };
 }
@@ -1681,53 +1652,16 @@ function apply_static_guard(opts) {
 		return { ok: true, rules: script, output_path: out_path, static_guard: true };
 	}
 
-	let tmp_path = common.next_tmp_path(out_path);
-	if (!common.atomic_write(tmp_path, script, 0600)) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to stage static guard rules at %s', tmp_path)
-		};
-	}
+	let sres = stage_and_commit_nft(script, out_path, {
+		...options,
+		label: 'static guard rules',
+		run_label: 'nft static guard'
+	});
+	if (!sres.ok)
+		return { ...sres, rules: script, output_path: out_path };
 
-	let nft_bin = get_nft_bin(options);
-	let argv = options.check_only
-		? [ nft_bin, '-c', '-f', tmp_path ]
-		: [ nft_bin, '-f', tmp_path ];
-	let res = run_nft_cmd(argv, options);
-	if (res.rc != 0) {
-		fs.unlink(tmp_path);
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: length(res.output) > 0 ? res.output : sprintf('nft static guard exited with code %d', res.rc),
-			rules: script,
-			output_path: out_path
-		};
-	}
-
-	if (!fs.rename(tmp_path, out_path)) {
-		fs.unlink(tmp_path);
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to commit static guard rules to %s', out_path),
-			rules: script,
-			output_path: out_path
-		};
-	}
-
-	if (!options.check_only) {
-		let run_dir = fs.dirname(out_path);
-		let list_sets_path = options.list_sets_file ||
-			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
-		let wan_sets_path = options.wan_sets_file ||
-			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);
-		if (list_sets_path != null)
-			fs.unlink(list_sets_path);
-		if (wan_sets_path != null)
-			fs.unlink(wan_sets_path);
-	}
+	if (!options.check_only)
+		unlink_sidecar_sets(out_path, options);
 
 	return { ok: true, rules: script, output_path: out_path, static_guard: true };
 }
@@ -1874,41 +1808,13 @@ function reload_sets(sets_map, opts) {
 		}
 	}
 
-	let tmp_path = common.next_tmp_path(out_path);
-	if (!common.atomic_write(tmp_path, script, 0600)) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to stage nftables set script at %s', tmp_path)
-		};
-	}
-
-	let nft_bin = get_nft_bin(options);
-	let argv = options.check_only
-		? [ nft_bin, '-c', '-f', tmp_path ]
-		: [ nft_bin, '-f', tmp_path ];
-	let res = run_nft_cmd(argv, options);
-	if (res.rc != 0) {
-		fs.unlink(tmp_path);
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: length(res.output) > 0 ? res.output : sprintf('nft set reload exited with code %d', res.rc),
-			script: script,
-			output_path: out_path
-		};
-	}
-
-	if (!fs.rename(tmp_path, out_path)) {
-		fs.unlink(tmp_path);
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to commit nftables set script to %s', out_path),
-			script: script,
-			output_path: out_path
-		};
-	}
+	let sres = stage_and_commit_nft(script, out_path, {
+		...options,
+		label: 'nftables set script',
+		run_label: 'nft set reload'
+	});
+	if (!sres.ok)
+		return { ...sres, script: script, output_path: out_path };
 
 	return { ok: true, unchanged: false, script: script, output_path: out_path, counts: parts.counts };
 }
@@ -2122,6 +2028,8 @@ export {
 	parse_dynamic_dom_snapshot,
 	snapshot_dynamic_dom_sets,
 	get_declared_src_sets,
+	compile_rules_bundle,
+	render_rules_bundle,
 	generate_rules,
 	build_static_guard_rules,
 	apply_rules,
@@ -2132,7 +2040,6 @@ export {
 	build_set_reload_script,
 	reload_sets,
 	reload_iface_sets,
-	parse_set_elem_count,
 	parse_counters,
 	get_counters,
 	check_fw4_lan_input

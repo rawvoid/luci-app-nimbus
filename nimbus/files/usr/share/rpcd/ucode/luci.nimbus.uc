@@ -3044,10 +3044,11 @@ const methods = {
 		args: {},
 		call: function(req) {
 			let cfg = get_cfg();
-			return cc.list_composers(read_uci(cfg), {
+			return dispatch_async_read(req, cfg, 'composer_list', {
+				uci: read_uci(cfg),
 				composers_dir: cfg.composers_dir,
 				profiles_dir: cfg.profiles_dir
-			});
+			}, (res) => res || fail(common.ERR_INTERNAL, 'composer_list worker failed'));
 		}
 	},
 
@@ -3268,7 +3269,10 @@ const methods = {
 				qopts.composer_file = resolved.path;
 			}
 
-			return cc.query_nodes(uci_cfg, qopts);
+			return dispatch_async_read(req, cfg, 'composer_nodes', {
+				uci: uci_cfg,
+				qopts: qopts
+			}, (res) => res || fail(common.ERR_INTERNAL, 'composer_nodes worker failed'));
 		}
 	},
 
@@ -3499,7 +3503,6 @@ const methods = {
 			let cfg = get_cfg();
 			let a = req.args || {};
 			let source = (type(a.source) == 'string') ? trim(a.source) : '';
-			let raw_cfg = null;
 
 			if (source == 'profile') {
 				let pid = (type(a.profile_id) == 'string') ? trim(a.profile_id) : '';
@@ -3512,11 +3515,20 @@ const methods = {
 				let sec = uci_cfg?.[pid];
 				if (type(sec) != 'object' || sec['.type'] != 'profile')
 					return fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', pid));
+				if (!common.is_valid_profile_filename(sec.filename))
+					return fail(common.ERR_INVALID_ARG, sprintf('invalid profile filename: %s', '' + sec.filename));
 
-				let rf = read_validated_file(sec.filename, common.is_valid_profile_filename, cfg.profiles_dir, 'profile');
-				if (!rf.ok)
-					return rf;
-				raw_cfg = rf.content;
+				let fpath = cfg.profiles_dir + '/' + sec.filename;
+				let st = fs.lstat(fpath);
+				if (!st)
+					return fail(common.ERR_NOT_FOUND, sprintf('profile file not found: %s', sec.filename));
+				if (st.type != 'file')
+					return fail(common.ERR_INVALID_ARG, 'profile path must be a regular file');
+
+				return dispatch_async_read(req, cfg, 'composer_import_profile', {
+					profile_path: fpath,
+					filename: sec.filename
+				}, (res) => res || fail(common.ERR_INTERNAL, 'composer_import worker failed'));
 			} else if (source == 'json') {
 				if (type(a.content) != 'string')
 					return fail(common.ERR_INVALID_ARG, 'content must be a string');
@@ -3526,21 +3538,20 @@ const methods = {
 				}
 				if (length(trim(a.content)) == 0)
 					return fail(common.ERR_INVALID_ARG, 'content is required when source is json');
-				raw_cfg = a.content;
+
+				let res = cc.import_from_singbox(a.content);
+				if (!res || !res.ok)
+					return res || fail(common.ERR_VALIDATE_FAILED, 'failed to import sing-box configuration');
+
+				return {
+					ok: true,
+					composer: res.composer,
+					composer_json: sprintf('%.2J\n', res.composer),
+					warnings: res.warnings || []
+				};
 			} else {
 				return fail(common.ERR_INVALID_ARG, 'source must be profile or json');
 			}
-
-			let res = cc.import_from_singbox(raw_cfg);
-			if (!res || !res.ok)
-				return res || fail(common.ERR_VALIDATE_FAILED, 'failed to import sing-box configuration');
-
-			return {
-				ok: true,
-				composer: res.composer,
-				composer_json: sprintf('%.2J\n', res.composer),
-				warnings: res.warnings || []
-			};
 		}
 	}
 };

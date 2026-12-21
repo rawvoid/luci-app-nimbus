@@ -219,6 +219,37 @@ try {
 				check_error: pchk.check_error
 			};
 		}
+	} else if (op == 'composer_list') {
+		res = cc.list_composers(a.uci, {
+			composers_dir: a.composers_dir,
+			profiles_dir: a.profiles_dir
+		});
+	} else if (op == 'composer_nodes') {
+		res = cc.query_nodes(a.uci, a.qopts);
+	} else if (op == 'composer_import_profile') {
+		let st = (type(a.profile_path) == 'string') ? fs.lstat(a.profile_path) : null;
+		if (!st) {
+			res = { ok: false, code: common.ERR_NOT_FOUND, error: sprintf('profile file not found: %s', '' + (a.filename || '')) };
+		} else if (st.type != 'file') {
+			res = { ok: false, code: common.ERR_INVALID_ARG, error: 'profile path must be a regular file' };
+		} else {
+			let content = fs.readfile(a.profile_path);
+			if (type(content) != 'string') {
+				res = { ok: false, code: common.ERR_INTERNAL, error: 'failed to read profile file' };
+			} else {
+				let imp = cc.import_from_singbox(content);
+				if (!imp || !imp.ok) {
+					res = imp || { ok: false, code: common.ERR_VALIDATE_FAILED, error: 'failed to import sing-box configuration' };
+				} else {
+					res = {
+						ok: true,
+						composer: imp.composer,
+						composer_json: sprintf('%.2J\n', imp.composer),
+						warnings: imp.warnings || []
+					};
+				}
+			}
+		}
 	} else if (op == 'composer_preview') {
 		let bres = cb.build_config({
 			...(a.opts || {}),

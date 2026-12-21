@@ -1314,7 +1314,7 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 		profile_lookup[p.id] = p.section;
 
 	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
-	let doc_cache = {};
+	let doc_cache = (type(options.doc_cache) == 'object') ? options.doc_cache : {};
 	let warnings = [];
 	let per_set_warnings = {};
 	let enabled_set_ids = [];
@@ -2228,6 +2228,7 @@ function list_composers(uci_cfg, opts) {
 	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
 	let active_id = uci_data?.global?.active_profile || '';
 	let out = [];
+	let doc_cache = {};
 
 	for (let item in get_ordered_composers(uci_data)) {
 		let id = item.id;
@@ -2238,7 +2239,7 @@ function list_composers(uci_cfg, opts) {
 		let st = fpath ? fs.stat(fpath) : null;
 		let exists_file = (st != null && st.type == 'file');
 		let summary = exists_file
-			? summarize_composer(uci_data, { composer_file: fpath, profiles_dir: profiles_dir })
+			? summarize_composer(uci_data, { composer_file: fpath, profiles_dir: profiles_dir, doc_cache: doc_cache })
 			: {
 				initialized: false,
 				node_sets: 0,

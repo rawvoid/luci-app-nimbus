@@ -34,6 +34,27 @@ function list_profiles(uci_cfg, opts) {
 	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
 	let composers_dir = options.composers_dir || common.COMPOSERS_DIR;
 	let active_id = uci_data?.global?.active_profile || '';
+	let refs_by_profile = {};
+	for (let c_item in cc.get_ordered_composers(uci_data)) {
+		let c_sec = c_item.section;
+		if (!common.is_valid_profile_filename(c_sec.filename))
+			continue;
+		let comp = cc.read_composer(composers_dir + '/' + c_sec.filename);
+		if (!comp || type(comp.node_sets) != 'array')
+			continue;
+		let seen_pids = {};
+		for (let ns in comp.node_sets) {
+			if (ns.enabled !== true || type(ns.profile_id) != 'string' || length(trim(ns.profile_id)) == 0)
+				continue;
+			if (exists(seen_pids, ns.profile_id))
+				continue;
+			seen_pids[ns.profile_id] = true;
+			if (!exists(refs_by_profile, ns.profile_id))
+				refs_by_profile[ns.profile_id] = [];
+			push(refs_by_profile[ns.profile_id], { id: c_item.id, name: c_sec.name || c_item.id });
+		}
+	}
+
 	let out = [];
 
 	for (let item in get_profile_sections(uci_data)) {
@@ -44,10 +65,7 @@ function list_profiles(uci_cfg, opts) {
 		let fpath = valid_name ? (profiles_dir + '/' + fname) : null;
 		let st = fpath ? fs.stat(fpath) : null;
 		let exists_file = (st != null && st.type == 'file');
-		let refs = cc.find_composers_using_profile(uci_data, id, { composers_dir: composers_dir });
-		let used_by = [];
-		for (let r in refs)
-			push(used_by, { id: r.id, name: r.name });
+		let used_by = refs_by_profile[id] || [];
 
 		push(out, {
 			id: id,

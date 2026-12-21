@@ -8,29 +8,6 @@ const DYNAMIC_WAN_PROTOS = [ 'pppoe', 'dhcp', 'dhcpv6', 'qmi', 'ncm', 'mbim', 'w
 const TUNNEL_PROTOS = [ 'wireguard', 'tun', 'gre', 'vti' ];
 const PROC_ROUTE_PATH = '/proc/net/route';
 
-function push_unique(arr, val) {
-	if (val != null && val !== '' && index(arr, val) < 0)
-		push(arr, val);
-}
-
-function to_list(val, fallback) {
-	if (type(val) == 'array') {
-		let out = [];
-		for (let item in val) {
-			if (item != null)
-				push_unique(out, trim('' + item));
-		}
-		return length(out) > 0 ? out : (fallback || []);
-	}
-	if (type(val) == 'string' && length(trim(val)) > 0) {
-		let out = [];
-		for (let part in split(trim(val), /[ \t\r\n,;]+/))
-			push_unique(out, part);
-		return length(out) > 0 ? out : (fallback || []);
-	}
-	return fallback || [];
-}
-
 function extract_uci_list(val) {
 	if (val == null || val === '')
 		return [];
@@ -41,19 +18,9 @@ function extract_uci_list(val) {
 			continue;
 		let s = trim('' + item);
 		if (length(s) > 0)
-			push_unique(out, s);
+			common.push_unique(out, s);
 	}
 	return out;
-}
-
-function to_nonneg_int(v) {
-	if (type(v) == 'int')
-		return (v >= 0) ? v : 0;
-	if (type(v) == 'string' && match(v, /^[0-9]+$/)) {
-		let n = int(v, 10);
-		return (!common.isnan(n) && n >= 0) ? n : 0;
-	}
-	return 0;
 }
 
 function is_fw_enabled(sec) {
@@ -84,9 +51,9 @@ function is_valid_ifname(name) {
 
 function filter_ifname_list(list) {
 	let out = [];
-	for (let item in to_list(list, [])) {
+	for (let item in common.to_list(list, [])) {
 		if (is_valid_ifname(item))
-			push_unique(out, trim(item));
+			common.push_unique(out, trim(item));
 	}
 	return out;
 }
@@ -110,10 +77,10 @@ function classify_ip_or_cidr(text) {
 
 function filter_ip_list(list, family) {
 	let out = [];
-	for (let item in to_list(list, [])) {
+	for (let item in common.to_list(list, [])) {
 		let c = classify_ip_or_cidr('' + item);
 		if (c && c.family == family)
-			push_unique(out, c.value);
+			common.push_unique(out, c.value);
 	}
 	return out;
 }
@@ -148,11 +115,11 @@ function get_zone_networks(sec) {
 		return [];
 	let has_explicit = (sec.network != null || sec.device != null || sec.subnet != null);
 	let zname = (type(sec.name) == 'string') ? trim(sec.name) : '';
-	let raw = to_list(sec.network, (!has_explicit && length(zname) > 0) ? [ zname ] : []);
+	let raw = common.to_list(sec.network, (!has_explicit && length(zname) > 0) ? [ zname ] : []);
 	let out = [];
 	for (let n in raw) {
 		if (n != 'loopback')
-			push_unique(out, n);
+			common.push_unique(out, n);
 	}
 	return out;
 }
@@ -200,7 +167,7 @@ function resolve_lan_interfaces(uci_cfg, opts) {
 	let explicit = [];
 	for (let item in extract_uci_list(options.lan_interfaces ?? uci_cfg?.global?.lan_interfaces)) {
 		if (is_valid_uci_iface(item))
-			push_unique(explicit, item);
+			common.push_unique(explicit, item);
 	}
 	if (length(explicit) > 0)
 		return { names: explicit, explicit: true };
@@ -217,7 +184,7 @@ function resolve_lan_interfaces(uci_cfg, opts) {
 			if (lc(trim('' + (sec.name || k))) != 'lan')
 				continue;
 			for (let n in get_zone_networks(sec))
-				push_unique(z_lan, n);
+				common.push_unique(z_lan, n);
 		}
 		if (length(z_lan) > 0)
 			return { names: z_lan, explicit: false };
@@ -234,15 +201,15 @@ function resolve_uci_iface_devices(ifname, net_uci, depth) {
 		return [];
 
 	let out = [];
-	for (let tok in to_list(sec.device || sec.ifname, [])) {
+	for (let tok in common.to_list(sec.device || sec.ifname, [])) {
 		if (substr(tok, 0, 1) == '@') {
 			let target = substr(tok, 1);
 			if (length(target) > 0 && target != ifname) {
 				for (let sub in resolve_uci_iface_devices(target, net_uci, (depth ?? 0) + 1))
-					push_unique(out, sub);
+					common.push_unique(out, sub);
 			}
 		} else if (is_valid_ifname(tok)) {
-			push_unique(out, trim(tok));
+			common.push_unique(out, trim(tok));
 		}
 	}
 	return out;
@@ -256,22 +223,22 @@ function resolve_lan_devices(lan_names, net_uci, ubus_ifaces) {
 		if (type(uitem) == 'object') {
 			let ldev = uitem.l3_device || uitem.device;
 			if (is_valid_ifname(ldev)) {
-				push_unique(out, trim(ldev));
+				common.push_unique(out, trim(ldev));
 				resolved = true;
 			}
 		}
 		let sec = net_uci?.[lname];
-		let has_uci_dev = (type(sec) == 'object' && length(to_list(sec.device || sec.ifname, [])) > 0);
+		let has_uci_dev = (type(sec) == 'object' && length(common.to_list(sec.device || sec.ifname, [])) > 0);
 		if (!resolved && has_uci_dev) {
 			for (let d in resolve_uci_iface_devices(lname, net_uci, 0)) {
-				push_unique(out, d);
+				common.push_unique(out, d);
 				resolved = true;
 			}
 		}
 		if (!resolved && !has_uci_dev) {
 			let fb = (lname == 'lan') ? 'br-lan' : trim('' + lname);
 			if (is_valid_ifname(fb))
-				push_unique(out, fb);
+				common.push_unique(out, fb);
 		}
 	}
 	return (length(out) > 0) ? out : [ 'br-lan' ];
@@ -280,15 +247,15 @@ function resolve_lan_devices(lan_names, net_uci, ubus_ifaces) {
 function collect_lan_aliases(lan_names, lan_ifaces, net_uci, ubus_ifaces) {
 	let aliases = [];
 	for (let ln in lan_names)
-		push_unique(aliases, ln);
+		common.push_unique(aliases, ln);
 
 	if (type(net_uci) == 'object') {
 		for (let ifname, sec in net_uci) {
 			if (ifname == 'loopback' || !is_net_enabled(sec) || sec['.type'] != 'interface')
 				continue;
-			for (let tok in to_list(sec.device || sec.ifname, [])) {
+			for (let tok in common.to_list(sec.device || sec.ifname, [])) {
 				if (substr(tok, 0, 1) == '@' && index(lan_names, substr(tok, 1)) >= 0) {
-					push_unique(aliases, ifname);
+					common.push_unique(aliases, ifname);
 					break;
 				}
 			}
@@ -300,7 +267,7 @@ function collect_lan_aliases(lan_names, lan_ifaces, net_uci, ubus_ifaces) {
 			continue;
 		let udev = trim('' + (uitem.l3_device || uitem.device || ''));
 		if (is_valid_ifname(udev) && index(lan_ifaces, udev) >= 0)
-			push_unique(aliases, ifname);
+			common.push_unique(aliases, ifname);
 	}
 	return aliases;
 }
@@ -317,7 +284,7 @@ function collect_lan_prefixes(lan_alias_names, net_uci, ubus_ifaces) {
 				for (let a4 in uitem['ipv4-address']) {
 					let c = classify_ip_or_cidr(sprintf('%s/%s', '' + a4?.address, '' + (a4?.mask ?? 24)));
 					if (c && c.family == 4) {
-						push_unique(lan_v4, c.value);
+						common.push_unique(lan_v4, c.value);
 						has_ubus = true;
 					}
 				}
@@ -328,7 +295,7 @@ function collect_lan_prefixes(lan_alias_names, net_uci, ubus_ifaces) {
 				for (let a6 in uitem[k6]) {
 					let c = classify_ip_or_cidr(sprintf('%s/%s', '' + a6?.address, '' + (a6?.mask ?? 64)));
 					if (c && c.family == 6) {
-						push_unique(lan_v6, c.value);
+						common.push_unique(lan_v6, c.value);
 						has_ubus = true;
 					}
 				}
@@ -342,18 +309,18 @@ function collect_lan_prefixes(lan_alias_names, net_uci, ubus_ifaces) {
 		let sec = net_uci?.[lname];
 		if (type(sec) != 'object')
 			continue;
-		for (let ip4 in to_list(sec.ipaddr, [])) {
+		for (let ip4 in common.to_list(sec.ipaddr, [])) {
 			let expr = (index(ip4, '/') >= 0)
 				? ip4
 				: sprintf('%s/%d', ip4, netmask_to_prefix(sec.netmask || '255.255.255.0') ?? 24);
 			let c = classify_ip_or_cidr(expr);
 			if (c && c.family == 4)
-				push_unique(lan_v4, c.value);
+				common.push_unique(lan_v4, c.value);
 		}
-		for (let ip6 in to_list(sec.ip6addr, [])) {
+		for (let ip6 in common.to_list(sec.ip6addr, [])) {
 			let c = classify_ip_or_cidr(ip6);
 			if (c && c.family == 6)
-				push_unique(lan_v6, c.value);
+				common.push_unique(lan_v6, c.value);
 		}
 	}
 
@@ -372,7 +339,7 @@ function collect_wan_prefixes(wan_names, net_uci, ubus_ifaces) {
 				for (let a4 in uitem['ipv4-address']) {
 					let c = classify_ip_or_cidr('' + a4?.address);
 					if (c && c.family == 4) {
-						push_unique(wan_v4, c.value);
+						common.push_unique(wan_v4, c.value);
 						has_ubus = true;
 					}
 				}
@@ -381,7 +348,7 @@ function collect_wan_prefixes(wan_names, net_uci, ubus_ifaces) {
 				for (let a6 in uitem['ipv6-address']) {
 					let c = classify_ip_or_cidr('' + a6?.address);
 					if (c && c.family == 6 && !is_ipv6_link_local(c)) {
-						push_unique(wan_v6, c.value);
+						common.push_unique(wan_v6, c.value);
 						has_ubus = true;
 					}
 				}
@@ -392,7 +359,7 @@ function collect_wan_prefixes(wan_names, net_uci, ubus_ifaces) {
 				for (let p6 in uitem[k6]) {
 					let c = classify_ip_or_cidr(sprintf('%s/%s', '' + p6?.address, '' + (p6?.mask ?? 64)));
 					if (c && c.family == 6 && !is_ipv6_link_local(c)) {
-						push_unique(wan_v6, c.value);
+						common.push_unique(wan_v6, c.value);
 						has_ubus = true;
 					}
 				}
@@ -406,20 +373,20 @@ function collect_wan_prefixes(wan_names, net_uci, ubus_ifaces) {
 		let sec = net_uci?.[wname];
 		if (type(sec) != 'object')
 			continue;
-		for (let ip4 in to_list(sec.ipaddr, [])) {
+		for (let ip4 in common.to_list(sec.ipaddr, [])) {
 			let c = classify_ip_or_cidr((index(ip4, '/') >= 0) ? split(ip4, '/')[0] : ip4);
 			if (c && c.family == 4)
-				push_unique(wan_v4, c.value);
+				common.push_unique(wan_v4, c.value);
 		}
-		for (let ip6 in to_list(sec.ip6addr, [])) {
+		for (let ip6 in common.to_list(sec.ip6addr, [])) {
 			let c = classify_ip_or_cidr((index(ip6, '/') >= 0) ? split(ip6, '/')[0] : ip6);
 			if (c && c.family == 6 && !is_ipv6_link_local(c))
-				push_unique(wan_v6, c.value);
+				common.push_unique(wan_v6, c.value);
 		}
-		for (let p6 in to_list(sec.ip6prefix, [])) {
+		for (let p6 in common.to_list(sec.ip6prefix, [])) {
 			let c = classify_ip_or_cidr(p6);
 			if (c && c.family == 6 && !is_ipv6_link_local(c))
-				push_unique(wan_v6, c.value);
+				common.push_unique(wan_v6, c.value);
 		}
 	}
 
@@ -454,12 +421,12 @@ function collect_own_ips(ubus_ifaces, net_uci) {
 	for (let _, sec in (net_uci || {})) {
 		if (type(sec) != 'object')
 			continue;
-		for (let raw4 in to_list(sec.ipaddr, [])) {
+		for (let raw4 in common.to_list(sec.ipaddr, [])) {
 			let b = iptoarr((index(raw4, '/') >= 0) ? split(raw4, '/')[0] : raw4);
 			if (b && length(b) == 4)
 				own[arrtoip(b)] = true;
 		}
-		for (let raw6 in to_list(sec.ip6addr, [])) {
+		for (let raw6 in common.to_list(sec.ip6addr, [])) {
 			let b = iptoarr((index(raw6, '/') >= 0) ? split(raw6, '/')[0] : raw6);
 			if (b && length(b) == 16)
 				own[arrtoip(b)] = true;
@@ -483,7 +450,7 @@ function parse_proc_default_routes(proc_path) {
 		let flags = int(cols[3], 16);
 		if (common.isnan(flags) || (flags & 1) == 0)
 			continue;
-		push(out, { iface: null, dev: cols[0], metric: to_nonneg_int(cols[6]), family: 4 });
+		push(out, { iface: null, dev: cols[0], metric: common.to_nonneg_int(cols[6]), family: 4 });
 	}
 	return out;
 }
@@ -509,7 +476,7 @@ function collect_default_routes(ubus_ifaces, proc_routes) {
 			let fam = (r.target == '0.0.0.0') ? 4 : ((r.target == '::' || r.target == '0:0:0:0:0:0:0:0') ? 6 : 0);
 			if (fam == 0)
 				continue;
-			push(routes, { iface: ifname, dev: valid_dev, metric: to_nonneg_int(r.metric), family: fam });
+			push(routes, { iface: ifname, dev: valid_dev, metric: common.to_nonneg_int(r.metric), family: fam });
 			if (valid_dev)
 				seen[valid_dev + ':' + fam] = true;
 		}
@@ -571,13 +538,13 @@ function discover_wan_interfaces(topology, lan_names, lan_alias_names, lan_iface
 	function add_wan(name) {
 		let n = (type(name) == 'string') ? trim(name) : '';
 		if (length(n) > 0 && !is_lan_like(n))
-			push_unique(wan_names, n);
+			common.push_unique(wan_names, n);
 	}
 	function add_wan_with_siblings(name) {
 		let n = (type(name) == 'string') ? trim(name) : '';
 		if (length(n) == 0 || is_lan_like(n))
 			return;
-		push_unique(wan_names, n);
+		common.push_unique(wan_names, n);
 		let v6_dyn = n + '_6';
 		if (type(ubus_ifaces[v6_dyn]) == 'object')
 			add_wan(v6_dyn);
@@ -585,7 +552,7 @@ function discover_wan_interfaces(topology, lan_names, lan_alias_names, lan_iface
 		for (let raw_d in [ ubus_ifaces[n]?.device, ubus_ifaces[n]?.l3_device, net_uci?.[n]?.device, net_uci?.[n]?.ifname ]) {
 			let cd = concrete_single_dev(raw_d);
 			if (cd != null)
-				push_unique(base_devs, cd);
+				common.push_unique(base_devs, cd);
 		}
 		if (length(base_devs) > 0) {
 			for (let ifname, uitem in ubus_ifaces) {
@@ -600,7 +567,7 @@ function discover_wan_interfaces(topology, lan_names, lan_alias_names, lan_iface
 		for (let ifname, sec in (net_uci || {})) {
 			if (ifname == n || !is_net_enabled(sec) || sec['.type'] != 'interface')
 				continue;
-			if (index(to_list(sec.device || sec.ifname, []), '@' + n) >= 0) {
+			if (index(common.to_list(sec.device || sec.ifname, []), '@' + n) >= 0) {
 				add_wan(ifname);
 			} else if (length(base_devs) > 0) {
 				let sd = concrete_single_dev(sec.device || sec.ifname);
@@ -611,7 +578,7 @@ function discover_wan_interfaces(topology, lan_names, lan_alias_names, lan_iface
 	}
 
 	if (opts?.wan_interfaces != null) {
-		for (let w in to_list(opts.wan_interfaces, []))
+		for (let w in common.to_list(opts.wan_interfaces, []))
 			add_wan_with_siblings(w);
 		return wan_names;
 	}
@@ -737,7 +704,7 @@ function resolve_context(uci_cfg, opts) {
 	if (lan_info.explicit && (length(keys(ubus_ifaces)) > 0 || length(keys(net_uci)) > 0)) {
 		for (let ln in lan_names) {
 			if (type(ubus_ifaces[ln]) != 'object' && net_uci[ln]?.['.type'] != 'interface')
-				push_unique(unknown_lan, ln);
+				common.push_unique(unknown_lan, ln);
 		}
 	}
 

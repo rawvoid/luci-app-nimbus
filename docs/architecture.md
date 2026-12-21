@@ -198,11 +198,11 @@
 
 ### 6.1 统一互斥锁与 `rpcd` 非阻塞约定
 - CLI（`init.d`、`hotplug.d`、`crond`、Fail Handler）写操作通过 `/var/run/nimbus/nimbus.lock` 串行化，采用带有限超时重试的互斥锁保护。
-- `rpcd-mod-ucode` 运行在 `rpcd` 单线程 `uloop` 主循环内：**严禁阻塞等锁或同步执行长耗时 `system()`**。所有写 RPC 入口必须通过 `f.lock('xn')` 非阻塞抢锁（占锁立即返回 `E_LOCKED`），耗时操作通过 `uloop.process` + 延迟 `req.reply()` 异步派发或独立后台进程执行，杜绝冻结全路由器 LuCI / `ubus`。
+- `rpcd-mod-ucode` 运行在 `rpcd` 单线程 `uloop` 主循环内：**严禁阻塞等锁或同步执行长耗时 `system()`**。所有写 RPC 入口必须通过 `f.lock('xn')` 非阻塞抢锁（占锁立即返回 `E_LOCKED`，仅读取原子落盘 `config.json` 的 `api_secret` 除外），耗时操作通过 `uloop.process` + 延迟 `req.reply()` 异步派发或独立后台进程执行，杜绝冻结全路由器 LuCI / `ubus`。
 
 ### 6.2 `procd`、`supervisor.uc` 托管与差异化重载
 - **工作目录与权限**：`sing-box run -c /var/run/nimbus/config.json -D /var/run/nimbus`，`config.json` 与 `state.json` 权限固定为 `0600`。
-- **动态 `GOMEMLIMIT`**：若 UCI `global.gomemlimit == 'auto'`，读取 `/proc/meminfo` 的 `MemTotal`，按 `min(MemTotal * 0.4, 256MiB)` 注入环境变量 `GOMEMLIMIT` 与 `GOGC=50`；否则注入用户指定值。
+- **动态 `GOMEMLIMIT`**：若 UCI `global.gomemlimit == 'auto'`，读取 `/proc/meminfo` 的 `MemTotal`，按 `min(MemTotal * 0.4, 256MiB)`（下限 `32MiB`）注入环境变量 `GOMEMLIMIT` 与 `GOGC=50`；否则注入用户指定值。
 - **系统限制与内核缓冲**：`procd_set_param limits nofile="65535 65535"`（由 `supervisor.uc` 子进程继承）；启动时若当前值小于 `4194304`，自动提升 `net.core.rmem_max` 与 `net.core.wmem_max` 至 4MB。
 - **为什么用 `supervisor.uc` 而不对主进程开 `procd respawn`**：
   1. `procd` 会在进程任何退出（包括 `exit 0`）后强制拉起，且崩溃耗尽 `respawn` 后**不提供脚本回调**，既无法触发 `LOCKDOWN` 也无法在进入 `LOCKDOWN` 后阻止 `procd` 把服务再次拉起。

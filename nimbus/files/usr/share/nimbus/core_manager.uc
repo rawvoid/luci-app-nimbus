@@ -15,8 +15,6 @@ const API_MAX_TIME = 12;
 const API_TOTAL_BUDGET = 15;
 const RELEASES_PER_PAGE = 6;
 
-let _cm_seq = 0;
-
 function parse_pos_int(val, fallback) {
 	if (type(val) == 'int')
 		return (val > 0) ? val : fallback;
@@ -65,51 +63,6 @@ function read_gzip_isize(path) {
 	return (isize > 0) ? isize : null;
 }
 
-function remove_tree(path) {
-	if (type(path) != 'string' || length(path) == 0 || path == '/')
-		return true;
-
-	let st = fs.lstat(path);
-	if (!st)
-		return true;
-
-	if (st.type != 'directory')
-		return fs.unlink(path);
-
-	let entries = fs.lsdir(path);
-	if (entries) {
-		for (let entry in entries) {
-			if (entry == '.' || entry == '..')
-				continue;
-			remove_tree(path + '/' + entry);
-		}
-	}
-
-	return fs.rmdir(path);
-}
-
-function run_cmd_capture(argv, timeout_ms) {
-	let tmp_dir = getenv('TMPDIR') || '/tmp';
-	common.ensure_dir(tmp_dir, 0755);
-	_cm_seq++;
-	let pid = fs.readlink('/proc/self') || '0';
-	let out_path = sprintf('%s/nimbus-core-cmd.%s.%d.tmp', tmp_dir, pid, _cm_seq);
-	let fh = fs.open(out_path, 'wx', 0600);
-	if (!fh)
-		return { rc: -1, output: 'failed to create temporary output file' };
-	fh.close();
-
-	let sh_argv = [ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', out_path ];
-	for (let a in argv)
-		push(sh_argv, a);
-
-	let rc = system(sh_argv, timeout_ms || 15000);
-	let output = fs.readfile(out_path) || '';
-	fs.unlink(out_path);
-
-	return { rc: rc, output: trim(output) };
-}
-
 function has_explicit_bin_override(opts) {
 	return (type(opts?.bin_path) == 'string' && length(trim(opts.bin_path)) > 0);
 }
@@ -138,7 +91,7 @@ function read_openwrt_arch(opts) {
 	if (type(options.uname_m) == 'string' && length(trim(options.uname_m)) > 0)
 		return trim(options.uname_m);
 
-	let ures = run_cmd_capture([ '/bin/uname', '-m' ], 5000);
+	let ures = common.run_cmd_capture([ '/bin/uname', '-m' ], 5000);
 	if (ures.rc == 0 && length(ures.output) > 0)
 		return ures.output;
 
@@ -659,46 +612,12 @@ function curl_download(url, out_path, via_proxy, opts) {
 	if (type(options.fetcher) == 'function')
 		return options.fetcher(url, out_path);
 
-	let conn_timeout = parse_pos_int(options.connect_timeout, 15);
-	let max_time = parse_pos_int(options.max_time, 180);
-
-	let argv = [
-		options.curl_bin || 'curl',
-		'-fsSL',
-		'--proto', '=http,https',
-		'--proto-redir', '=http,https',
-		'--connect-timeout', '' + conn_timeout,
-		'--max-time', '' + max_time,
-		'-o', out_path
-	];
-
-	if (type(options.headers) == 'array') {
-		for (let h in options.headers) {
-			if (type(h) == 'string' && length(h) > 0) {
-				push(argv, '-H');
-				push(argv, h);
-			}
-		}
-	}
-
-	if (via_proxy) {
-		let proxy_url = common.detect_local_proxy_url(options);
-		if (proxy_url) {
-			push(argv, '--proxy');
-			push(argv, proxy_url);
-		}
-	}
-
-	push(argv, url);
-
-	if (type(options.runner) == 'function') {
-		let r = options.runner(argv);
-		let code = (type(r) == 'object') ? (r.rc ?? 0) : (r ?? 0);
-		return { ok: (code == 0), rc: code, argv: argv };
-	}
-
-	let rc = system(argv, (max_time + 5) * 1000);
-	return { ok: (rc == 0), rc: rc, argv: argv };
+	return common.http_download(url, out_path, {
+		...options,
+		via_proxy: (via_proxy === true),
+		connect_timeout: parse_pos_int(options.connect_timeout, 15),
+		max_time: parse_pos_int(options.max_time, 180)
+	});
 }
 
 function format_curl_error(rc) {
@@ -1122,9 +1041,7 @@ function atomic_replace_binary(src_bin, target_bin) {
 	if (fs.chmod(src_bin, 0755) && fs.rename(src_bin, target_bin))
 		return { ok: true };
 
-	_cm_seq++;
-	let pid = fs.readlink('/proc/self') || '0';
-	let tmp_target = sprintf('%s.new.%s.%d', target_bin, pid, _cm_seq);
+	let tmp_target = common.next_tmp_path(sprintf('%s.new', target_bin));
 	fs.unlink(tmp_target);
 
 	let rc = system([ '/bin/cp', '-f', src_bin, tmp_target ], 30000);
@@ -1193,7 +1110,7 @@ function install_core(opts) {
 		task_channel: target_channel
 	};
 
-	remove_tree(work_dir);
+	common.remove_tree(work_dir);
 	if (!common.ensure_dir(work_dir, 0700)) {
 		return {
 			ok: false,
@@ -1208,7 +1125,7 @@ function install_core(opts) {
 	push(upload_candidates, common.UPLOAD_BIN_PATH);
 
 	function cleanup_all() {
-		remove_tree(work_dir);
+		common.remove_tree(work_dir);
 		if (source == 'upload') {
 			for (let up in upload_candidates)
 				fs.unlink(up);

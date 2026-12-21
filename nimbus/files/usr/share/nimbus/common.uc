@@ -783,19 +783,121 @@ function find_sha256_bin() {
 	return null;
 }
 
+function fail(code, error, extra) {
+	return {
+		ok: false,
+		code: code || ERR_INTERNAL,
+		error: error || 'unexpected error',
+		...(extra || {})
+	};
+}
+
+function deep_clone(v) {
+	if (type(v) == 'array') {
+		let arr = [];
+		for (let item in v)
+			push(arr, deep_clone(item));
+		return arr;
+	}
+	if (type(v) == 'object') {
+		let obj = {};
+		for (let k, val in v)
+			obj[k] = deep_clone(val);
+		return obj;
+	}
+	return v;
+}
+
+function push_unique(arr, val) {
+	if (val != null && val !== '' && index(arr, val) < 0)
+		push(arr, val);
+}
+
+function to_list(val, fallback) {
+	if (type(val) == 'array') {
+		let out = [];
+		let seen = {};
+		for (let item in val) {
+			if (item == null)
+				continue;
+			let s = trim('' + item);
+			if (length(s) > 0 && !exists(seen, s)) {
+				seen[s] = true;
+				push(out, s);
+			}
+		}
+		return length(out) > 0 ? out : (fallback || []);
+	}
+
+	if (type(val) == 'string' && length(trim(val)) > 0) {
+		let out = [];
+		let seen = {};
+		for (let part in split(trim(val), /[ \t\r\n,;]+/)) {
+			if (length(part) > 0 && !exists(seen, part)) {
+				seen[part] = true;
+				push(out, part);
+			}
+		}
+		return length(out) > 0 ? out : (fallback || []);
+	}
+
+	return fallback || [];
+}
+
+function to_nonneg_int(v) {
+	if (type(v) == 'int')
+		return (v >= 0) ? v : 0;
+	if (type(v) == 'string' && match(v, /^[0-9]+$/)) {
+		let n = int(v, 10);
+		return (!isnan(n) && n >= 0) ? n : 0;
+	}
+	return 0;
+}
+
+function remove_tree(path) {
+	if (type(path) != 'string' || length(path) == 0 || path == '/')
+		return true;
+
+	let st = fs.lstat(path);
+	if (!st)
+		return true;
+
+	if (st.type != 'directory')
+		return fs.unlink(path);
+
+	let entries = fs.lsdir(path);
+	if (entries) {
+		for (let entry in entries) {
+			if (entry == '.' || entry == '..')
+				continue;
+			remove_tree(path + '/' + entry);
+		}
+	}
+
+	return fs.rmdir(path);
+}
+
 function create_secure_tmp_file(prefix) {
 	let tmp_dir = getenv('TMPDIR') || '/tmp';
 	ensure_dir(tmp_dir, 0755);
-	let path = next_tmp_path(sprintf('%s/%s', tmp_dir, prefix));
-	let fh = fs.open(path, 'wx', 0600);
-	if (!fh)
-		return null;
-	return { path: path, fh: fh };
+	for (let i = 0; i < 8; i++) {
+		let path = next_tmp_path(sprintf('%s/%s', tmp_dir, prefix));
+		let fh = fs.open(path, 'wx', 0600);
+		if (fh)
+			return { path: path, fh: fh };
+	}
+	return null;
 }
 
 function run_cmd_capture(argv, timeout_ms, runner_fn) {
-	if (type(runner_fn) == 'function')
-		return runner_fn(argv);
+	if (type(runner_fn) == 'function') {
+		let r = runner_fn(argv);
+		if (type(r) == 'int')
+			return { rc: r, output: '' };
+		if (type(r) == 'object' && exists(r, 'rc'))
+			return { rc: r.rc, output: r.output || '' };
+		return { rc: 0, output: '' };
+	}
 
 	if (type(argv) != 'array' || length(argv) == 0)
 		return { rc: -1, output: 'invalid command argv' };
@@ -1026,6 +1128,82 @@ function detect_local_proxy_url(opts) {
 	return null;
 }
 
+function parse_pos_timeout(val, fallback) {
+	if (type(val) == 'int')
+		return (val > 0) ? val : fallback;
+	if (type(val) == 'string' && match(trim(val), /^[0-9]+$/)) {
+		let n = int(trim(val), 10);
+		return (!isnan(n) && n > 0) ? n : fallback;
+	}
+	return fallback;
+}
+
+function http_download(url, out_path, opts) {
+	let options = opts || {};
+	let conn_timeout = parse_pos_timeout(options.connect_timeout, 15);
+	let max_time = parse_pos_timeout(options.max_time, 60);
+
+	let argv = [
+		options.curl_bin || 'curl',
+		'-fsSL',
+		'--proto', '=http,https',
+		'--proto-redir', '=http,https'
+	];
+
+	if (options.max_filesize != null) {
+		push(argv, '--max-filesize');
+		push(argv, '' + options.max_filesize);
+	}
+
+	push(argv, '--connect-timeout');
+	push(argv, '' + conn_timeout);
+	push(argv, '--max-time');
+	push(argv, '' + max_time);
+
+	if (type(options.user_agent) == 'string' && length(options.user_agent) > 0) {
+		push(argv, '-A');
+		push(argv, options.user_agent);
+	}
+
+	push(argv, '-o');
+	push(argv, out_path);
+
+	if (type(options.headers) == 'array') {
+		for (let h in options.headers) {
+			if (type(h) == 'string' && length(h) > 0) {
+				push(argv, '-H');
+				push(argv, h);
+			}
+		}
+	}
+
+	if (type(options.if_modified_since_file) == 'string' &&
+		length(options.if_modified_since_file) > 0 &&
+		fs.stat(options.if_modified_since_file) != null) {
+		push(argv, '-z');
+		push(argv, options.if_modified_since_file);
+	}
+
+	if (options.via_proxy === true) {
+		let proxy_url = detect_local_proxy_url(options);
+		if (proxy_url) {
+			push(argv, '--proxy');
+			push(argv, proxy_url);
+		}
+	}
+
+	push(argv, url);
+
+	if (type(options.runner) == 'function') {
+		let r = options.runner(argv);
+		let code = (type(r) == 'object') ? (r.rc ?? 0) : (r ?? 0);
+		return { ok: (code == 0), rc: code, argv: argv };
+	}
+
+	let rc = system(argv, (max_time + 5) * 1000);
+	return { ok: (rc == 0), rc: rc, argv: argv };
+}
+
 function cron_sync_tag(tag, line_or_null, crontab_path, opts) {
 	if (type(tag) != 'string' || length(trim(tag)) == 0 || index(tag, '\n') >= 0 || index(tag, '\r') >= 0)
 		return { ok: false, changed: false, error: 'invalid cron tag' };
@@ -1078,6 +1256,19 @@ function cron_sync_tag(tag, line_or_null, crontab_path, opts) {
 		system([ '/etc/init.d/cron', 'reload' ], 5000);
 
 	return { ok: true, changed: changed };
+}
+
+function sync_built_cron(b, opts) {
+	if (!b || !b.ok)
+		return b;
+	let main_res = cron_sync_tag(b.tag, b.line, b.crontab_path, {
+		skip_reload: (opts?.skip_reload === true)
+	});
+	return {
+		ok: (main_res.ok === true),
+		changed: (main_res.changed === true),
+		...(main_res.error ? { error: main_res.error } : {})
+	};
 }
 
 function truncate_log_hysteresis(log_path, high_bytes, keep_bytes) {
@@ -1554,6 +1745,12 @@ export {
 	SOURCE_RESERVED_V4_TABLE,
 	RESERVED_V6_TABLE,
 	isnan,
+	fail,
+	deep_clone,
+	push_unique,
+	to_list,
+	to_nonneg_int,
+	remove_tree,
 	next_tmp_path,
 	ensure_dir,
 	atomic_write,
@@ -1582,6 +1779,7 @@ export {
 	is_valid_mac,
 	parse_mac_list,
 	run_cmd_capture,
+	http_download,
 	find_existing_dir,
 	get_fs_free,
 	sha256_file,
@@ -1589,6 +1787,7 @@ export {
 	is_pid_alive,
 	detect_local_proxy_url,
 	cron_sync_tag,
+	sync_built_cron,
 	truncate_log_hysteresis,
 	is_valid_profile_filename,
 	is_valid_list_filename,

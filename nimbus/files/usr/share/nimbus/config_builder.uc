@@ -18,36 +18,8 @@ const VALID_LOG_LEVELS = [
 const CHECK_TIMEOUT_MS = 15000;
 const NON_REMOTE_OUTBOUND_TYPES = [ 'direct', 'block', 'dns', 'selector', 'urltest' ];
 
-let _cb_seq = 0;
-
 function fail(code, error, warnings) {
-	return {
-		ok: false,
-		code: code || common.ERR_VALIDATE_FAILED,
-		error: error,
-		warnings: warnings || []
-	};
-}
-
-function deep_clone(v) {
-	if (type(v) == 'array') {
-		let arr = [];
-		for (let item in v)
-			push(arr, deep_clone(item));
-		return arr;
-	}
-	if (type(v) == 'object') {
-		let obj = {};
-		for (let k, val in v)
-			obj[k] = deep_clone(val);
-		return obj;
-	}
-	return v;
-}
-
-function push_unique(arr, val) {
-	if (index(arr, val) < 0)
-		push(arr, val);
+	return common.fail(code || common.ERR_VALIDATE_FAILED, error, { warnings: warnings || [] });
 }
 
 function parse_port(val, fallback) {
@@ -306,9 +278,9 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 		if (!exists(iface_by_ip, v.ip) && cand.iface)
 			iface_by_ip[v.ip] = cand.iface;
 		if (v.family == 4)
-			push_unique(safe_v4, v.ip);
+			common.push_unique(safe_v4, v.ip);
 		else
-			push_unique(safe_v6, v.ip);
+			common.push_unique(safe_v6, v.ip);
 	}
 
 	let chosen = (length(safe_v4) > 0) ? safe_v4[0] : ((length(safe_v6) > 0) ? safe_v6[0] : null);
@@ -335,57 +307,6 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	};
 }
 
-function remove_tree(path) {
-	if (type(path) != 'string' || length(path) == 0)
-		return true;
-
-	let st = fs.lstat(path);
-	if (!st)
-		return true;
-
-	if (st.type != 'directory')
-		return fs.unlink(path);
-
-	let entries = fs.lsdir(path);
-	if (entries) {
-		for (let entry in entries) {
-			if (entry == '.' || entry == '..')
-				continue;
-			remove_tree(path + '/' + entry);
-		}
-	}
-
-	return fs.rmdir(path);
-}
-
-function make_tmp_file_path(dir, prefix) {
-	_cb_seq++;
-	let pid_link = fs.readlink('/proc/self');
-	let pid = (type(pid_link) == 'string' && length(pid_link) > 0) ? pid_link : '0';
-	return sprintf('%s/%s.%s.%d.tmp', dir, prefix, pid, _cb_seq);
-}
-
-function run_cmd_capture(argv, timeout_ms) {
-	let tmp_dir = getenv('TMPDIR') || '/tmp';
-	common.ensure_dir(tmp_dir, 0755);
-
-	let out_path = make_tmp_file_path(tmp_dir, 'nimbus-cmd');
-	let fh = fs.open(out_path, 'wx', 0600);
-	if (!fh)
-		return { rc: -1, output: 'failed to create temporary output file' };
-	fh.close();
-
-	let sh_argv = [ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', out_path ];
-	for (let a in argv)
-		push(sh_argv, a);
-
-	let rc = system(sh_argv, timeout_ms || CHECK_TIMEOUT_MS);
-	let output = fs.readfile(out_path) || '';
-	fs.unlink(out_path);
-
-	return { rc: rc, output: trim(output) };
-}
-
 function classify_core_release_type(version) {
 	if (type(version) != 'string' || length(trim(version)) == 0)
 		return 'unknown';
@@ -407,7 +328,7 @@ function probe_core_version(bin_path) {
 	if (!st || st.type != 'file' || !fs.access(bin_path, 'x'))
 		return fail(common.ERR_NOT_FOUND, sprintf('sing-box binary not found or not executable: %s', bin_path));
 
-	let res = run_cmd_capture([ bin_path, 'version' ], 10000);
+	let res = common.run_cmd_capture([ bin_path, 'version' ], 10000);
 	if (res.rc != 0)
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('sing-box version failed (rc=%d): %s', res.rc, res.output));
 
@@ -446,13 +367,13 @@ function extract_fakeip(cfg) {
 		if (exists(srv, 'inet4_range') && srv.inet4_range != null && srv.inet4_range !== '') {
 			if (!is_valid_cidr(srv.inet4_range, 4))
 				return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid fakeip inet4_range: %s', '' + srv.inet4_range));
-			push_unique(ipv4, trim(srv.inet4_range));
+			common.push_unique(ipv4, trim(srv.inet4_range));
 		}
 
 		if (exists(srv, 'inet6_range') && srv.inet6_range != null && srv.inet6_range !== '') {
 			if (!is_valid_cidr(srv.inet6_range, 6))
 				return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid fakeip inet6_range: %s', '' + srv.inet6_range));
-			push_unique(ipv6, trim(srv.inet6_range));
+			common.push_unique(ipv6, trim(srv.inet6_range));
 		}
 	}
 
@@ -627,7 +548,7 @@ function remap_rules_recursive(rules, stripped_tags, replacement) {
 		if (exists(r, 'inbound')) {
 			if (type(r.inbound) == 'string') {
 				if (index(stripped_tags, r.inbound) >= 0) {
-					r.inbound = deep_clone(replacement);
+					r.inbound = common.deep_clone(replacement);
 				} else if (length(r.inbound) == 0) {
 					continue;
 				}
@@ -638,9 +559,9 @@ function remap_rules_recursive(rules, stripped_tags, replacement) {
 						continue;
 					if (index(stripped_tags, tag) >= 0) {
 						for (let rep in replacement)
-							push_unique(mapped, rep);
+							common.push_unique(mapped, rep);
 					} else {
-						push_unique(mapped, tag);
+						common.push_unique(mapped, tag);
 					}
 				}
 				if (length(mapped) == 0)
@@ -878,7 +799,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		return fail(common.ERR_VALIDATE_FAILED, 'source configuration top-level must be a JSON object');
 
 	let options = opts || {};
-	let cfg = deep_clone(raw_cfg);
+	let cfg = common.deep_clone(raw_cfg);
 	let g = uci_cfg?.global || {};
 	let p = uci_cfg?.proxy || {};
 	let d = uci_cfg?.dns || {};
@@ -972,7 +893,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 
 		if (inb.type == 'tun') {
 			if (type(inb.tag) == 'string' && length(inb.tag) > 0)
-				push_unique(stripped_tags, inb.tag);
+				common.push_unique(stripped_tags, inb.tag);
 			continue;
 		}
 
@@ -1263,12 +1184,12 @@ function run_singbox_check(bin_path, config_path, check_dir) {
 		return fail(common.ERR_NOT_FOUND, sprintf('sing-box binary not found or not executable: %s', '' + bin_path));
 
 	let cdir = common.next_tmp_path(check_dir || common.CHECK_DIR);
-	remove_tree(cdir);
+	common.remove_tree(cdir);
 	if (!common.ensure_dir(cdir, 0700))
 		return fail(common.ERR_INTERNAL, sprintf('failed to prepare check directory: %s', cdir));
 
-	let res = run_cmd_capture([ bin_path, 'check', '-c', config_path, '-D', cdir ], CHECK_TIMEOUT_MS);
-	remove_tree(cdir);
+	let res = common.run_cmd_capture([ bin_path, 'check', '-c', config_path, '-D', cdir ], CHECK_TIMEOUT_MS);
+	common.remove_tree(cdir);
 
 	if (res.rc != 0) {
 		return fail(common.ERR_VALIDATE_FAILED,
@@ -1336,7 +1257,7 @@ function build_config(opts) {
 		raw_cfg = comp_res.config;
 		stage_a_warnings = comp_res.warnings || [];
 		composer_summary = comp_res.summary || null;
-		composed_snapshot = cc.deep_clone(raw_cfg);
+		composed_snapshot = common.deep_clone(raw_cfg);
 	} else if (has_raw_config) {
 		if (type(options.raw_config) == 'string') {
 			try {
@@ -1398,8 +1319,8 @@ function build_config(opts) {
 		return fail(common.ERR_INTERNAL, sprintf('failed to create directory: %s', tmp_dir));
 
 	let tmp_path = validate_only
-		? make_tmp_file_path(tmp_dir, 'nimbus-validate')
-		: make_tmp_file_path(tmp_dir, fs.basename(output_path));
+		? common.next_tmp_path(sprintf('%s/%s', tmp_dir, 'nimbus-validate'))
+		: common.next_tmp_path(sprintf('%s/%s', tmp_dir, fs.basename(output_path)));
 
 	let fh = fs.open(tmp_path, 'wx', 0600);
 	if (!fh)

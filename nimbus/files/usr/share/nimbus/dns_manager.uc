@@ -39,7 +39,7 @@ const DNSMASQ_REBIND_V6 = common.build_cidr_table([
 	'fe80::/10'
 ]);
 
-function cidr_overlaps_table(raw_cidr, family, tbl) {
+function cidr_str_overlaps_table(raw_cidr, family, tbl) {
 	if (type(raw_cidr) != 'string')
 		return false;
 	let parts = split(trim(raw_cidr), '/');
@@ -61,13 +61,13 @@ function fakeip_needs_rebind_disable(fakeip) {
 		return false;
 	if (type(fakeip.ipv4) == 'array') {
 		for (let c4 in fakeip.ipv4) {
-			if (cidr_overlaps_table(c4, 4, DNSMASQ_REBIND_V4))
+			if (cidr_str_overlaps_table(c4, 4, DNSMASQ_REBIND_V4))
 				return true;
 		}
 	}
 	if (type(fakeip.ipv6) == 'array') {
 		for (let c6 in fakeip.ipv6) {
-			if (cidr_overlaps_table(c6, 6, DNSMASQ_REBIND_V6))
+			if (cidr_str_overlaps_table(c6, 6, DNSMASQ_REBIND_V6))
 				return true;
 		}
 	}
@@ -190,14 +190,14 @@ function find_dnsmasq_section(cur, uci_cfg, opts) {
 function get_dnsmasq_bin(opts) {
 	let options = opts || {};
 	if (type(options.dnsmasq_bin) == 'string' && length(options.dnsmasq_bin) > 0)
-		return (type(options.cmd_runner) == 'function' || fs.access(options.dnsmasq_bin, 'x')) ? options.dnsmasq_bin : null;
+		return fs.access(options.dnsmasq_bin, 'x') ? options.dnsmasq_bin : null;
 	if (fs.access(DEFAULT_DNSMASQ_BIN, 'x'))
 		return DEFAULT_DNSMASQ_BIN;
 	return null;
 }
 
-function run_capture_cmd(argv, timeout_ms, opts) {
-	return common.run_cmd_capture(argv, timeout_ms || DNSMASQ_TIMEOUT_MS, opts?.cmd_runner);
+function run_capture_cmd(argv, timeout_ms) {
+	return common.run_cmd_capture(argv, timeout_ms || DNSMASQ_TIMEOUT_MS);
 }
 
 function parse_dnsmasq_nftset_support(version_text) {

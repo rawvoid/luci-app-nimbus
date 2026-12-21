@@ -7,42 +7,6 @@ import * as net from 'network';
 const DEFAULT_NFT_BIN = '/usr/sbin/nft';
 const NFT_TIMEOUT_MS = 10000;
 
-function push_unique(arr, val) {
-	if (val != null && val !== '' && index(arr, val) < 0)
-		push(arr, val);
-}
-
-function to_list(val, fallback) {
-	if (type(val) == 'array') {
-		let out = [];
-		let seen = {};
-		for (let item in val) {
-			if (item == null)
-				continue;
-			let s = trim('' + item);
-			if (length(s) > 0 && !exists(seen, s)) {
-				seen[s] = true;
-				push(out, s);
-			}
-		}
-		return length(out) > 0 ? out : (fallback || []);
-	}
-
-	if (type(val) == 'string' && length(trim(val)) > 0) {
-		let out = [];
-		let seen = {};
-		for (let part in split(trim(val), /[ \t\r\n,;]+/)) {
-			if (length(part) > 0 && !exists(seen, part)) {
-				seen[part] = true;
-				push(out, part);
-			}
-		}
-		return length(out) > 0 ? out : (fallback || []);
-	}
-
-	return fallback || [];
-}
-
 function sanitize_set_token(raw_id) {
 	if (raw_id != null && type(raw_id) != 'string' && type(raw_id) != 'int')
 		die(sprintf('sanitize_set_token: expected string or int id, got %s', type(raw_id)));
@@ -55,20 +19,10 @@ function sanitize_set_token(raw_id) {
 	return clean;
 }
 
-function to_nonneg_int(v) {
-	if (type(v) == 'int')
-		return (v >= 0) ? v : 0;
-	if (type(v) == 'string' && match(v, /^[0-9]+$/)) {
-		let n = int(v, 10);
-		return (!common.isnan(n) && n >= 0) ? n : 0;
-	}
-	return 0;
-}
-
 function format_counter_decl(name, ctrs) {
 	let entry = (type(ctrs) == 'object') ? ctrs[name] : null;
-	let pkts = (type(entry) == 'array') ? to_nonneg_int(entry[0]) : 0;
-	let bytes = (type(entry) == 'array') ? to_nonneg_int(entry[1]) : 0;
+	let pkts = (type(entry) == 'array') ? common.to_nonneg_int(entry[0]) : 0;
+	let bytes = (type(entry) == 'array') ? common.to_nonneg_int(entry[1]) : 0;
 	if (pkts > 0 || bytes > 0)
 		return sprintf('\tcounter %s { packets %d bytes %d }', name, pkts, bytes);
 	return sprintf('\tcounter %s {}', name);
@@ -79,7 +33,7 @@ function has_nonzero_counters(ctrs) {
 		return false;
 	for (let cname in [ 'tcp_proxied', 'udp_proxied', 'acl_blocked' ]) {
 		let entry = ctrs[cname];
-		if (type(entry) == 'array' && (to_nonneg_int(entry[0]) > 0 || to_nonneg_int(entry[1]) > 0))
+		if (type(entry) == 'array' && (common.to_nonneg_int(entry[0]) > 0 || common.to_nonneg_int(entry[1]) > 0))
 			return true;
 	}
 	return false;
@@ -122,7 +76,7 @@ function parse_port_num(s) {
 function parse_port_elements(val) {
 	let out = [];
 	let seen = {};
-	for (let raw in to_list(val, [])) {
+	for (let raw in common.to_list(val, [])) {
 		let norm = common.parse_port_range_token(raw);
 		if (norm && !exists(seen, norm)) {
 			seen[norm] = true;
@@ -137,7 +91,7 @@ function filter_source_ip_list(list, family) {
 	let seen = {};
 	let min_p = (family == 4) ? common.LIST_MIN_PREFIX_V4 : common.LIST_MIN_PREFIX_V6;
 	let reserved_tbl = (family == 4) ? common.SOURCE_RESERVED_V4_TABLE : common.RESERVED_V6_TABLE;
-	for (let item in to_list(list, [])) {
+	for (let item in common.to_list(list, [])) {
 		let c = net.classify_ip_or_cidr('' + item);
 		if (!c || c.family != family)
 			continue;
@@ -156,7 +110,7 @@ function filter_source_ip_list(list, family) {
 function filter_mac_list(list) {
 	let out = [];
 	let seen = {};
-	for (let item in to_list(list, [])) {
+	for (let item in common.to_list(list, [])) {
 		if (common.is_valid_mac(item)) {
 			let m = lc(trim(item));
 			if (!exists(seen, m)) {
@@ -316,10 +270,10 @@ function parse_access_rules(uci_cfg, opts) {
 			let d_parsed = common.parse_domain_list(sec.domains);
 			let doms = d_parsed.ok ? d_parsed.domains : [];
 			if (length(doms) == 0) {
-				for (let tok in to_list(sec.domains, [])) {
+				for (let tok in common.to_list(sec.domains, [])) {
 					let nd = common.normalize_domain_token(tok);
 					if (nd)
-						push_unique(doms, nd);
+						common.push_unique(doms, nd);
 				}
 			}
 			if (length(doms) == 0)
@@ -1401,9 +1355,9 @@ function collect_target_dom_sets(options) {
 	for (let r in acl_rules) {
 		if (r.match_type == 'domain' || r.match_type == 'domain_list') {
 			if (r.set_v4)
-				push_unique(needed, r.set_v4);
+				common.push_unique(needed, r.set_v4);
 			if (r.set_v6)
-				push_unique(needed, r.set_v6);
+				common.push_unique(needed, r.set_v6);
 		}
 	}
 	return needed;
@@ -1456,8 +1410,8 @@ function parse_counters(raw_input) {
 		let c = entry.counter;
 		if (c.table != null && c.table != 'nimbus')
 			continue;
-		let pkts = to_nonneg_int(c.packets);
-		let bytes = to_nonneg_int(c.bytes);
+		let pkts = common.to_nonneg_int(c.packets);
+		let bytes = common.to_nonneg_int(c.bytes);
 		let cname = c.name || '';
 
 		if (cname == 'tcp_proxied') {
@@ -1978,8 +1932,8 @@ function device_pattern_matches(pat, dev) {
 }
 
 function dnsmasq_serves_lan(sec, lan_names) {
-	let ifaces = to_list(sec.interface, []);
-	let notifaces = to_list(sec.notinterface, []);
+	let ifaces = common.to_list(sec.interface, []);
+	let notifaces = common.to_list(sec.notinterface, []);
 	for (let ln in lan_names) {
 		if (index(notifaces, ln) >= 0)
 			continue;
@@ -2038,7 +1992,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 			has_fw_config = true;
 			let zname = sec.name || k;
 			let nets = net.get_zone_networks(sec);
-			let devs = to_list(sec.device, []);
+			let devs = common.to_list(sec.device, []);
 			let matched_lan = false;
 			for (let ln in lan_names) {
 				if (index(nets, ln) >= 0) {

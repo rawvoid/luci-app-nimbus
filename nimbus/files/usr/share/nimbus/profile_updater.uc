@@ -102,36 +102,14 @@ function download_subscription_to_tmp(url, tmp_path, sec, opts) {
 	if (length(ua) == 0)
 		ua = DEFAULT_USER_AGENT;
 
-	let argv = [
-		options.curl_bin || 'curl',
-		'-fsSL',
-		'--proto', '=http,https',
-		'--proto-redir', '=http,https',
-		'--max-filesize', '' + (options.max_filesize || 10485760),
-		'--connect-timeout', '' + (options.connect_timeout || CURL_CONNECT_TIMEOUT),
-		'--max-time', '' + (options.max_time || CURL_MAX_TIME),
-		'-A', ua,
-		'-o', tmp_path
-	];
-
-	if (sec?.via_proxy == '1' || sec?.via_proxy === true) {
-		let proxy_url = common.detect_local_proxy_url(options);
-		if (proxy_url) {
-			push(argv, '--proxy');
-			push(argv, proxy_url);
-		}
-	}
-
-	push(argv, url);
-
-	if (type(options.runner) == 'function') {
-		let r = options.runner(argv);
-		let code = (type(r) == 'object') ? (r.rc ?? 0) : (r ?? 0);
-		return { ok: (code == 0), rc: code, argv: argv };
-	}
-
-	let rc = system(argv, 65000);
-	return { ok: (rc == 0), rc: rc, argv: argv };
+	return common.http_download(url, tmp_path, {
+		...options,
+		max_filesize: options.max_filesize || 10485760,
+		connect_timeout: options.connect_timeout || CURL_CONNECT_TIMEOUT,
+		max_time: options.max_time || CURL_MAX_TIME,
+		user_agent: ua,
+		via_proxy: (sec?.via_proxy == '1' || sec?.via_proxy === true)
+	});
 }
 
 function trigger_service_reload(opts) {
@@ -145,12 +123,6 @@ function trigger_service_reload(opts) {
 	}
 
 	let argv = [ options.init_script || '/etc/init.d/nimbus', 'reload' ];
-	if (type(options.reload_runner) == 'function') {
-		let rc = options.reload_runner(argv);
-		let code = (type(rc) == 'object') ? (rc.rc ?? 0) : (rc ?? 0);
-		return (code == 0);
-	}
-
 	if (!fs.access(argv[0], 'x'))
 		return true;
 
@@ -578,17 +550,7 @@ function sync_cron(uci_cfg, opts) {
 	}
 
 	let b = build_cron_line(uci_cfg, opts);
-	if (!b.ok)
-		return b;
-
-	let main_res = common.cron_sync_tag(b.tag, b.line, b.crontab_path, {
-		skip_reload: (options.skip_reload === true)
-	});
-	return {
-		ok: (main_res.ok === true),
-		changed: (main_res.changed === true),
-		...(main_res.error ? { error: main_res.error } : {})
-	};
+	return common.sync_built_cron(b, options);
 }
 
 const update_profile = update_profiles;

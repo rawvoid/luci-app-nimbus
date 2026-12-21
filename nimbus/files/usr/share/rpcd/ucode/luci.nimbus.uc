@@ -96,14 +96,7 @@ function get_cfg() {
 	};
 }
 
-function fail(code, error, extra) {
-	return {
-		ok: false,
-		code: code || common.ERR_INTERNAL,
-		error: error || 'unexpected error',
-		...(extra || {})
-	};
-}
+const fail = common.fail;
 
 function to_bool(val, fallback) {
 	if (val === true || val === '1' || val === 1)
@@ -471,9 +464,7 @@ function run_async(req, cfg, cmd, argv, on_done, on_cleanup) {
 function create_tmp_json_path(prefix) {
 	let tmp_dir = getenv('TMPDIR') || '/tmp';
 	common.ensure_dir(tmp_dir, 0755);
-	job_seq++;
-	let pid = fs.readlink('/proc/self') || '0';
-	return sprintf('%s/%s.%s.%d.json', tmp_dir, prefix, pid, job_seq);
+	return common.next_tmp_path(sprintf('%s/%s', tmp_dir, prefix)) + '.json';
 }
 
 function run_ucode_worker_manual(req, cfg, op, worker_args, on_result, on_cleanup) {

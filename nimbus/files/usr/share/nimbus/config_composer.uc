@@ -10,29 +10,10 @@ const DEFAULT_PROXY_TAG = '🚀 Proxy';
 const DEFAULT_AUTO_TAG = '⚡ Auto';
 const DEFAULT_DIRECT_TAG = '🎯 Direct';
 
-function fail(code, error, extra) {
-	return {
-		ok: false,
-		code: code || common.ERR_VALIDATE_FAILED,
-		error: error,
-		...(extra || {})
-	};
-}
+const deep_clone = common.deep_clone;
 
-function deep_clone(v) {
-	if (type(v) == 'array') {
-		let arr = [];
-		for (let item in v)
-			push(arr, deep_clone(item));
-		return arr;
-	}
-	if (type(v) == 'object') {
-		let obj = {};
-		for (let k, val in v)
-			obj[k] = deep_clone(val);
-		return obj;
-	}
-	return v;
+function fail(code, error, extra) {
+	return common.fail(code || common.ERR_VALIDATE_FAILED, error, extra);
 }
 
 function merge_patch(target, patch) {

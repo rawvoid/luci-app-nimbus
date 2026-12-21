@@ -8,13 +8,6 @@ const DEFAULT_IP_BIN = '/sbin/ip';
 const UDP_BUF_MIN_BYTES = 4194304;
 const CMD_TIMEOUT_MS = 5000;
 
-let _rt_seq = 0;
-
-function push_unique(arr, val) {
-	if (val != null && val !== '' && index(arr, val) < 0)
-		push(arr, val);
-}
-
 function parse_route_table(val) {
 	if (type(val) == 'int')
 		return (val >= 1 && val <= 252) ? val : common.DEFAULT_ROUTE_TABLE;
@@ -40,34 +33,7 @@ function get_ip_bin(opts) {
 
 function run_ip_cmd(argv, opts) {
 	let options = opts || {};
-	if (type(options.runner) == 'function') {
-		let r = options.runner(argv);
-		if (type(r) == 'int')
-			return { rc: r, output: '' };
-		if (type(r) == 'object' && exists(r, 'rc'))
-			return { rc: r.rc, output: r.output || '' };
-		return { rc: 0, output: '' };
-	}
-
-	let tmp_dir = getenv('TMPDIR') || '/tmp';
-	common.ensure_dir(tmp_dir, 0755);
-	_rt_seq++;
-	let pid = fs.readlink('/proc/self') || '0';
-	let out_path = sprintf('%s/nimbus-ip.%s.%d.tmp', tmp_dir, pid, _rt_seq);
-	let fh = fs.open(out_path, 'wx', 0600);
-	if (!fh)
-		return { rc: -1, output: 'failed to create temporary output file' };
-	fh.close();
-
-	let sh_argv = [ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', out_path ];
-	for (let a in argv)
-		push(sh_argv, a);
-
-	let rc = system(sh_argv, options.timeout_ms || CMD_TIMEOUT_MS);
-	let output = fs.readfile(out_path) || '';
-	fs.unlink(out_path);
-
-	return { rc: rc, output: trim(output) };
+	return common.run_cmd_capture(argv, options.timeout_ms || CMD_TIMEOUT_MS, options.runner);
 }
 
 function parse_route_params(uci_cfg, opts) {
@@ -155,7 +121,7 @@ function apply_side_sysctls(lan_ifaces, opts) {
 	if (type(lan_ifaces) == 'array') {
 		for (let iface in lan_ifaces) {
 			if (net.is_valid_ifname(iface))
-				push_unique(lan_devs, trim(iface));
+				common.push_unique(lan_devs, trim(iface));
 		}
 	}
 

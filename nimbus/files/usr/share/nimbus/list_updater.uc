@@ -57,7 +57,7 @@ function normalize_list_family(fmt, raw) {
 	return (fam == 'ipv4' || fam == 'ipv6') ? fam : 'auto';
 }
 
-function push_unique(arr, seen, val) {
+function push_unique_seen(arr, seen, val) {
 	if (!exists(seen, val)) {
 		seen[val] = true;
 		push(arr, val);
@@ -332,7 +332,7 @@ function parse_list_content(content, opts) {
 				}
 			} else {
 				for (let dm in dres.domains)
-					push_unique(domains, seen_dom, dm);
+					push_unique_seen(domains, seen_dom, dm);
 			}
 			continue;
 		}
@@ -350,9 +350,9 @@ function parse_list_content(content, opts) {
 				});
 			}
 		} else if (ipres.family == 4) {
-			push_unique(v4, seen_v4, ipres.value);
+			push_unique_seen(v4, seen_v4, ipres.value);
 		} else {
-			push_unique(v6, seen_v6, ipres.value);
+			push_unique_seen(v6, seen_v6, ipres.value);
 		}
 	}
 
@@ -492,7 +492,7 @@ function resolve_dnsmasq_nftset(opts) {
 	let options = opts || {};
 	if (type(options.dnsmasq_has_nftset) == 'bool')
 		return options.dnsmasq_has_nftset;
-	if (type(options.dnsmasq_version_output) == 'string' || type(options.cmd_runner) == 'function')
+	if (type(options.dnsmasq_version_output) == 'string')
 		return (dns.probe_dnsmasq_capabilities(options).nftset === true);
 
 	let cached = try_get_cached_dnsmasq_nftset(options);
@@ -977,40 +977,14 @@ function download_url_to_tmp(url, tmp_path, sec, opts, cache_path) {
 	if (type(options.fetcher) == 'function')
 		return options.fetcher(url, tmp_path, sec, cache_path);
 
-	let argv = [
-		options.curl_bin || 'curl',
-		'-fsSL',
-		'--proto', '=http,https',
-		'--proto-redir', '=http,https',
-		'--max-filesize', '' + (options.max_filesize || 10485760),
-		'--connect-timeout', '' + (options.connect_timeout || CURL_CONNECT_TIMEOUT),
-		'--max-time', '' + (options.max_time || CURL_MAX_TIME),
-		'-o', tmp_path
-	];
-
-	if (cache_path && fs.stat(cache_path) != null) {
-		push(argv, '-z');
-		push(argv, cache_path);
-	}
-
-	if ((sec?.via_proxy == '1' || sec?.via_proxy === true)) {
-		let proxy_url = common.detect_local_proxy_url(options);
-		if (proxy_url) {
-			push(argv, '--proxy');
-			push(argv, proxy_url);
-		}
-	}
-
-	push(argv, url);
-
-	if (type(options.runner) == 'function') {
-		let r = options.runner(argv);
-		let code = (type(r) == 'object') ? (r.rc ?? 0) : (r ?? 0);
-		return { ok: (code == 0), rc: code, argv: argv };
-	}
-
-	let rc = system(argv, 65000);
-	return { ok: (rc == 0), rc: rc, argv: argv };
+	return common.http_download(url, tmp_path, {
+		...options,
+		max_filesize: options.max_filesize || 10485760,
+		connect_timeout: options.connect_timeout || CURL_CONNECT_TIMEOUT,
+		max_time: options.max_time || CURL_MAX_TIME,
+		if_modified_since_file: cache_path,
+		via_proxy: (sec?.via_proxy == '1' || sec?.via_proxy === true)
+	});
 }
 
 function build_runtime_ctx_from_state(st) {
@@ -1846,17 +1820,7 @@ function sync_cron(uci_cfg, opts) {
 	}
 
 	let b = build_cron_line(uci_cfg, opts);
-	if (!b.ok)
-		return b;
-
-	let main_res = common.cron_sync_tag(b.tag, b.line, b.crontab_path, {
-		skip_reload: (options.skip_reload === true)
-	});
-	return {
-		ok: (main_res.ok === true),
-		changed: (main_res.changed === true),
-		...(main_res.error ? { error: main_res.error } : {})
-	};
+	return common.sync_built_cron(b, options);
 }
 
 export {

@@ -107,6 +107,52 @@ check(res_healthy.ok === true &&
 	rec_healthy[3] == '/sbin/ip -6 rule show',
 	'already_healthy reload skips rule del and rule add');
 
+// 1c. Duplicate rules or rule show failure fall back to rule del and rule add
+let rec_dup = [];
+let res_dup = route.setup_routes({
+	ip_bin: '/sbin/ip',
+	proc_sys_root: proc_sys,
+	sysctl_backup_path: backup_path,
+	route_state_path: mock_state_path,
+	topology: 'main',
+	kernel_ipv6: false,
+	proxy_mark: '0x1',
+	route_table: '100',
+	lan_ifaces: [ 'br-lan' ],
+	runner: mock_ip_runner(rec_dup, '1000:\tfrom all fwmark 0x1 lookup 100\n1001:\tfrom all fwmark 0x1 lookup 100\n')
+});
+check(res_dup.ok === true &&
+	length(rec_dup) == 4 &&
+	rec_dup[2] == '/sbin/ip -4 rule del lookup 100' &&
+	rec_dup[3] == '/sbin/ip -4 rule add fwmark 0x1 lookup 100 pref 1000',
+	'duplicate rules in rule show trigger del and add');
+
+let rec_show_fail = [];
+let res_show_fail = route.setup_routes({
+	ip_bin: '/sbin/ip',
+	proc_sys_root: proc_sys,
+	sysctl_backup_path: backup_path,
+	route_state_path: mock_state_path,
+	topology: 'main',
+	kernel_ipv6: false,
+	proxy_mark: '0x1',
+	route_table: '100',
+	lan_ifaces: [ 'br-lan' ],
+	runner: (argv) => {
+		push(rec_show_fail, join(' ', argv));
+		if (index(argv, 'show') >= 0)
+			return { rc: 1, output: 'netlink error' };
+		if (index(argv, 'del') >= 0)
+			return 2;
+		return 0;
+	}
+});
+check(res_show_fail.ok === true &&
+	length(rec_show_fail) == 4 &&
+	rec_show_fail[2] == '/sbin/ip -4 rule del lookup 100' &&
+	rec_show_fail[3] == '/sbin/ip -4 rule add fwmark 0x1 lookup 100 pref 1000',
+	'non-zero rule show exit code falls back to del and add');
+
 // 2. IPv6-disabled kernel skips -6 commands cleanly
 let rec_v4 = [];
 let res_v4 = route.setup_routes({

@@ -607,4 +607,88 @@ check(length(discovered) == 2 &&
 	discovered[1] == canon_b,
 	'discover_system_cores canonicalizes symlinks, deduplicates symlink and (dev, inode) hardlink targets, excludes managed bin_dir, and filters broken/non-exec entries');
 
+// 19. Shared utility primitives: fail, deep_clone, push_unique, to_list, to_nonneg_int, remove_tree, http_download
+let f_res = common.fail(common.ERR_CONFLICT, 'busy', { extra_flag: 1 });
+check(f_res.ok === false && f_res.code == common.ERR_CONFLICT && f_res.error == 'busy' && f_res.extra_flag == 1,
+	'common.fail builds normalized error payload with extra fields');
+
+let src_obj = { a: 1, nested: [ 1, { b: 2 } ] };
+let cloned_obj = common.deep_clone(src_obj);
+cloned_obj.nested[1].b = 99;
+check(src_obj.nested[1].b == 2 && cloned_obj.nested[1].b == 99,
+	'common.deep_clone performs deep isolation across nested arrays and objects');
+
+let uniq_arr = [ 'a' ];
+common.push_unique(uniq_arr, 'a');
+common.push_unique(uniq_arr, '');
+common.push_unique(uniq_arr, null);
+common.push_unique(uniq_arr, 'b');
+check(length(uniq_arr) == 2 && uniq_arr[0] == 'a' && uniq_arr[1] == 'b',
+	'common.push_unique ignores empty/null/duplicate values');
+
+let tl1 = common.to_list(' foo, bar\nfoo; baz ', []);
+let tl2 = common.to_list([ ' x ', '', null, 'x', 'y' ], []);
+let tl3 = common.to_list('', [ 'fb' ]);
+check(length(tl1) == 3 && tl1[0] == 'foo' && tl1[2] == 'baz' &&
+	length(tl2) == 2 && tl2[0] == 'x' && tl2[1] == 'y' &&
+	length(tl3) == 1 && tl3[0] == 'fb',
+	'common.to_list splits, trims, deduplicates, and preserves fallback');
+
+check(common.to_nonneg_int(0) == 0 &&
+	common.to_nonneg_int(42) == 42 &&
+	common.to_nonneg_int(-3) == 0 &&
+	common.to_nonneg_int('123') == 123 &&
+	common.to_nonneg_int('-1') == 0 &&
+	common.to_nonneg_int('abc') == 0,
+	'common.to_nonneg_int parses non-negative integers strictly');
+
+let rm_dir = work_dir + '/rm_tree_test';
+check(common.ensure_dir(rm_dir + '/sub/deep', 0755) &&
+	common.atomic_write(rm_dir + '/sub/deep/f.txt', 'x', 0644),
+	'seed nested directory for remove_tree test');
+check(common.remove_tree('/') === true && fs.stat('/') != null,
+	'common.remove_tree refuses to delete root directory');
+check(common.remove_tree(rm_dir) === true && fs.stat(rm_dir) == null,
+	'common.remove_tree recursively removes nested directory');
+
+let ims_file = work_dir + '/ims_ref.txt';
+check(common.atomic_write(ims_file, 'cached', 0644), 'create IMS reference file');
+let seen_curl = null;
+let dl_res = common.http_download('https://example.com/list.txt', work_dir + '/dl.out', {
+	curl_bin: 'mock-curl',
+	max_filesize: 1024,
+	connect_timeout: '10',
+	max_time: '90',
+	user_agent: 'nimbus-test/1.0',
+	headers: [ 'Accept: text/plain' ],
+	if_modified_since_file: ims_file,
+	via_proxy: true,
+	config_file: proxy_cfg_file,
+	state_file: proxy_st_file,
+	pid_file: proxy_pid_file,
+	runner: (argv) => {
+		seen_curl = argv;
+		return 0;
+	}
+});
+check(dl_res.ok === true &&
+	seen_curl != null &&
+	seen_curl[0] == 'mock-curl' &&
+	index(seen_curl, '--max-filesize') >= 0 &&
+	index(seen_curl, '1024') >= 0 &&
+	index(seen_curl, '--connect-timeout') >= 0 &&
+	index(seen_curl, '10') >= 0 &&
+	index(seen_curl, '--max-time') >= 0 &&
+	index(seen_curl, '90') >= 0 &&
+	index(seen_curl, '-A') >= 0 &&
+	index(seen_curl, 'nimbus-test/1.0') >= 0 &&
+	index(seen_curl, '-H') >= 0 &&
+	index(seen_curl, 'Accept: text/plain') >= 0 &&
+	index(seen_curl, '-z') >= 0 &&
+	index(seen_curl, ims_file) >= 0 &&
+	index(seen_curl, '--proxy') >= 0 &&
+	index(seen_curl, 'socks5h://[::1]:1080') >= 0 &&
+	seen_curl[length(seen_curl) - 1] == 'https://example.com/list.txt',
+	'common.http_download builds full curl argv with string timeouts, UA, headers, IMS, and proxy');
+
 printf('test_common.uc: %d assertions passed\n', passed);

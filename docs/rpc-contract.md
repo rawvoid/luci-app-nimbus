@@ -547,7 +547,7 @@
 ```
 
 ### 3.13 `composer_save`（写，异步非阻塞派发）
-校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 且内核存在时先走 Stage A + Stage B 与 `sing-box check`；规范化 JSON 文本内容与磁盘一致时不写盘；仅当 `reload == true` 且 `section_id == global.active_profile` 且服务处于 `running`、`lockdown` 或 `waiting` 态时触发平滑重载（触发重载时响应附带重载后的 `state`）。
+校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 时先走 Stage A + Stage B 校验（内核存在时同步执行 `sing-box check`，无内核时仅跳过二进制检查并返回 `checked: false`）；规范化 JSON 文本内容与磁盘一致时不写盘；仅当 `reload == true` 且 `section_id == global.active_profile` 且服务处于 `running`、`lockdown` 或 `waiting` 态时触发平滑重载（触发重载时响应附带重载后的 `state`）。
 
 - **请求**：`{ "section_id": "main_composer", "name": "Main Composer", "composer": { ... }, "composer_json": "", "validate": true, "reload": false }`
 > 请求支持传入 `composer` 对象或 `composer_json`（JSON 字符串，上限 `256KB`）；优先解析 `composer_json`，确保 RFC 7396 `null` 字段完整穿透 OpenWrt `rpcd` `blobmsg`；响应亦按需附带规范化后的 `composer_json` 字符串。

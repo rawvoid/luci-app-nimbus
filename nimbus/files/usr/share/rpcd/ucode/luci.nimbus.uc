@@ -1086,7 +1086,7 @@ function find_composer_by_filename(uci_cfg, filename, skip_id) {
 	return null;
 }
 
-function make_unique_composer_filename(uci_cfg, preferred) {
+function make_unique_composer_filename(uci_cfg, preferred, composers_dir) {
 	let base = lc(replace(trim('' + (preferred || '')), /\.[^.]+$/, ''));
 	base = replace(base, /[^a-z0-9_.-]+/g, '_');
 	base = replace(base, /^[._-]+|[._-]+$/g, '');
@@ -1095,7 +1095,9 @@ function make_unique_composer_filename(uci_cfg, preferred) {
 
 	let cand = base + '.json';
 	let seq = 2;
-	while (!common.is_valid_profile_filename(cand) || find_composer_by_filename(uci_cfg, cand, null)) {
+	while (!common.is_valid_profile_filename(cand) ||
+		find_composer_by_filename(uci_cfg, cand, null) ||
+		(composers_dir && fs.lstat(composers_dir + '/' + cand) != null)) {
 		cand = sprintf('%s_%d.json', base, seq);
 		seq++;
 	}
@@ -3151,11 +3153,13 @@ const methods = {
 
 			return with_write_lock(cfg, () => {
 				let uci_cfg = read_uci(cfg);
-				let filename = (length(raw_fname) > 0) ? raw_fname : make_unique_composer_filename(uci_cfg, name);
+				let filename = (length(raw_fname) > 0) ? raw_fname : make_unique_composer_filename(uci_cfg, name, cfg.composers_dir);
 
 				let dup = find_composer_by_filename(uci_cfg, filename, null);
 				if (dup)
 					return fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by composer "%s"', filename, dup.id));
+				if (fs.lstat(cfg.composers_dir + '/' + filename) != null)
+					return fail(common.ERR_CONFLICT, sprintf('composer file "%s" already exists on disk', filename));
 
 				let initial_comp = null;
 				let warnings = [];

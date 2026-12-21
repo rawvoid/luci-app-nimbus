@@ -290,7 +290,7 @@ try {
 			validate_only: true,
 			skip_check: !want_check
 		});
-		if (want_check && (!bres || !bres.ok)) {
+		if (a.validate !== false && (!bres || !bres.ok)) {
 			res = {
 				ok: false,
 				code: bres?.code || common.ERR_VALIDATE_FAILED,

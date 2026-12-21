@@ -208,6 +208,12 @@ run_host_checks() {
     done < "$js_list"
     printf '[host] JS checks passed (%d file(s), eslint=%d)\n' "$js_count" "$has_eslint"
 
+    if [ -f "${REPO_ROOT}/tests/frontend/run_frontend_tests.mjs" ]; then
+        require_cmd node
+        printf '[host] running frontend unit tests ...\n'
+        node "${REPO_ROOT}/tests/frontend/run_frontend_tests.mjs"
+    fi
+
     if [ -x "${SCRIPT_DIR}/check-i18n.sh" ]; then
         printf '[host] running i18n catalog checks ...\n'
         "${SCRIPT_DIR}/check-i18n.sh" "${REPO_ROOT}/luci-app-nimbus/po"

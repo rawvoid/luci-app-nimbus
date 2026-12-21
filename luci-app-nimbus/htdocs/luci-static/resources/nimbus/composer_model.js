@@ -229,7 +229,7 @@ function ipv4ToNetworkCidr(ip, mask) {
 
 function isLinkLocalOrLoopbackIp(ip) {
 	var s = String(ip || '').trim().toLowerCase();
-	if (!s || s === '::1' || s.indexOf('127.') === 0)
+	if (!s || s === '::1' || s.indexOf('127.') === 0 || s.indexOf('169.254.') === 0)
 		return true;
 	return /^fe[89ab][0-9a-f]:/.test(s);
 }

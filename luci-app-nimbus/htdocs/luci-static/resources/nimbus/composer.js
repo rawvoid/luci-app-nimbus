@@ -3287,7 +3287,7 @@ function renderWorkspace(opts) {
 						values[key] = res.value;
 					}
 				}
-				if (!isLogical && activeKeys.indexOf('rule_set') >= 0 &&
+				if (enabledCb.checked && !isLogical && activeKeys.indexOf('rule_set') >= 0 &&
 					(!Array.isArray(values.rule_set) || values.rule_set.length === 0)) {
 					showModalError(_('Select at least one rule set, or remove the Rule Sets condition.'));
 					return;
@@ -3298,7 +3298,7 @@ function renderWorkspace(opts) {
 					return;
 				}
 				var act = actionCombo.getValue();
-				if ((!act || [ 'route', 'bypass', 'reject', 'predefined', 'evaluate', 'respond' ].indexOf(act) >= 0) &&
+				if (enabledCb.checked && (!act || [ 'route', 'bypass', 'reject', 'predefined', 'evaluate', 'respond' ].indexOf(act) >= 0) &&
 					hasEmptyRuleCondition(merged.value)) {
 					showModalError(_('Add at least one match condition for this action. Use Final routing for catch-all traffic.'));
 					return;

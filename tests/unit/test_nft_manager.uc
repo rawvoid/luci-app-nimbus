@@ -1919,4 +1919,208 @@ check(length(fw_multi_lan_dev) == 1 &&
 	index(fw_multi_lan_dev[0]?.message || '', '"lan"') < 0,
 	'check_fw4_lan_input resolves each LAN interface device independently without options.lan_ifaces pollution');
 
+// 15. Equivalence between get_declared_src_sets() and actual src_* set declarations emitted by generate_rules()
+function extract_declared_src_sets(rules_text) {
+	let out = {};
+	for (let line in split(rules_text, '\n')) {
+		let m = match(line, /^\tset (src_[A-Za-z0-9_]+_v[46]) \{$/);
+		if (m)
+			out[m[1]] = true;
+	}
+	return out;
+}
+
+function sorted_set_keys(obj) {
+	return join(',', sort(keys(obj || {})));
+}
+
+let eq_base_sources = {
+	s_v4: { format: 'ip', family: 'ipv4', enabled: true, v4: [ '1.0.1.0/24' ], v6: [] },
+	s_v6: { format: 'ip', family: 'ipv6', enabled: true, v4: [], v6: [ '2400:3200::/32' ] },
+	s_auto_tcp: { format: 'ip', family: 'auto', enabled: true, v4: [ '1.0.2.0/24' ], v6: [ '2400:3201::/32' ] },
+	s_auto_udp: { format: 'ip', family: 'auto', enabled: true, v4: [ '1.0.3.0/24' ], v6: [ '2400:3202::/32' ] },
+	s_auto_tu: { format: 'ip', family: 'auto', enabled: true, v4: [ '1.0.4.0/24' ], v6: [ '2400:3203::/32' ] },
+	s_blk: { format: 'ip', family: 'auto', enabled: true, v4: [ '1.0.5.0/24' ], v6: [ '2400:3204::/32' ] },
+	s_dis: { format: 'ip', family: 'auto', enabled: false, v4: [ '1.0.6.0/24' ], v6: [ '2400:3205::/32' ] },
+	s_dom: { format: 'domain', family: 'auto', enabled: true, v4: [], v6: [], domains: [ 'example.com' ] }
+};
+
+function make_eq_uci(acc_overrides, extra_rules, global_overrides) {
+	let u = {
+		global: { proxy_local: '0', ...(global_overrides || {}) },
+		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy', ...(acc_overrides || {}) },
+		s_v4: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'ipv4' },
+		s_v6: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'ipv6' },
+		s_auto_tcp: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'auto' },
+		s_auto_udp: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'auto' },
+		s_auto_tu: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'auto' },
+		s_blk: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'auto' },
+		s_dis: { '.type': 'list_source', enabled: '0', format: 'ip', family: 'auto' },
+		s_dom: { '.type': 'list_source', enabled: '1', format: 'domain', family: 'auto' }
+	};
+	let idx = 0;
+	for (let r in extra_rules) {
+		u[r.id] = { '.type': 'access_rule', '.index': idx++, ...r };
+	}
+	return u;
+}
+
+let eq_mixed_rules = [
+	{ id: 'r_v4', enabled: '1', match_type: 'list', proto: 'all', list_id: 's_v4', policy: 'bypass' },
+	{ id: 'r_v6', enabled: '1', match_type: 'list', proto: 'all', list_id: 's_v6', policy: 'bypass' },
+	{ id: 'r_tcp', enabled: '1', match_type: 'list', proto: 'tcp', list_id: 's_auto_tcp', policy: 'bypass' },
+	{ id: 'r_udp', enabled: '1', match_type: 'list', proto: 'udp', list_id: 's_auto_udp', policy: 'bypass' },
+	{ id: 'r_tu', enabled: '1', match_type: 'list', proto: 'tcp_udp', list_id: 's_auto_tu', policy: 'bypass' },
+	{ id: 'r_blk', enabled: '1', match_type: 'list', proto: 'all', list_id: 's_blk', policy: 'block' },
+	{ id: 'r_dis', enabled: '1', match_type: 'list', proto: 'all', list_id: 's_dis', policy: 'bypass' },
+	{ id: 'r_dom', enabled: '1', match_type: 'list', proto: 'all', list_id: 's_dom', policy: 'bypass' }
+];
+
+let eq_all_lan_expected =
+	'src_s_auto_tcp_v4,src_s_auto_tcp_v6,src_s_auto_tu_v4,src_s_auto_tu_v6,' +
+	'src_s_auto_udp_v4,src_s_auto_udp_v6,src_s_blk_v4,src_s_blk_v6,src_s_v4_v4,src_s_v6_v6';
+
+let eq_cases = [
+	{
+		name: 'default_proxy main proxy_local=0 includes all active ip_list sets respecting family',
+		uci: make_eq_uci({ default_policy: 'proxy', lan_device_mode: 'default_proxy' }, eq_mixed_rules),
+		opts: { topology: 'main' },
+		expected: eq_all_lan_expected
+	},
+	{
+		name: 'default_proxy side proxy_local=1 default_policy=bypass still includes block via LAN eval',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_proxy' }, eq_mixed_rules, { proxy_local: '1' }),
+		opts: { topology: 'side' },
+		expected: eq_all_lan_expected
+	},
+	{
+		name: 'short_circuit_bypass proxy_local=0 declares zero src_* sets',
+		uci: make_eq_uci({ default_policy: 'proxy', lan_device_mode: 'default_bypass' }, eq_mixed_rules),
+		opts: { topology: 'main' },
+		expected: ''
+	},
+	{
+		name: 'pure device-block (default_bypass + block device only) declares zero src_* sets',
+		uci: make_eq_uci({ default_policy: 'proxy', lan_device_mode: 'default_bypass' }, eq_mixed_rules),
+		opts: { topology: 'main', lan_devices: [ { enabled: '1', mac: 'AA:BB:CC:DD:EE:09', policy: 'block' } ] },
+		expected: ''
+	},
+	{
+		name: 'default_bypass + proxy device activates LAN eval and includes block & both families',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, eq_mixed_rules),
+		opts: { topology: 'side', lan_devices: [ { enabled: '1', mac: 'AA:BB:CC:DD:EE:08', policy: 'proxy' } ] },
+		expected: eq_all_lan_expected
+	},
+	{
+		name: 'default_bypass + proxy_local=1 + default_policy=bypass + no fakeip/proxy declares zero src_* sets',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, eq_mixed_rules, { proxy_local: '1' }),
+		opts: { topology: 'main' },
+		expected: ''
+	},
+	{
+		name: 'default_bypass + proxy_local=1 + context v4-only fakeip declares only v4 bypass sets (no v6, no block)',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, eq_mixed_rules, { proxy_local: '1' }),
+		opts: { topology: 'main', context: { fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] } } },
+		expected: 'src_s_auto_tcp_v4,src_s_auto_tu_v4,src_s_auto_udp_v4,src_s_v4_v4'
+	},
+	{
+		name: 'default_bypass + proxy_local=1 + v6-only fakeip declares only v6 bypass sets (no v4, no block)',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, eq_mixed_rules, { proxy_local: '1' }),
+		opts: { topology: 'side', fakeip_v6: [ 'fc00::/18' ] },
+		expected: 'src_s_auto_tcp_v6,src_s_auto_tu_v6,src_s_auto_udp_v6,src_s_v6_v6'
+	},
+	{
+		name: 'default_bypass + proxy_local=1 + default_policy=block enables output eval for bypass/proxy only (no block)',
+		uci: make_eq_uci({ default_policy: 'block', lan_device_mode: 'default_bypass' }, eq_mixed_rules, { proxy_local: '1' }),
+		opts: { topology: 'main' },
+		expected: 'src_s_auto_tcp_v4,src_s_auto_tcp_v6,src_s_auto_tu_v4,src_s_auto_tu_v6,src_s_auto_udp_v4,src_s_auto_udp_v6,src_s_v4_v4,src_s_v6_v6'
+	},
+	{
+		name: 'tcp-only v4-only output proxy prunes udp, v6, and block src_* sets',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, [
+			{ id: 'r_p_v4', enabled: '1', match_type: 'list', proto: 'tcp', list_id: 's_v4', policy: 'proxy' },
+			{ id: 'r_b_v6', enabled: '1', match_type: 'list', proto: 'tcp', list_id: 's_v6', policy: 'bypass' },
+			{ id: 'r_b_udp', enabled: '1', match_type: 'list', proto: 'udp', list_id: 's_auto_udp', policy: 'bypass' },
+			{ id: 'r_b_tu', enabled: '1', match_type: 'list', proto: 'tcp_udp', list_id: 's_auto_tu', policy: 'bypass' },
+			{ id: 'r_blk', enabled: '1', match_type: 'list', proto: 'tcp', list_id: 's_blk', policy: 'block' }
+		], { proxy_local: '1' }),
+		opts: { topology: 'main' },
+		expected: 'src_s_auto_tu_v4,src_s_v4_v4'
+	},
+	{
+		name: 'udp-only v6-only output proxy prunes tcp, v4, and block src_* sets',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, [
+			{ id: 'r_p_v6', enabled: '1', match_type: 'list', proto: 'udp', list_id: 's_v6', policy: 'proxy' },
+			{ id: 'r_b_tcp', enabled: '1', match_type: 'list', proto: 'tcp', list_id: 's_auto_tcp', policy: 'bypass' },
+			{ id: 'r_b_tu', enabled: '1', match_type: 'list', proto: 'tcp_udp', list_id: 's_auto_tu', policy: 'bypass' },
+			{ id: 'r_blk', enabled: '1', match_type: 'list', proto: 'udp', list_id: 's_blk', policy: 'block' }
+		], { proxy_local: '1' }),
+		opts: { topology: 'side' },
+		expected: 'src_s_auto_tu_v6,src_s_v6_v6'
+	},
+	{
+		name: 'cross-proto cross-family (tcp v4 + udp v6) output proxy enforces paired (proto, family) matching',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, [
+			{ id: 'r_p_v4', enabled: '1', match_type: 'list', proto: 'tcp', list_id: 's_v4', policy: 'proxy' },
+			{ id: 'r_p_v6', enabled: '1', match_type: 'list', proto: 'udp', list_id: 's_v6', policy: 'proxy' },
+			{ id: 'r_b_tcp', enabled: '1', match_type: 'list', proto: 'tcp', list_id: 's_auto_tcp', policy: 'bypass' },
+			{ id: 'r_b_udp', enabled: '1', match_type: 'list', proto: 'udp', list_id: 's_auto_udp', policy: 'bypass' },
+			{ id: 'r_b_tu', enabled: '1', match_type: 'list', proto: 'tcp_udp', list_id: 's_auto_tu', policy: 'bypass' },
+			{ id: 'r_blk', enabled: '1', match_type: 'list', proto: 'all', list_id: 's_blk', policy: 'block' }
+		], { proxy_local: '1' }),
+		opts: { topology: 'main' },
+		expected: 'src_s_auto_tcp_v4,src_s_auto_tu_v4,src_s_auto_tu_v6,src_s_auto_udp_v6,src_s_v4_v4,src_s_v6_v6'
+	},
+	{
+		name: 'port/ip_port proxy rules and disabled list rules do not activate output_* or declare src_* sets',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, [
+			{ id: 'r_p_port', enabled: '1', match_type: 'port', proto: 'tcp_udp', ports: [ '443' ], policy: 'proxy' },
+			{ id: 'r_p_ipp', enabled: '1', match_type: 'ip_port', proto: 'tcp', ips: [ '1.1.1.1' ], ports: [ '8443' ], policy: 'proxy' },
+			{ id: 'r_dis_rule', enabled: '0', match_type: 'list', proto: 'all', list_id: 's_v4', policy: 'proxy' },
+			{ id: 'r_b_v4', enabled: '1', match_type: 'list', proto: 'all', list_id: 's_v4', policy: 'bypass' }
+		], { proxy_local: '1' }),
+		opts: { topology: 'main' },
+		expected: ''
+	},
+	{
+		name: 'opts.proxy_local=true overrides uci proxy_local=0 for live-pinned hot-reload',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, eq_mixed_rules, { proxy_local: '0' }),
+		opts: { topology: 'main', proxy_local: true, context: { fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] } } },
+		expected: 'src_s_auto_tcp_v4,src_s_auto_tu_v4,src_s_auto_udp_v4,src_s_v4_v4'
+	},
+	{
+		name: 'opts.proxy_local=false overrides uci proxy_local=1 for live-pinned hot-reload',
+		uci: make_eq_uci({ default_policy: 'bypass', lan_device_mode: 'default_bypass' }, eq_mixed_rules, { proxy_local: '1' }),
+		opts: { topology: 'side', proxy_local: false, context: { fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] } } },
+		expected: ''
+	},
+	{
+		name: 'access.enabled=0 declares zero src_* sets even with proxy_local=1',
+		uci: make_eq_uci({ enabled: '0', default_policy: 'proxy', lan_device_mode: 'default_proxy' }, eq_mixed_rules, { proxy_local: '1' }),
+		opts: { topology: 'main' },
+		expected: ''
+	}
+];
+
+for (let tc in eq_cases) {
+	let common_opts = {
+		source_entries: eq_base_sources,
+		lan_ifaces: [ 'br-lan' ],
+		lan_v4: [ '192.168.1.0/24' ],
+		lan_v6: [ 'fd00::/64' ],
+		wan_v4: [ '203.0.113.10' ],
+		wan_v6: [ '2001:db8::1' ],
+		skip_skgid: true,
+		...tc.opts
+	};
+	let declared = nft.get_declared_src_sets(tc.uci, common_opts);
+	let rules_txt = nft.generate_rules({ uci: tc.uci, mode: 'tproxy_redirect', ...common_opts });
+	let generated = extract_declared_src_sets(rules_txt);
+	let decl_s = sorted_set_keys(declared);
+	let gen_s = sorted_set_keys(generated);
+	check(decl_s == gen_s && decl_s == tc.expected,
+		sprintf('get_declared_src_sets matches generate_rules (%s): got=[%s] gen=[%s] want=[%s]',
+			tc.name, decl_s, gen_s, tc.expected));
+}
+
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

@@ -421,31 +421,17 @@ function with_write_lock(cfg, fn) {
 				return reply;
 			}, cleanup);
 		},
-		run_worker_manual: (req, op, worker_args, on_result, on_finally) => {
-			let cleanup_flag = false;
-			let cleanup = () => {
-				if (!cleanup_flag) {
-					cleanup_flag = true;
-					if (type(on_finally) == 'function') {
-						try {
-							on_finally();
-						} catch (e) {
-							common.log_msg('warn', sprintf('worker on_finally error for %s: %s', op, '' + (e?.message || e)), cfg.log_file);
-						}
-					}
-					finish();
-				}
-			};
+		run_worker_manual: (req, op, worker_args, on_result) => {
 			activate();
 			return run_ucode_worker_manual(req, cfg, op, worker_args, (res, rc, reply_once) => {
 				let finish_reply = (obj) => {
-					cleanup();
+					finish();
 					reply_once(obj);
 				};
 				on_result(res, rc, finish_reply, (ok_payload, make_err_extra) => {
 					handoff_init_reload(reply_once, ok_payload, make_err_extra);
 				});
-			}, cleanup);
+			}, finish);
 		}
 	};
 

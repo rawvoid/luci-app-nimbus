@@ -338,7 +338,7 @@
   "update_interval_hours": 24
 }
 ```
-> `section_id` 为空时自动生成合法 UCI Section 名新建；编辑时不可与其它 `profile` 的 `filename` 重复；若该条目正是当前 `global.active_profile`，不可将 `as_config` 设为 `false`（返回 `E_CONFLICT`）；若修改了 `auto_update` / `update_interval_hours`，同步更新 `/etc/crontabs/root` 中的 `# nimbus-profile` 定时项。
+> `section_id` 为空时自动生成合法 UCI Section 名新建；编辑时不可与其它 `profile` 的 `filename` 重复，若修改已有 `profile` 的 `filename` 则原子迁移磁盘文件（目标文件已存在时返回 `E_CONFLICT`，源路径非常规文件返回 `E_INVALID_ARG`，UCI 提交失败时自动回滚重命名）；若该条目正是当前 `global.active_profile`，不可将 `as_config` 设为 `false`（返回 `E_CONFLICT`）；若修改了 `auto_update` / `update_interval_hours`，同步更新 `/etc/crontabs/root` 中的 `# nimbus-profile` 定时项。
 - **响应**：`{ "ok": true, "section_id": "main_sub" }`
 
 ### 3.6 `profile_delete`（写）
@@ -381,8 +381,8 @@
 
 ## 3B. 多套编排配置管理接口（`config composer`）
 
-### 3.8 `composer_list`（只读）
-返回所有 UCI `config composer` 实例的元数据、文件状态、摘要统计以及当前 `global.active_profile`。
+### 3.8 `composer_list`（只读，异步非阻塞派发）
+返回所有 UCI `config composer` 实例的元数据、文件状态、摘要统计以及当前 `global.active_profile`（经 `rpc_worker.uc` 异步执行，多套蓝图共享订阅 `doc_cache`；若单个文件已存在但为非常规文件或 JSON/Schema 损坏，顶层仍返回 `ok: true` 并在该条目标记 `invalid: true` 与 `error` 字段）。
 
 - **请求**：`{}`
 - **响应**：
@@ -396,6 +396,7 @@
       "name": "Main Composer",
       "filename": "main_composer.json",
       "exists": true,
+      "invalid": false,
       "size_bytes": 4280,
       "mtime": 1795191000,
       "active": true,
@@ -458,7 +459,7 @@
 ```
 
 ### 3.10 `composer_create`（写）
-新建一套 `config composer` 实例（创建 UCI Section 并原子写入 `/etc/nimbus/composers/<filename>`，权限 `0600`）。支持从预设、空白画布、克隆已有编排、导入已有订阅/本地文件或原始 JSON 初始化。
+新建一套 `config composer` 实例（创建 UCI Section 并原子写入 `/etc/nimbus/composers/<filename>`，权限 `0600`）。支持从预设（`init_mode: "standard"` 会自动生成 32 位随机 hex `services[0].secret`）、空白画布、克隆已有编排、导入已有订阅/本地文件或原始 JSON 初始化；显式 `filename` 若与磁盘未登记文件冲突则返回 `E_CONFLICT`（自动生成文件名时跳过已有磁盘文件）。
 
 - **请求**：
 ```json
@@ -474,7 +475,7 @@
 > `init_mode` 枚举：`"standard"`（默认，标准分流预设）| `"blank"` | `"clone"`（必填 `clone_from`）| `"import_profile"`（必填 `import_profile_id`）| `"import_json"`（必填 `content`，上限 `256KB`）。`filename` 省略时根据 `name` 自动生成唯一 `.json` 文件名。
 - **响应**：`{ "ok": true, "section_id": "main_composer", "name": "Main Composer", "filename": "main_composer.json", "warnings": [] }`
 
-### 3.11 `composer_nodes`（只读）
+### 3.11 `composer_nodes`（只读，异步非阻塞派发）
 使用后端 `ucode` 正则引擎（POSIX ERE 不区分大小写）解析编排中的 `node_sets` 并返回去重后的提取节点预览列表，不写盘；响应中的 `per_group_counts.<group_id>` 同步按各出站组的完整展开规则汇总 `explicit`（指定出站）与 `nodes`（`standalone_proxies` 独立代理节点与 `node_sets` 提取节点去重合计，因此当引入 `standalone_proxies` 时单组 `nodes` 计数可大于顶层仅含订阅节点的 `nodes` 数组长度）。
 
 - **请求**：
@@ -574,7 +575,7 @@
 - **请求**：`{ "section_id": "lab_composer" }`
 - **响应**：`{ "ok": true, "section_id": "lab_composer" }`（若该编排配置正是当前 `global.active_profile`，返回 `E_CONFLICT`）。
 
-### 3.15 `composer_import`（只读）
+### 3.15 `composer_import`（只读，`source="profile"` 时异步非阻塞派发）
 将指定 `profile_id` 对应文件或传入的原始 `sing-box` JSON 文本（上限 `256KB`）逆向拆解为 `composer` 结构草稿（未归类顶层块自动放入 `override`），不写盘。
 
 - **请求**：`{ "source": "profile", "profile_id": "main_sub", "content": "" }`

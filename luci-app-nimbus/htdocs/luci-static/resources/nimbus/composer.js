@@ -1531,7 +1531,18 @@ function renderWorkspace(opts) {
 			var mode = modeSelect.value;
 
 			if (mode === 'standard') {
-				applyNewDraft(snippets.createStandardPreset(), []);
+				var preset = snippets.createStandardPreset();
+				var apiSvc = preset.override && Array.isArray(preset.override.services) ? preset.override.services[0] : null;
+				var cryptoObj = (typeof window !== 'undefined' && window.crypto) ? window.crypto : null;
+				if (apiSvc && apiSvc.type === 'api' && !apiSvc.secret &&
+					cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+					var buf = new Uint8Array(16);
+					cryptoObj.getRandomValues(buf);
+					apiSvc.secret = Array.prototype.map.call(buf, function(b) {
+						return ('0' + b.toString(16)).slice(-2);
+					}).join('');
+				}
+				applyNewDraft(preset, []);
 				return;
 			}
 			if (mode === 'blank') {

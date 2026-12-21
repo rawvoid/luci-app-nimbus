@@ -1086,6 +1086,14 @@ function find_composer_by_filename(uci_cfg, filename, skip_id) {
 	return null;
 }
 
+function generate_api_secret() {
+	let raw = fs.readfile('/proc/sys/kernel/random/uuid');
+	if (type(raw) != 'string')
+		return null;
+	let hex = replace(trim(raw), /-/g, '');
+	return (length(hex) == 32 && match(hex, /^[0-9a-f]+$/) != null) ? hex : null;
+}
+
 function make_unique_composer_filename(uci_cfg, preferred, composers_dir) {
 	let base = lc(replace(trim('' + (preferred || '')), /\.[^.]+$/, ''));
 	base = replace(base, /[^a-z0-9_.-]+/g, '_');
@@ -3188,6 +3196,12 @@ const methods = {
 					initial_comp = cc.create_empty_composer();
 				} else if (init_mode == 'standard') {
 					initial_comp = cc.create_standard_preset();
+					let api_svc = initial_comp?.override?.services?.[0];
+					if (type(api_svc) == 'object' && api_svc.type == 'api' && !api_svc.secret) {
+						let sec = generate_api_secret();
+						if (sec)
+							api_svc.secret = sec;
+					}
 				} else if (init_mode == 'clone') {
 					let src_id = (type(a.clone_from) == 'string') ? trim(a.clone_from) : '';
 					if (!is_valid_section_id(src_id))

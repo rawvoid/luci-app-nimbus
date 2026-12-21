@@ -12,6 +12,7 @@ const CRON_EXPR = '0 * * * *';
 const CRON_CMD = '/usr/bin/ucode -S -L /usr/share/nimbus -e \'import * as p from "profile_updater"; p.run_scheduled_updates();\'';
 const DEFAULT_USER_AGENT = 'sing-box/nimbus';
 const DEFAULT_INTERVAL_HOURS = 24;
+const MAX_UPLOAD_PROFILE_BYTES = 10 * 1024 * 1024;
 const CURL_CONNECT_TIMEOUT = '15';
 const CURL_MAX_TIME = '60';
 
@@ -568,45 +569,151 @@ function find_profile_by_filename(uci_cfg, filename, skip_id) {
 	return null;
 }
 
-function validate_staged_profile(raw_path, opts) {
-	let a = opts || {};
-	let raw = fs.readfile(raw_path);
-	if (raw == null)
-		return common.fail(common.ERR_INTERNAL, 'failed to read staged profile');
+function save_profile_content(filename, args, opts) {
+	let a = args || {};
+	let options = opts || {};
+	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
+	let composers_dir = options.composers_dir || common.COMPOSERS_DIR;
+	let state_file = options.state_file || common.STATE_FILE;
+	let upload_path = options.upload_profile_path || common.UPLOAD_PROFILE_PATH;
+	let from_upload = (a.from_upload === true);
+	let want_validate = (a.validate !== false);
+
+	if (!common.is_valid_profile_filename(filename))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid profile filename: %s', '' + filename));
+
+	let content = null;
+	if (from_upload) {
+		let lst = fs.lstat(upload_path);
+		if (!lst)
+			return common.fail(common.ERR_NOT_FOUND, sprintf('uploaded file not found: %s', upload_path));
+		if (lst.type != 'file')
+			return common.fail(common.ERR_INVALID_ARG, 'uploaded path must be a regular file (symlinks rejected)');
+		if (lst.size > MAX_UPLOAD_PROFILE_BYTES) {
+			fs.unlink(upload_path);
+			return common.fail(common.ERR_INVALID_ARG, sprintf('uploaded profile exceeds %d bytes limit', MAX_UPLOAD_PROFILE_BYTES));
+		}
+		content = fs.readfile(upload_path);
+		fs.unlink(upload_path);
+		if (type(content) != 'string')
+			return common.fail(common.ERR_INTERNAL, 'failed to read uploaded file');
+	} else {
+		if (type(a.content) != 'string')
+			return common.fail(common.ERR_INVALID_ARG, 'content must be a string');
+		if (length(a.content) > common.MAX_DIRECT_TEXT_BYTES) {
+			return common.fail(common.ERR_INVALID_ARG,
+				sprintf('content exceeds %d bytes direct transfer limit', common.MAX_DIRECT_TEXT_BYTES));
+		}
+		content = a.content;
+	}
 
 	let parsed = null;
 	try {
-		parsed = json(raw);
+		parsed = json(content);
 	} catch (e) {
 		parsed = null;
 	}
 
-	let res = null;
-	if (a.as_config === true) {
+	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let matching_ids = [];
+	let as_config = false;
+	for (let k, sec in (uci_cfg || {})) {
+		if (type(sec) != 'object' || sec['.type'] != 'profile')
+			continue;
+		if (sec.filename != filename)
+			continue;
+		let id = sec['.name'] || k;
+		push(matching_ids, id);
+		if (sec.as_config == '1' || sec.as_config === true)
+			as_config = true;
+	}
+	// Unregistered standalone filename defaults to requiring top-level object
+	if (length(matching_ids) == 0)
+		as_config = true;
+
+	if (as_config) {
 		if (type(parsed) != 'object')
 			return common.fail(common.ERR_VALIDATE_FAILED, 'profile content must be a valid JSON object');
-		res = cb.build_config({ ...(a.opts || {}), raw_config: parsed, validate_only: true });
-	}
-	if ((!res || res.ok === true) && a.check_composer === true) {
+	} else {
 		if (type(parsed) != 'object' && type(parsed) != 'array')
 			return common.fail(common.ERR_VALIDATE_FAILED, 'profile content must be a valid JSON object or array');
-		let pids = (type(a.profile_ids) == 'array') ? a.profile_ids : [];
-		let ov_docs = {};
-		for (let pid in pids) {
-			if (length(cc.get_enabled_node_sets_for_profile(a.composer, pid)) > 0)
-				ov_docs[pid] = parsed;
-		}
-		if (length(keys(ov_docs)) > 0) {
-			res = cb.build_config({
-				...(a.opts || {}),
-				compose_from_composer: true,
-				composer: a.composer,
-				override_profile_docs: ov_docs,
-				validate_only: true
-			});
+		let ext = cc.extract_source_nodes(parsed, { exclude_types: [] }, {});
+		if (!ext.ok)
+			return common.fail(ext.code || common.ERR_VALIDATE_FAILED, ext.error);
+		if (length(ext.nodes) == 0)
+			return common.fail(common.ERR_VALIDATE_FAILED, 'profile contains no valid outbound entries');
+	}
+
+	let active_target = common.resolve_active_target(uci_cfg, {
+		composers_dir: composers_dir,
+		profiles_dir: profiles_dir
+	});
+	let used_as_active_profile = (active_target.ok && active_target.kind == 'profile' &&
+		index(matching_ids, active_target.id) >= 0);
+	let active_comp = null;
+	let enabled_in_active_comp = [];
+	if (active_target.ok && active_target.kind == 'composer') {
+		let lf = cc.load_composer_file(active_target.path);
+		if (lf.exists && !lf.ok)
+			return common.fail(lf.code, lf.error);
+		if (lf.ok) {
+			active_comp = lf.composer;
+			for (let pid in matching_ids) {
+				if (length(cc.get_enabled_node_sets_for_profile(active_comp, pid)) > 0)
+					push(enabled_in_active_comp, pid);
+			}
 		}
 	}
-	return res || { ok: true, checked: false };
+	let used_by_active_composer = (length(enabled_in_active_comp) > 0);
+
+	let bin_path = options.bin_path ?? cm.resolve_active_core_bin(uci_cfg, { bin_path: options.bin_path, bin_dir: options.bin_dir });
+	let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
+	let need_core_check = (want_validate && bin_ok && (as_config || used_by_active_composer));
+	let checked_flag = false;
+
+	if (need_core_check) {
+		let bres = null;
+		let check_opts = {
+			...options,
+			uci: uci_cfg,
+			bin_path: bin_path,
+			validate_only: true
+		};
+		if (as_config)
+			bres = cb.build_config({ ...check_opts, raw_config: parsed });
+		if ((!bres || bres.ok === true) && used_by_active_composer) {
+			let ov_docs = {};
+			for (let pid in enabled_in_active_comp)
+				ov_docs[pid] = parsed;
+			bres = cb.build_config({
+				...check_opts,
+				compose_from_composer: true,
+				composer: active_comp,
+				override_profile_docs: ov_docs
+			});
+		}
+		if (!bres || bres.ok !== true)
+			return common.fail(bres?.code || common.ERR_VALIDATE_FAILED, bres?.error || 'sing-box check failed');
+		checked_flag = (bres.checked !== false);
+	}
+
+	let target = profiles_dir + '/' + filename;
+	if (!common.atomic_write(target, content, 0600))
+		return common.fail(common.ERR_INTERNAL, sprintf('failed to write profile: %s', filename));
+
+	let st_file = fs.stat(target);
+	let st_run = state_store.read(state_file);
+	let active_svc = (st_run?.state == 'running' || st_run?.state == 'lockdown' || st_run?.state == 'waiting');
+	let reload_required = (active_svc && (used_as_active_profile || used_by_active_composer));
+
+	return {
+		ok: true,
+		filename: filename,
+		size_bytes: st_file ? st_file.size : length(content),
+		mtime: st_file ? st_file.mtime : time(),
+		checked: checked_flag,
+		reload_required: reload_required
+	};
 }
 
 function preview_profile(profile_path, opts) {
@@ -778,8 +885,9 @@ function delete_profile(section_id, opts) {
 export {
 	CRON_TAG,
 	CRON_EXPR,
+	MAX_UPLOAD_PROFILE_BYTES,
 	list_profiles,
-	validate_staged_profile,
+	save_profile_content,
 	preview_profile,
 	save_profile_meta,
 	delete_profile,

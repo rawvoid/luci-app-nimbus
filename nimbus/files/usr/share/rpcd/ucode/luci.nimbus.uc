@@ -21,6 +21,7 @@ const LOG_READ_MAX_LINES = 2000;
 const CORE_STALE_SEC = 120;
 
 let shared_ubus = null;
+let core_ver_memo = null;
 let in_flight_write = false;
 let core_task_running = false;
 let active_jobs = {};
@@ -250,44 +251,6 @@ function run_ucode_worker_manual(req, cfg, op, worker_args, on_result, on_cleanu
 	return ar;
 }
 
-function spawn_subworker(cfg, op, worker_args, on_done) {
-	let args_path = create_tmp_json_path('nimbus-rpc-args');
-	let out_path = create_tmp_json_path('nimbus-rpc-out');
-	if (!common.write_json_atomic(args_path, worker_args || {}, 0600)) {
-		fs.unlink(args_path);
-		on_done(fail(common.ERR_INTERNAL, 'failed to stage worker arguments'), -1);
-		return false;
-	}
-
-	let jid = ++job_seq;
-	let job = { proc: null };
-	active_jobs[jid] = job;
-	job.proc = uloop.process(
-		cfg.ucode_bin,
-		[ '-S', '-L', cfg.lib_dir, cfg.lib_dir + '/rpc_worker.uc', op, args_path, out_path ],
-		build_child_env(cfg),
-		(rc) => {
-			delete active_jobs[jid];
-			let res = common.read_json(out_path);
-			fs.unlink(args_path);
-			fs.unlink(out_path);
-			try {
-				on_done(res, rc);
-			} catch (e) {
-				common.log_msg('warn', sprintf('subworker callback error for %s: %s', op, '' + (e?.message || e)), cfg.log_file);
-			}
-		}
-	);
-	if (!job.proc) {
-		delete active_jobs[jid];
-		fs.unlink(args_path);
-		fs.unlink(out_path);
-		on_done(fail(common.ERR_INTERNAL, 'failed to spawn worker process'), -1);
-		return false;
-	}
-	return true;
-}
-
 function run_ucode_worker(req, cfg, op, worker_args, on_result, on_cleanup) {
 	return run_ucode_worker_manual(req, cfg, op, worker_args, (res, rc, reply_once) => {
 		reply_once(on_result(res, rc));
@@ -382,7 +345,10 @@ function with_write_lock(cfg, fn) {
 		if (!job.proc) {
 			delete active_jobs[jid];
 			finish();
-			reply_once(fail(common.ERR_INTERNAL, 'failed to spawn service reload'));
+			let st_cur = state_store.read(cfg.state_file) || {};
+			let next_state = normalize_state_name(st_cur.state);
+			let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
+			reply_once(fail(common.ERR_INTERNAL, 'failed to spawn service reload', extra));
 		}
 	}
 
@@ -465,34 +431,6 @@ function sync_cron_nonblocking(kind, uci_cfg, cfg) {
 		run_detached(cfg.cron_init, [ 'reload' ], build_child_env(cfg), null);
 
 	return res;
-}
-
-function read_text_or_upload(args, upload_path) {
-	let from_upload = (args?.from_upload === true);
-	if (from_upload) {
-		let lst = fs.lstat(upload_path);
-		if (!lst)
-			return { ok: false, code: common.ERR_NOT_FOUND, error: sprintf('uploaded file not found: %s', upload_path) };
-		if (lst.type != 'file')
-			return { ok: false, code: common.ERR_INVALID_ARG, error: 'uploaded path must be a regular file (symlinks rejected)' };
-		let raw = fs.readfile(upload_path);
-		if (type(raw) != 'string')
-			return { ok: false, code: common.ERR_INTERNAL, error: 'failed to read uploaded file' };
-		return { ok: true, content: raw, from_upload: true };
-	}
-
-	if (type(args?.content) != 'string')
-		return { ok: false, code: common.ERR_INVALID_ARG, error: 'content must be a string' };
-
-	if (length(args.content) > common.MAX_DIRECT_TEXT_BYTES) {
-		return {
-			ok: false,
-			code: common.ERR_INVALID_ARG,
-			error: sprintf('content exceeds %d bytes direct transfer limit', common.MAX_DIRECT_TEXT_BYTES)
-		};
-	}
-
-	return { ok: true, content: args.content, from_upload: false };
 }
 
 function cleanup_upload(is_upload, upload_path) {
@@ -647,24 +585,21 @@ function fetch_ubus_interface_dump(cfg) {
 		return cfg.ubus_dump;
 	if (cfg.disable_ubus)
 		return null;
-	let conn = get_ubus_conn(cfg);
-	if (!conn)
-		return null;
+	// Use a dedicated short-timeout connection so blocking IPC never stalls or tears down shared_ubus defers.
+	let conn = null;
 	let dump = null;
 	try {
-		dump = conn.call('network.interface', 'dump');
+		conn = ubus.connect(cfg.ubus_socket || null, 2000);
+		if (conn)
+			dump = conn.call('network.interface', 'dump');
 	} catch (e) {
 		dump = null;
 	}
-	if (dump == null) {
-		disconnect_ubus();
-		conn = get_ubus_conn(cfg);
-		if (conn) {
-			try {
-				dump = conn.call('network.interface', 'dump');
-			} catch (e) {
-				dump = null;
-			}
+	if (conn) {
+		try {
+			conn.disconnect();
+		} catch (e) {
+			// Best-effort cleanup of ephemeral ubus connection
 		}
 	}
 	return dump;
@@ -786,17 +721,22 @@ function read_validated_file(filename, validator, base_dir, kind_label) {
 	};
 }
 
-function reload_access_async(req, cfg, wlock, extra_opts, build_reply) {
+function reload_access_async(req, cfg, wlock, reply_extra) {
 	let merged_opts = {
 		...build_worker_opts(cfg),
-		...(extra_opts || {}),
 		skip_lock: true
 	};
 
 	let ar = wlock.run_worker(req, 'reload_access', { opts: merged_opts }, (res) => {
 		if (!res || res.ok === false)
 			return fail(res?.code || common.ERR_INTERNAL, res?.error || 'failed to reload access control');
-		return build_reply(res);
+		return {
+			ok: true,
+			...(reply_extra || {}),
+			hot_reloaded: (res.hot_reloaded === true),
+			dns_reloaded: (res.dns_reloaded === true),
+			warnings: res.warnings || []
+		};
 	});
 	return { __async_result: ar };
 }
@@ -892,6 +832,13 @@ const methods = {
 			let core_rel_type = (core_installed && core_cache_valid)
 				? (st?.core?.release_type ?? (core_ver ? cb.classify_core_release_type(core_ver) : null))
 				: null;
+			if (core_installed && core_ver == null && core_ver_memo != null &&
+				cm.same_bin_path(core_ver_memo.bin_path, bin_path) &&
+				core_ver_memo.mtime == st_bin?.mtime &&
+				core_ver_memo.size == st_bin?.size) {
+				core_ver = core_ver_memo.version;
+				core_rel_type = core_ver_memo.release_type;
+			}
 
 			let st_name = normalize_state_name(st?.state);
 			let cached_nftset = resolve_cached_nftset(cfg);
@@ -996,6 +943,18 @@ const methods = {
 				let cnt = cfg.mock_counters || probe_res?.counters || {};
 				let ver = core_ver ?? probe_res?.core_version ?? null;
 				let rel_type = core_rel_type ?? probe_res?.core_release_type ?? (ver ? cb.classify_core_release_type(ver) : null);
+				if (core_installed && need_ver && probe_res?.core_version != null && st_bin != null) {
+					let st_now = fs.stat(bin_path);
+					if (st_now != null && st_now.mtime == st_bin.mtime && st_now.size == st_bin.size) {
+						core_ver_memo = {
+							bin_path: bin_path,
+							mtime: st_bin.mtime,
+							size: st_bin.size,
+							version: probe_res.core_version,
+							release_type: probe_res.core_release_type || cb.classify_core_release_type(probe_res.core_version)
+						};
+					}
+				}
 				let nftset_bool = cached_nftset ?? probe_res?.dnsmasq_nftset ?? false;
 				let acc_sum = format_access_summary(pre_access ?? probe_res?.access_summary, nftset_bool, uci_cfg);
 				let comp_sum = pre_composer ?? probe_res?.composer_summary ?? null;
@@ -1234,138 +1193,49 @@ const methods = {
 			if (!common.is_valid_profile_filename(filename))
 				return fail(common.ERR_INVALID_ARG, sprintf('invalid profile filename: %s', '' + filename));
 
-			let want_validate = (req.args?.validate !== false);
+			let from_upload = (req.args?.from_upload === true);
+			if (!from_upload) {
+				if (type(req.args?.content) != 'string')
+					return fail(common.ERR_INVALID_ARG, 'content must be a string');
+				if (length(req.args.content) > common.MAX_DIRECT_TEXT_BYTES) {
+					return fail(common.ERR_INVALID_ARG,
+						sprintf('content exceeds %d bytes direct transfer limit', common.MAX_DIRECT_TEXT_BYTES));
+				}
+			}
 
 			return with_write_lock(cfg, (wlock) => {
-				let input = read_text_or_upload(req.args, cfg.upload_profile_path);
-				if (!input.ok)
-					return input;
-
-				let parsed = null;
-				try {
-					parsed = json(input.content);
-				} catch (e) {
-					parsed = null;
+				if (from_upload) {
+					let lst = fs.lstat(cfg.upload_profile_path);
+					if (!lst)
+						return fail(common.ERR_NOT_FOUND, sprintf('uploaded file not found: %s', cfg.upload_profile_path));
+					if (lst.type != 'file')
+						return fail(common.ERR_INVALID_ARG, 'uploaded path must be a regular file (symlinks rejected)');
+					if (lst.size > pu.MAX_UPLOAD_PROFILE_BYTES) {
+						cleanup_upload(true, cfg.upload_profile_path);
+						return fail(common.ERR_INVALID_ARG,
+							sprintf('uploaded profile exceeds %d bytes limit', pu.MAX_UPLOAD_PROFILE_BYTES));
+					}
 				}
 
 				let uci_cfg = read_uci(cfg);
-				let matching_ids = [];
-				let as_config = false;
-				for (let k, sec in uci_cfg) {
-					if (type(sec) != 'object' || sec['.type'] != 'profile')
-						continue;
-					if (sec.filename != filename)
-						continue;
-					let id = sec['.name'] || k;
-					push(matching_ids, id);
-					if (sec.as_config == '1' || sec.as_config === true)
-						as_config = true;
-				}
-				// Unregistered standalone filename defaults to requiring top-level object
-				if (length(matching_ids) == 0)
-					as_config = true;
-
-				if (as_config) {
-					if (type(parsed) != 'object') {
-						cleanup_upload(input.from_upload, cfg.upload_profile_path);
-						return fail(common.ERR_VALIDATE_FAILED, 'profile content must be a valid JSON object');
-					}
-				} else {
-					if (type(parsed) != 'object' && type(parsed) != 'array') {
-						cleanup_upload(input.from_upload, cfg.upload_profile_path);
-						return fail(common.ERR_VALIDATE_FAILED, 'profile content must be a valid JSON object or array');
-					}
-					let ext = cc.extract_source_nodes(parsed, { exclude_types: [] }, {});
-					if (!ext.ok) {
-						cleanup_upload(input.from_upload, cfg.upload_profile_path);
-						return fail(ext.code || common.ERR_VALIDATE_FAILED, ext.error);
-					}
-					if (length(ext.nodes) == 0) {
-						cleanup_upload(input.from_upload, cfg.upload_profile_path);
-						return fail(common.ERR_VALIDATE_FAILED, 'profile contains no valid outbound entries');
-					}
-				}
-
-				let active_target = common.resolve_active_target(uci_cfg, {
-					composers_dir: cfg.composers_dir,
-					profiles_dir: cfg.profiles_dir
-				});
-				let used_as_active_profile = (active_target.ok && active_target.kind == 'profile' &&
-					index(matching_ids, active_target.id) >= 0);
-				let active_comp = null;
-				let enabled_in_active_comp = [];
-				if (active_target.ok && active_target.kind == 'composer') {
-					let lf = cc.load_composer_file(active_target.path);
-					if (lf.exists && !lf.ok) {
-						cleanup_upload(input.from_upload, cfg.upload_profile_path);
-						return fail(lf.code, lf.error);
-					}
-					if (lf.ok) {
-						active_comp = lf.composer;
-						for (let pid in matching_ids) {
-							if (length(cc.get_enabled_node_sets_for_profile(active_comp, pid)) > 0)
-								push(enabled_in_active_comp, pid);
-						}
-					}
-				}
-				let used_by_active_composer = (length(enabled_in_active_comp) > 0);
-
 				let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
-				let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
-
-				function finish_save(checked_flag) {
-					let target = cfg.profiles_dir + '/' + filename;
-					if (!common.atomic_write(target, input.content, 0600)) {
-						cleanup_upload(input.from_upload, cfg.upload_profile_path);
-						return fail(common.ERR_INTERNAL, sprintf('failed to write profile: %s', filename));
-					}
-					cleanup_upload(input.from_upload, cfg.upload_profile_path);
-
-					let st_file = fs.stat(target);
-					let st_run = state_store.read(cfg.state_file);
-					let active_svc = (st_run?.state == 'running' || st_run?.state == 'lockdown' || st_run?.state == 'waiting');
-					let reload_required = (active_svc && (used_as_active_profile || used_by_active_composer));
-
-					return {
-						ok: true,
-						filename: filename,
-						size_bytes: st_file ? st_file.size : length(input.content),
-						mtime: st_file ? st_file.mtime : time(),
-						checked: checked_flag,
-						reload_required: reload_required
-					};
-				}
-
-				let need_core_check = (want_validate && bin_ok && (as_config || used_by_active_composer));
-				if (!need_core_check)
-					return finish_save(false);
-
-				let raw_stage = create_tmp_json_path('nimbus-prof-raw');
-				if (!common.atomic_write(raw_stage, input.content, 0600)) {
-					cleanup_upload(input.from_upload, cfg.upload_profile_path);
-					return fail(common.ERR_INTERNAL, 'failed to stage profile for validation');
-				}
-
-				let check_args = {
-					raw_path: raw_stage,
-					as_config: as_config,
-					check_composer: used_by_active_composer,
-					profile_ids: enabled_in_active_comp,
-					composer: used_by_active_composer ? active_comp : null,
+				let ar = wlock.run_worker(req, 'profile_save', {
+					filename: filename,
+					args: {
+						content: from_upload ? null : req.args.content,
+						from_upload: from_upload,
+						validate: (req.args?.validate !== false)
+					},
 					opts: {
 						...build_worker_opts(cfg),
-						bin_path: bin_path
+						bin_path: bin_path,
+						upload_profile_path: cfg.upload_profile_path
 					}
-				};
-
-				let ar = wlock.run_worker(req, 'profile_check', check_args, (chk_res) => {
-					if (!chk_res || chk_res.ok !== true)
-						return fail(chk_res?.code || common.ERR_VALIDATE_FAILED, chk_res?.error || 'sing-box check failed');
-					return finish_save(chk_res.checked !== false);
+				}, (res) => {
+					return res || fail(common.ERR_INTERNAL, 'profile_save worker failed');
 				}, {
 					on_finally: () => {
-						fs.unlink(raw_stage);
-						cleanup_upload(input.from_upload, cfg.upload_profile_path);
+						cleanup_upload(from_upload, cfg.upload_profile_path);
 					}
 				});
 				return { __async_result: ar };
@@ -1471,14 +1341,7 @@ const methods = {
 
 				sync_cron_nonblocking('access', read_uci(cfg), cfg);
 
-				return reload_access_async(req, cfg, wlock, {}, (rl) => {
-					return {
-						ok: true,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				});
+				return reload_access_async(req, cfg, wlock);
 			});
 		}
 	},
@@ -1506,15 +1369,7 @@ const methods = {
 				if (!res.ok)
 					return res;
 
-				return reload_access_async(req, cfg, wlock, {}, (rl) => {
-					return {
-						ok: true,
-						section_id: res.section_id,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				});
+				return reload_access_async(req, cfg, wlock, { section_id: res.section_id });
 			});
 		}
 	},
@@ -1531,15 +1386,7 @@ const methods = {
 				if (!res.ok)
 					return res;
 
-				return reload_access_async(req, cfg, wlock, {}, (rl) => {
-					return {
-						ok: true,
-						section_id: res.section_id,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				});
+				return reload_access_async(req, cfg, wlock, { section_id: res.section_id });
 			});
 		}
 	},
@@ -1563,15 +1410,7 @@ const methods = {
 				if (!res.ok)
 					return res;
 
-				return reload_access_async(req, cfg, wlock, {}, (rl) => {
-					return {
-						ok: true,
-						section_id: res.section_id,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				});
+				return reload_access_async(req, cfg, wlock, { section_id: res.section_id });
 			});
 		}
 	},
@@ -1588,15 +1427,7 @@ const methods = {
 				if (!res.ok)
 					return res;
 
-				return reload_access_async(req, cfg, wlock, {}, (rl) => {
-					return {
-						ok: true,
-						section_id: res.section_id,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				});
+				return reload_access_async(req, cfg, wlock, { section_id: res.section_id });
 			});
 		}
 	},
@@ -1614,15 +1445,7 @@ const methods = {
 				if (!res.ok)
 					return res;
 
-				return reload_access_async(req, cfg, wlock, {}, (rl) => {
-					return {
-						ok: true,
-						target: res.target,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				});
+				return reload_access_async(req, cfg, wlock, { target: res.target });
 			});
 		}
 	},
@@ -1654,55 +1477,21 @@ const methods = {
 					return prep;
 
 				let plan = prep.plan;
-				function format_save_reply(rl) {
-					return {
-						ok: true,
-						section_id: plan.target_id,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				}
-
 				if (!prep.need_local_validate) {
 					let c_res = am.commit_list_source_save(plan, dom_opts);
 					if (!c_res.ok)
 						return c_res;
-					return reload_access_async(req, cfg, wlock, {}, format_save_reply);
+					return reload_access_async(req, cfg, wlock, { section_id: plan.target_id });
 				}
 
-				let ar = wlock.run_worker_manual(req, 'validate_local_list', prep.validate_args, (vres, rc, finish_reply) => {
-					if (!vres || vres.ok !== true) {
-						finish_reply(fail(
-							vres?.code || common.ERR_VALIDATE_FAILED,
-							vres?.error || sprintf('existing file "%s" contains entries incompatible with format "%s"', plan.filename, plan.format),
-							vres?.invalid_lines ? { invalid_lines: vres.invalid_lines } : null
-						));
-						return;
-					}
-
-					let c_res = am.commit_list_source_save(plan, dom_opts);
-					if (!c_res.ok) {
-						finish_reply(c_res);
-						return;
-					}
-
-					spawn_subworker(cfg, 'reload_access', {
-						opts: {
-							...build_worker_opts(cfg),
-							skip_lock: true
-						}
-					}, (rl) => {
-						try {
-							if (!rl || rl.ok === false) {
-								finish_reply(fail(rl?.code || common.ERR_INTERNAL, rl?.error || 'failed to reload access control'));
-								return;
-							}
-							finish_reply(format_save_reply(rl));
-						} catch (e) {
-							finish_reply(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
-						}
-					});
+				let ar = wlock.run_worker(req, 'list_source_save', {
+					need_local_validate: true,
+					validate_args: prep.validate_args,
+					plan: plan,
+					dom_opts: dom_opts,
+					reload_opts: build_worker_opts(cfg)
+				}, (res) => {
+					return res || fail(common.ERR_INTERNAL, 'list_source_save worker failed');
 				});
 				return { __async_result: ar };
 			});
@@ -1794,15 +1583,7 @@ const methods = {
 				if (!res.ok)
 					return res;
 
-				return reload_access_async(req, cfg, wlock, {}, (rl) => {
-					return {
-						ok: true,
-						section_id: res.section_id,
-						hot_reloaded: (rl?.hot_reloaded === true),
-						dns_reloaded: (rl?.dns_reloaded === true),
-						warnings: rl?.warnings || []
-					};
-				});
+				return reload_access_async(req, cfg, wlock, { section_id: res.section_id });
 			});
 		}
 	},
@@ -1914,6 +1695,7 @@ const methods = {
 				let args_path = create_tmp_json_path('nimbus-core-args');
 				if (!common.write_json_atomic(args_path, { opts: opts }, 0600)) {
 					fs.unlink(args_path);
+					cleanup_upload(source == 'upload', cfg.upload_bin_path);
 					return fail(common.ERR_INTERNAL, 'failed to stage core install arguments');
 				}
 
@@ -1936,9 +1718,10 @@ const methods = {
 					(rc) => {
 						core_task_running = false;
 						fs.unlink(args_path);
+						cleanup_upload(source == 'upload', cfg.upload_bin_path);
 						let cur_task = common.read_json(cfg.core_task_file);
 						let st_task = cur_task?.state;
-						if (st_task != 'done' && st_task != 'succeeded' && st_task != 'failed' && st_task != 'idle') {
+						if (st_task != 'done' && st_task != 'failed' && st_task != 'idle') {
 							let err_msg = sprintf('core install worker exited with code %d', rc);
 							common.write_json_atomic(cfg.core_task_file, {
 								ok: false,
@@ -1958,6 +1741,7 @@ const methods = {
 				if (!spawned) {
 					core_task_running = false;
 					fs.unlink(args_path);
+					cleanup_upload(source == 'upload', cfg.upload_bin_path);
 					common.write_json_atomic(cfg.core_task_file, {
 						ok: false,
 						channel: target_channel,
@@ -2235,13 +2019,17 @@ const methods = {
 		},
 		call: function(req) {
 			let cfg = get_cfg();
-			return with_write_lock(cfg, () => {
-				return cc.create_composer(req.args || {}, {
-					uci_confdir: cfg.uci_confdir,
-					uci_savedir: cfg.uci_savedir,
-					composers_dir: cfg.composers_dir,
-					profiles_dir: cfg.profiles_dir
-				});
+			return with_write_lock(cfg, (wlock) => {
+				let ar = wlock.run_worker(req, 'composer_create', {
+					args: req.args || {},
+					opts: {
+						uci_confdir: cfg.uci_confdir,
+						uci_savedir: cfg.uci_savedir,
+						composers_dir: cfg.composers_dir,
+						profiles_dir: cfg.profiles_dir
+					}
+				}, (res) => res || fail(common.ERR_INTERNAL, 'composer_create worker failed'));
+				return { __async_result: ar };
 			});
 		}
 	},
@@ -2401,49 +2189,40 @@ const methods = {
 
 					let st_before = state_store.read(cfg.state_file) || {};
 					let active_svc = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
-					let need_reload = (want_reload && active_svc && is_active);
+					let svc_enabled = (uci_cfg?.global?.enabled == '1');
+					let need_reload = (want_reload && active_svc && svc_enabled && is_active);
+
+					let base_reply = {
+						section_id: section_id,
+						name: final_name,
+						checked: res.checked === true,
+						changed: res.changed === true,
+						mtime: res.mtime ?? null,
+						composer: res.composer,
+						composer_json: res.composer_json,
+						warnings: res.warnings || []
+					};
 
 					if (!need_reload) {
 						finish_reply({
 							ok: true,
-							section_id: section_id,
-							name: final_name,
-							checked: res.checked === true,
-							changed: res.changed === true,
-							mtime: res.mtime ?? null,
-							reload_required: (active_svc && is_active && res.changed === true),
-							reloaded: false,
-							composer: res.composer,
-							composer_json: res.composer_json,
-							warnings: res.warnings || []
+							...base_reply,
+							reload_required: (active_svc && svc_enabled && is_active && res.changed === true),
+							reloaded: false
 						});
 						return;
 					}
 
 					handoff_reload({
 						ok: true,
-						section_id: section_id,
-						name: final_name,
-						checked: res.checked === true,
-						changed: res.changed === true,
-						mtime: res.mtime ?? null,
+						...base_reply,
 						reload_required: true,
-						reloaded: true,
-						composer: res.composer,
-						composer_json: res.composer_json,
-						warnings: res.warnings || []
+						reloaded: true
 					}, (next_state) => ({
-						section_id: section_id,
-						name: final_name,
-						checked: res.checked === true,
-						changed: res.changed === true,
-						mtime: res.mtime ?? null,
+						...base_reply,
 						reload_required: true,
 						reloaded: false,
-						state: next_state,
-						composer: res.composer,
-						composer_json: res.composer_json,
-						warnings: res.warnings || []
+						state: next_state
 					}));
 				});
 				return { __async_result: ar };

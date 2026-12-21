@@ -2423,4 +2423,27 @@ fs.unlink(ren_new_path);
 fs.unlink(ren_col_path);
 call_rpc('profile_delete', { section_id: ren_p.section_id });
 
+// (f) service_action('reload') maps EXIT_LOCKED (11) to E_LOCKED
+let saved_init_script = rpc_cfg.init_script;
+let locked_init = work_dir + '/mock_init_locked.sh';
+common.atomic_write(locked_init, '#!/bin/sh\nexit 11\n', 0755);
+rpc_cfg.init_script = locked_init;
+let sa_locked = call_rpc('service_action', { action: 'reload' });
+rpc_cfg.init_script = saved_init_script;
+fs.unlink(locked_init);
+check(sa_locked.ok === false && sa_locked.code == common.ERR_LOCKED,
+	'service_action(reload) maps EXIT_LOCKED (11) to E_LOCKED');
+
+// (g) profile_save rejects oversized (>10 MiB) uploaded file via sparse truncate (no 10 MiB RAM allocation)
+let big_up_path = work_dir + '/big_upload.json';
+let saved_up_prof = rpc_cfg.upload_profile_path;
+let bfh = fs.open(big_up_path, 'w', 0600);
+bfh.truncate(10 * 1024 * 1024 + 1);
+bfh.close();
+rpc_cfg.upload_profile_path = big_up_path;
+let ps_big = call_rpc('profile_save', { filename: 'too_big.json', from_upload: true, validate: false });
+rpc_cfg.upload_profile_path = saved_up_prof;
+check(ps_big.ok === false && ps_big.code == common.ERR_INVALID_ARG && fs.stat(big_up_path) == null,
+	'profile_save rejects oversized uploaded file (>10 MiB) and removes temp upload');
+
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

@@ -11,7 +11,7 @@
 - **非阻塞与并发安全**：
   - `rpcd-mod-ucode` 运行在 `rpcd` 单线程 `uloop` 主循环内，**严禁阻塞等锁或同步执行长耗时外部命令**。
   - 除仅读取原子落盘 `config.json` 的 `api_secret` 外，其余写方法均须先以非阻塞 `f.lock('xn')` 获取 `/var/run/nimbus/nimbus.lock`；若锁被占用，立即返回 `code: "E_LOCKED"`。
-  - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()`（经内部零副作用 `_defer_noop` 句柄保活，`_defer_noop` 不纳入 LuCI ACL）异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`core_switch`、`core_settings_save`（变更目录重载时）、`service_action`、`clear_cache`（活动态重启时）、`profile_preview`、`profile_save`、`profile_update`、`composer_list`、`composer_nodes`、`composer_import`（`source="profile"` 时）、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
+  - 涉及外部进程探测、大文本解析校验或数据面热重载的操作统一通过 `uloop.process`（`/usr/share/nimbus/rpc_worker.uc` 或 `/etc/init.d/nimbus`）+ 延迟 `req.reply()`（经内部零副作用 `_defer_noop` 句柄保活，`_defer_noop` 不纳入 LuCI ACL）异步派发子进程执行，覆盖：`status`（缓存未命中或运行态实时探测 `nft` 计数器/内核版本/`dnsmasq` 能力时）、`access_status`（`access_cache.json` 未命中时）、`core_info`、`core_check_update`、`core_switch`、`core_settings_save`（变更目录重载时）、`service_action`、`clear_cache`（活动态重启时）、`profile_preview`、`profile_save`、`profile_update`、`composer_list`、`composer_create`、`composer_nodes`、`composer_import`（`source="profile"` 时）、`composer_preview`、`composer_save`、`list_save`、`list_source_save`（含已有本地文件兼容性校验与热重载）、`list_update` 以及全部 `access_*`（`access_policy_save`、`access_rule_save`、`access_rule_delete`、`access_device_save`、`access_device_delete`、`access_reorder`）与 `list_delete` 数据面热更新写方法；`core_install` 派发脱离主请求的后台任务（由 `uloop.process` 回调收割或双 fork/`start-stop-daemon -b` 避免僵尸进程）并通过 `core_task_status` 轮询。
 - **文件名安全校验**：
   - Profile / Composer 文件名必须匹配 `^[A-Za-z0-9._-]+\.json$`，分别固定映射至 `/etc/nimbus/profiles/` 与 `/etc/nimbus/composers/`。
   - 本地列表源文件名必须匹配 `^[A-Za-z0-9._-]+\.txt$`，固定映射至 `/etc/nimbus/lists/local/`。
@@ -292,8 +292,8 @@
 }
 ```
 
-### 3.4 `profile_save`（写）
-保存或导入原始 JSON 文件。支持直接传文本 `content`（上限 `256KB`），或由 LuCI 上传至 `/tmp/nimbus-upload.json` 后传 `from_upload: true`（校验为普通文件，拒绝符号链接）。
+### 3.4 `profile_save`（写，异步非阻塞派发）
+保存或导入原始 JSON 文件。支持直接传文本 `content`（上限 `256KB`），或由 LuCI 上传至 `/tmp/nimbus-upload.json` 后传 `from_upload: true`（校验为普通文件，拒绝符号链接，体积上限 `10 MiB`）。
 
 - **请求**：
 ```json
@@ -482,7 +482,7 @@
 ```
 > `"standard"` 预设每次调用均由服务端生成新的 32 位随机 hex API `secret`；非法 `preset` 返回 `E_INVALID_ARG`。
 
-### 3.10 `composer_create`（写）
+### 3.10 `composer_create`（写，异步非阻塞派发）
 新建一套 `config composer` 实例（创建 UCI Section 并原子写入 `/etc/nimbus/composers/<filename>`，权限 `0600`）。支持从预设（`init_mode: "standard"` 会自动生成 32 位随机 hex `services[0].secret`）、空白画布、克隆已有编排、导入已有订阅/本地文件或原始 JSON 初始化；显式 `filename` 若与磁盘未登记文件冲突则返回 `E_CONFLICT`（自动生成文件名时跳过已有磁盘文件）。
 
 - **请求**：
@@ -572,7 +572,7 @@
 ```
 
 ### 3.13 `composer_save`（写，异步非阻塞派发）
-校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 时先走 Stage A + Stage B 校验（内核存在时同步执行 `sing-box check`，无内核时仅跳过二进制检查并返回 `checked: false`）；规范化 JSON 文本内容与磁盘一致时不写盘；仅当 `reload == true` 且 `section_id == global.active_profile` 且服务处于 `running`、`lockdown` 或 `waiting` 态时触发平滑重载（触发重载时响应附带重载后的 `state`）。
+校验并原子保存指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（权限 `0600`，`composer` 序列化后体积上限 `256KB`）；支持同步更新 UCI 显示名 `name`；当 `validate != false` 时先走 Stage A + Stage B 校验（内核存在时同步执行 `sing-box check`，无内核时仅跳过二进制检查并返回 `checked: false`）；规范化 JSON 文本内容与磁盘一致时不写盘；仅当 `reload == true`、`global.enabled == '1'`、`section_id == global.active_profile` 且服务处于 `running`、`lockdown` 或 `waiting` 态时触发平滑重载（触发重载时响应附带重载后的 `state`；`reload_required` 同样要求 `global.enabled == '1'`）。
 
 - **请求**：`{ "section_id": "main_composer", "name": "Main Composer", "composer": { ... }, "composer_json": "", "validate": true, "reload": false }`
 > 请求支持传入 `composer` 对象或 `composer_json`（JSON 字符串，上限 `256KB`）；优先解析 `composer_json`，确保 RFC 7396 `null` 字段完整穿透 OpenWrt `rpcd` `blobmsg`；响应亦按需附带规范化后的 `composer_json` 字符串。
@@ -814,6 +814,8 @@
   "ok": true,
   "filename": "custom_direct.txt",
   "format": "ip",
+  "changed": true,
+  "size_bytes": 42,
   "v4_count": 1,
   "v6_count": 1,
   "domain_count": 0,
@@ -828,6 +830,7 @@
   "ok": false,
   "code": "E_VALIDATE_FAILED",
   "error": "invalid entries found",
+  "invalid_count": 1,
   "invalid_lines": [
     { "line": 4, "text": "1.2.3.999/24", "reason": "invalid IPv4/CIDR" }
   ]
@@ -985,7 +988,7 @@
 - **双槽位（`channel: "all"`）响应**：`{ "ok": true, "channels": { "stable": { ... }, "prerelease": { ... } } }`（单侧无匹配或查询失败时对应子对象携带 `ok: false, code, error`；双侧均因网络失败时顶层返回 `ok: false`）。
 
 ### 5.3 `core_install`（写，异步触发）
-向托管槽位触发后台内核安装/升级任务（脱离主请求不残留僵尸进程，仅写入 `core.bin_dir/sing-box-{stable,prerelease}`，绝不修改系统内核），立即返回，进度由 `core_task_status` 轮询。仅当最终写入的托管槽位路径正是当前 `core.active_bin` 且更新前服务处于 `running` 态时自动重载服务；更新非激活槽位不触发重载。
+向托管槽位触发后台内核安装/升级任务（脱离主请求不残留僵尸进程，仅写入 `core.bin_dir/sing-box-{stable,prerelease}`，绝不修改系统内核），立即返回，进度由 `core_task_status` 轮询。仅当最终写入的托管槽位路径正是当前 `core.active_bin` 且更新前服务处于 `running` 或 `waiting` 态时自动重载服务；更新非激活槽位不触发重载。
 
 - **请求**：
 ```json

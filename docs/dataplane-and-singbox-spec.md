@@ -528,7 +528,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
        - **实际启动/重载（`validate_only != true`）**：先以保留 `type: "local"` 的配置执行 `sing-box check` 确认配置本身无语法或结构错误（若配置有误则立即报错进入 Fail Handler）；校验通过后返回 `code: "E_WAIT_UPSTREAM"`、`waiting_upstream: true`，由 `supervisor.uc` 切入事件驱动 `waiting` 状态（退出码 `12`），待 `hotplug` 检测到上游 DNS 就绪后自动拉起。
 
 #### Step 5：Fake-IP 网段探测与 `cache_file` 路径规范化
-- 遍历 `cfg.dns.servers`（现代 `sing-box` 1.12+ 规范格式），筛选 `type == "fakeip"` 的条目，收集 `inet4_range` 与 `inet6_range`，校验格式合法后输出至 `fakeip.ipv4` / `fakeip.ipv6`，交由 `nft_manager.uc` 写入 `fakeip_v4` / `fakeip_v6` Set。
+- 遍历 `cfg.dns.servers`（现代 `sing-box` 1.12+ 规范格式），筛选 `type == "fakeip"` 的条目，收集 `inet4_range` 与 `inet6_range`，校验格式合法后输出至 `fakeip.ipv4` / `fakeip.ipv6`，交由 `nft_builder.uc` 写入 `fakeip_v4` / `fakeip_v6` Set。
 - 当 `cfg.experimental.cache_file.enabled === true` 时：若 `path` 未设置或为非绝对路径，统一规范化为 `"cache.db"`（对应 `-D /var/run/nimbus` 下的 `/var/run/nimbus/cache.db`；原相对路径非空且不为 `"cache.db"` 时写入 `warning`）；若用户显式指定绝对路径（以 `/` 开头），仅裁剪首尾空白并原样保留。
 
 #### Step 6：双 API 与 Dashboard 自动探测

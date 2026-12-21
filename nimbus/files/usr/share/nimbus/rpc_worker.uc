@@ -35,14 +35,40 @@ const OPS = {
 		};
 	},
 	access_status: (a) => am.get_access_status(null, a.opts || {}),
-	validate_local_list: (a) => lu.validate_local_list_file(a.path, a),
+	list_source_save: (a) => {
+		if (a.need_local_validate === true) {
+			let vres = lu.validate_local_list_file(a.validate_args?.path, a.validate_args || {});
+			if (!vres || vres.ok !== true) {
+				return {
+					ok: false,
+					code: vres?.code || common.ERR_VALIDATE_FAILED,
+					error: vres?.error || 'existing local list file is incompatible with selected format',
+					...(vres?.invalid_lines ? { invalid_lines: vres.invalid_lines } : {})
+				};
+			}
+		}
+		let c_res = am.commit_list_source_save(a.plan, a.dom_opts || {});
+		if (!c_res || !c_res.ok)
+			return c_res || common.fail(common.ERR_INTERNAL, 'failed to commit list_source');
+		let rl = am.reload_access_control(null, { ...(a.reload_opts || {}), skip_lock: true });
+		if (!rl || rl.ok === false)
+			return common.fail(rl?.code || common.ERR_INTERNAL, rl?.error || 'failed to reload access control');
+		return {
+			ok: true,
+			section_id: a.plan?.target_id,
+			hot_reloaded: (rl.hot_reloaded === true),
+			dns_reloaded: (rl.dns_reloaded === true),
+			warnings: rl.warnings || []
+		};
+	},
 	list_save_and_reload: (a) => lu.save_local_list_and_sync(a.filename, a.content, a),
-	profile_check: (a) => pu.validate_staged_profile(a.raw_path, a),
+	profile_save: (a) => pu.save_profile_content(a.filename, a.args, a.opts),
 	profile_preview: (a) => pu.preview_profile(a.profile_path, a),
 	composer_list: (a) => cc.list_composers(a.uci, {
 		composers_dir: a.composers_dir,
 		profiles_dir: a.profiles_dir
 	}),
+	composer_create: (a) => cc.create_composer(a.args, a.opts),
 	composer_nodes: (a) => cc.query_nodes(a.uci, a.qopts),
 	composer_import_profile: (a) => cc.import_from_profile_file(a.profile_path, a.filename),
 	composer_preview: (a) => cb.preview_composer(a),

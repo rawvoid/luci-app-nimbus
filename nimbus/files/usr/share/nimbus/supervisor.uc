@@ -25,9 +25,6 @@ const DEFAULT_KILL_GRACE_MS = 5000;
 const DEFAULT_WAIT_EXIT_MS = 6000;
 const LOCK_TIMEOUT_MS = 5000;
 const LOCK_STOP_TIMEOUT_MS = 10000;
-const LOCK_EXIT_CODE = 11;
-const WAIT_UPSTREAM_EXIT_CODE = 12;
-const PRESERVE_LIVE_FAIL_EXIT_CODE = 13;
 const CACHE_SPACE_RESERVE_BYTES = 524288;
 
 const env_int = rctx.env_int;
@@ -209,12 +206,12 @@ function maybe_restore_dns(paths) {
 }
 
 function default_access_summary(uci_cfg, prev_access) {
-	let acc_cfg = ac.parse_access_config(uci_cfg);
+	let acc_pol = ac.parse_access_policy(uci_cfg);
 
 	return {
-		enabled: acc_cfg.enabled,
-		default_policy: acc_cfg.default_policy,
-		lan_device_mode: acc_cfg.lan_device_mode,
+		enabled: acc_pol.enabled,
+		default_policy: acc_pol.default_policy,
+		lan_device_mode: acc_pol.lan_device_mode,
 		rule_count: prev_access?.rule_count ?? 0,
 		device_count: prev_access?.device_count ?? 0,
 		source_count: prev_access?.source_count ?? 0,
@@ -594,7 +591,7 @@ function record_preserved_live_error(reason, paths, old_state) {
 		updated_at: time()
 	};
 	state_store.write(next_state, paths.state_file);
-	return PRESERVE_LIVE_FAIL_EXIT_CODE;
+	return common.EXIT_PRESERVE_LIVE_FAIL;
 }
 
 function cmd_boot_guard(paths) {
@@ -643,14 +640,14 @@ function cmd_prepare_start(paths, mode) {
 	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
 	if (!lock_fh) {
 		common.log_msg('error', 'failed to acquire lock for service preparation', paths.log_file);
-		return is_live_transition ? LOCK_EXIT_CODE : 1;
+		return is_live_transition ? common.EXIT_LOCKED : 1;
 	}
 
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
 	let old_state = state_store.read(paths.state_file) || {};
 	if (is_reload && getenv('NIMBUS_HOTPLUG_WAKEUP') == '1' && old_state.state != 'waiting') {
 		common.release_lock(lock_fh);
-		return 10;
+		return common.EXIT_SKIP_RESTART;
 	}
 
 	let has_healthy_live = (is_live_transition && old_state.state == 'running' && common.is_pid_alive(paths.pid_file));
@@ -729,7 +726,7 @@ function cmd_prepare_start(paths, mode) {
 			if (state_store.read(paths.state_file)?.state != 'waiting')
 				enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition, net_ctx);
 			common.release_lock(lock_fh);
-			return WAIT_UPSTREAM_EXIT_CODE;
+			return common.EXIT_WAIT_UPSTREAM;
 		}
 		let err_msg = bres.error || 'configuration validation failed';
 		let rc = has_healthy_live
@@ -916,7 +913,7 @@ function cmd_prepare_start(paths, mode) {
 	}
 
 	common.release_lock(lock_fh);
-	return skip_restart ? 10 : 0;
+	return skip_restart ? common.EXIT_SKIP_RESTART : 0;
 }
 
 function cmd_stop(paths) {

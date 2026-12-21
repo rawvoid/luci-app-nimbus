@@ -82,6 +82,11 @@ const ERR_DISK_SPACE = 'E_DISK_SPACE';
 const ERR_WAIT_UPSTREAM = 'E_WAIT_UPSTREAM';
 const ERR_INTERNAL = 'E_INTERNAL';
 
+const EXIT_SKIP_RESTART = 10;
+const EXIT_LOCKED = 11;
+const EXIT_WAIT_UPSTREAM = 12;
+const EXIT_PRESERVE_LIVE_FAIL = 13;
+
 const RESERVED_V4 = [
 	'0.0.0.0/8',
 	'10.0.0.0/8',
@@ -387,6 +392,95 @@ function uci_get_all(package_name, confdir, savedir) {
 	let data = cur.get_all(pkg);
 	cur.unload(pkg);
 	return (type(data) == 'object') ? data : {};
+}
+
+function to_bool(val, fallback) {
+	if (val === true || val === '1' || val === 1)
+		return true;
+	if (val === false || val === '0' || val === 0)
+		return false;
+	return fallback;
+}
+
+function to_uci_bool(val, fallback) {
+	return to_bool(val, fallback) ? '1' : '0';
+}
+
+function is_valid_section_id(id) {
+	return (type(id) == 'string' && match(id, /^[A-Za-z0-9_]+$/) != null);
+}
+
+function is_http_url(url) {
+	return (type(url) == 'string' && match(trim(url), /^https?:\/\/[^ \t\r\n]+$/) != null);
+}
+
+function parse_int_range(val, min_v, max_v) {
+	let n = null;
+	if (type(val) == 'int') {
+		n = val;
+	} else if (type(val) == 'string' && match(trim(val), /^[0-9]+$/)) {
+		n = int(trim(val), 10);
+		if (isnan(n))
+			n = null;
+	}
+	if (n == null || n < min_v || n > max_v)
+		return null;
+	return n;
+}
+
+function make_unique_section_id(uci_cfg, preferred, prefix) {
+	let base = lc(replace(trim('' + (preferred || '')), /\.[^.]+$/, ''));
+	base = replace(base, /[^a-z0-9_]+/g, '_');
+	base = replace(base, /^_+|_+$/g, '');
+	if (length(base) == 0)
+		base = prefix;
+	if (!match(base, /^[a-z_]/))
+		base = prefix + '_' + base;
+
+	let cand = base;
+	let seq = 2;
+	while (exists(uci_cfg, cand)) {
+		cand = sprintf('%s_%d', base, seq);
+		seq++;
+	}
+	return cand;
+}
+
+function uci_commit(mutate_fn, opts) {
+	let options = opts || {};
+	let pkg = options.package || 'nimbus';
+	if (options.uci_confdir) {
+		ensure_dir(options.uci_confdir, 0755);
+		let pkg_file = options.uci_confdir + '/' + pkg;
+		if (!fs.stat(pkg_file))
+			atomic_write(pkg_file, '', 0644);
+	}
+	if (options.uci_savedir)
+		ensure_dir(options.uci_savedir, 0755);
+
+	let cur = (options.uci_confdir || options.uci_savedir)
+		? uci.cursor(options.uci_confdir, options.uci_savedir)
+		: uci.cursor();
+	if (!cur)
+		return fail(ERR_INTERNAL, 'failed to open UCI cursor');
+
+	let mres = null;
+	try {
+		mres = mutate_fn(cur);
+	} catch (e) {
+		cur.unload(pkg);
+		return fail(ERR_INTERNAL, '' + (e?.message || e));
+	}
+	if (type(mres) == 'object' && mres.ok === false) {
+		cur.unload(pkg);
+		return mres;
+	}
+
+	let committed = cur.commit(pkg);
+	cur.unload(pkg);
+	if (!committed)
+		return fail(ERR_INTERNAL, options.error || 'failed to commit UCI changes');
+	return { ok: true };
 }
 
 function collect_ordered_sections(uci_cfg, sec_type) {
@@ -1569,6 +1663,10 @@ export {
 	ERR_DISK_SPACE,
 	ERR_WAIT_UPSTREAM,
 	ERR_INTERNAL,
+	EXIT_SKIP_RESTART,
+	EXIT_LOCKED,
+	EXIT_WAIT_UPSTREAM,
+	EXIT_PRESERVE_LIVE_FAIL,
 	RESERVED_V4,
 	SOURCE_RESERVED_V4,
 	RESERVED_V6,
@@ -1595,6 +1693,13 @@ export {
 	run_path,
 	resolve_lock_path,
 	uci_get_all,
+	to_bool,
+	to_uci_bool,
+	is_valid_section_id,
+	is_http_url,
+	parse_int_range,
+	make_unique_section_id,
+	uci_commit,
 	collect_ordered_sections,
 	split_tokens,
 	is_valid_domain_name,

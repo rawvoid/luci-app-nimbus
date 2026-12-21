@@ -563,10 +563,101 @@ function sync_cron(uci_cfg, opts) {
 	return common.sync_built_cron(b, options);
 }
 
+function validate_local_list_file(path, opts) {
+	let options = opts || {};
+	let lst = fs.lstat(path);
+	if (!lst)
+		return { ok: true };
+	if (lst.type != 'file')
+		return common.fail(common.ERR_INVALID_ARG, 'local list path must be a regular file');
+
+	let raw = fs.readfile(path);
+	if (type(raw) != 'string')
+		return common.fail(common.ERR_INTERNAL, 'failed to read local list file');
+	if (length(trim(raw)) == 0)
+		return { ok: true };
+
+	let vchk = ac.parse_list_content(raw, {
+		format: options.format,
+		family: options.family,
+		strict: true
+	});
+	if (!vchk.ok) {
+		return {
+			ok: false,
+			code: common.ERR_VALIDATE_FAILED,
+			error: sprintf('existing file "%s" contains entries incompatible with format "%s"', options.filename || '', options.format || 'ip'),
+			invalid_lines: vchk.invalid_lines
+		};
+	}
+	return { ok: true };
+}
+
+function save_local_list_and_sync(filename, content, opts) {
+	let options = opts || {};
+	let wopts = options.opts || {};
+	let sv = save_local_list(filename, content, {
+		...wopts,
+		source_id: options.source_id,
+		format: options.format,
+		family: options.family,
+		from_upload: (options.from_upload === true),
+		upload_path: options.upload_path,
+		skip_reload: true,
+		include_parsed: true
+	});
+	if (!sv.ok)
+		return sv;
+
+	let hot_reloaded = false;
+	let dns_reloaded = false;
+	let warnings = [];
+	let preparsed = options.source_id ? { [options.source_id]: sv._parsed } : null;
+
+	if (sv.changed) {
+		if (options.is_referenced === true) {
+			let rl = am.reload_access_control(null, {
+				...wopts,
+				skip_lock: true,
+				ip_sets_only: (sv.format == 'ip'),
+				preparsed_sources: preparsed
+			});
+			if (!rl.ok)
+				return rl;
+			hot_reloaded = (rl.hot_reloaded === true);
+			dns_reloaded = (rl.dns_reloaded === true);
+			warnings = rl.warnings || [];
+		} else {
+			am.collect_access_model(null, {
+				...wopts,
+				need_entries: false,
+				write_cache: true,
+				preparsed_sources: preparsed
+			});
+		}
+	}
+
+	return {
+		ok: true,
+		filename: sv.filename,
+		format: sv.format,
+		changed: sv.changed,
+		size_bytes: sv.size_bytes,
+		v4_count: sv.v4_count,
+		v6_count: sv.v6_count,
+		domain_count: sv.domain_count,
+		hot_reloaded: hot_reloaded,
+		dns_reloaded: dns_reloaded,
+		warnings: warnings
+	};
+}
+
 export {
 	CRON_TAG,
 	DEFAULT_CRON_EXPR,
+	validate_local_list_file,
 	save_local_list,
+	save_local_list_and_sync,
 	update_lists,
 	is_valid_cron_expr,
 	build_cron_line,

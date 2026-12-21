@@ -199,7 +199,11 @@ check(type(menu_doc?.['admin/services/nimbus']) == 'object', 'menu.d JSON is val
 let acl_read = acl_doc['luci-app-nimbus']?.read?.ubus?.['luci.nimbus'] || [];
 let acl_write = acl_doc['luci-app-nimbus']?.write?.ubus?.['luci.nimbus'] || [];
 check(length(acl_read) == 15 && length(acl_write) == 25, 'acl.d splits 15 read + 25 write methods');
-check(length(keys(rpc)) == 40, 'luci.nimbus exposes exact 40 methods');
+check(exists(rpc, '_defer_noop') && index(acl_read, '_defer_noop') < 0 && index(acl_write, '_defer_noop') < 0,
+	'internal _defer_noop exists and is excluded from LuCI ACL');
+let noop_res = rpc._defer_noop.call({ args: {} });
+check(type(noop_res) == 'object' && length(keys(noop_res)) == 0, '_defer_noop returns empty object');
+check(length(keys(rpc)) == 41, 'luci.nimbus exposes exact 40 public methods plus internal _defer_noop');
 
 for (let m in expected_read) {
 	check(index(acl_read, m) >= 0 && index(acl_write, m) < 0, sprintf('acl.d places "%s" strictly in read', m));

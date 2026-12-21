@@ -2302,6 +2302,208 @@ function list_composers(uci_cfg, opts) {
 	};
 }
 
+function find_composer_by_filename(uci_cfg, filename, skip_id) {
+	for (let k, sec in (uci_cfg || {})) {
+		if (type(sec) != 'object' || sec['.type'] != 'composer')
+			continue;
+		let id = sec['.name'] || k;
+		if (skip_id && id == skip_id)
+			continue;
+		if (sec.filename == filename)
+			return { id: id, section: sec };
+	}
+	return null;
+}
+
+function generate_api_secret() {
+	let raw = fs.readfile('/proc/sys/kernel/random/uuid');
+	if (type(raw) != 'string')
+		return null;
+	let hex = replace(trim(raw), /-/g, '');
+	return (length(hex) == 32 && match(hex, /^[0-9a-f]+$/) != null) ? hex : null;
+}
+
+function make_unique_composer_filename(uci_cfg, preferred, composers_dir) {
+	let base = lc(replace(trim('' + (preferred || '')), /\.[^.]+$/, ''));
+	base = replace(base, /[^a-z0-9_.-]+/g, '_');
+	base = replace(base, /^[._-]+|[._-]+$/g, '');
+	if (length(base) == 0)
+		base = 'composer';
+
+	let cand = base + '.json';
+	let seq = 2;
+	while (!common.is_valid_profile_filename(cand) ||
+		find_composer_by_filename(uci_cfg, cand, null) ||
+		(composers_dir && fs.lstat(composers_dir + '/' + cand) != null)) {
+		cand = sprintf('%s_%d.json', base, seq);
+		seq++;
+	}
+	return cand;
+}
+
+function import_from_profile_file(profile_path, filename) {
+	let st = (type(profile_path) == 'string') ? fs.lstat(profile_path) : null;
+	if (!st)
+		return fail(common.ERR_NOT_FOUND, sprintf('profile file not found: %s', '' + (filename || '')));
+	if (st.type != 'file')
+		return fail(common.ERR_INVALID_ARG, 'profile path must be a regular file');
+
+	let content = fs.readfile(profile_path);
+	if (type(content) != 'string')
+		return fail(common.ERR_INTERNAL, 'failed to read profile file');
+
+	let imp = import_from_singbox(content);
+	if (!imp || !imp.ok)
+		return imp || fail(common.ERR_VALIDATE_FAILED, 'failed to import sing-box configuration');
+
+	return {
+		ok: true,
+		composer: imp.composer,
+		composer_json: sprintf('%.2J\n', imp.composer),
+		warnings: imp.warnings || []
+	};
+}
+
+function create_composer(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+	let composers_dir = options.composers_dir || common.COMPOSERS_DIR;
+	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
+	let name = trim('' + (a.name || ''));
+	if (length(name) == 0)
+		return fail(common.ERR_INVALID_ARG, 'composer name is required');
+
+	let init_mode = trim('' + (a.init_mode || 'standard'));
+	if (index([ 'standard', 'blank', 'clone', 'import_profile', 'import_json' ], init_mode) < 0)
+		return fail(common.ERR_INVALID_ARG, 'init_mode must be standard, blank, clone, import_profile, or import_json');
+
+	let raw_fname = (type(a.filename) == 'string') ? trim(a.filename) : '';
+	if (length(raw_fname) > 0 && !common.is_valid_profile_filename(raw_fname))
+		return fail(common.ERR_INVALID_ARG, sprintf('invalid composer filename: %s', raw_fname));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let filename = (length(raw_fname) > 0) ? raw_fname : make_unique_composer_filename(uci_cfg, name, composers_dir);
+
+	let dup = find_composer_by_filename(uci_cfg, filename, null);
+	if (dup)
+		return fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by composer "%s"', filename, dup.id));
+	if (fs.lstat(composers_dir + '/' + filename) != null)
+		return fail(common.ERR_CONFLICT, sprintf('composer file "%s" already exists on disk', filename));
+
+	let initial_comp = null;
+	let warnings = [];
+
+	if (init_mode == 'blank') {
+		initial_comp = create_empty_composer();
+	} else if (init_mode == 'standard') {
+		initial_comp = create_standard_preset();
+		let api_svc = initial_comp?.override?.services?.[0];
+		if (type(api_svc) == 'object' && api_svc.type == 'api' && !api_svc.secret) {
+			let sec = generate_api_secret();
+			if (sec)
+				api_svc.secret = sec;
+		}
+	} else if (init_mode == 'clone') {
+		let src_id = (type(a.clone_from) == 'string') ? trim(a.clone_from) : '';
+		if (!common.is_valid_section_id(src_id))
+			return fail(common.ERR_INVALID_ARG, sprintf('invalid clone_from section_id: %s', '' + a.clone_from));
+		let src_res = resolve_composer_path(uci_cfg, src_id, composers_dir);
+		if (!src_res.ok)
+			return src_res;
+		let lf = load_composer_file(src_res.path);
+		if (!lf.ok)
+			return fail(lf.code, lf.error);
+		initial_comp = deep_clone(lf.composer);
+	} else if (init_mode == 'import_profile') {
+		let pid = (type(a.import_profile_id) == 'string') ? trim(a.import_profile_id) : '';
+		if (!common.is_valid_section_id(pid))
+			return fail(common.ERR_INVALID_ARG, sprintf('invalid import_profile_id: %s', '' + a.import_profile_id));
+		let psec = uci_cfg?.[pid];
+		if (type(psec) != 'object' || psec['.type'] != 'profile')
+			return fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', pid));
+		if (!common.is_valid_profile_filename(psec.filename))
+			return fail(common.ERR_INVALID_ARG, sprintf('invalid profile filename: %s', '' + psec.filename));
+		let imp = import_from_profile_file(profiles_dir + '/' + psec.filename, psec.filename);
+		if (!imp || !imp.ok)
+			return imp || fail(common.ERR_VALIDATE_FAILED, 'failed to import sing-box profile');
+		initial_comp = imp.composer;
+		warnings = imp.warnings || [];
+	} else if (init_mode == 'import_json') {
+		if (type(a.content) != 'string' || length(trim(a.content)) == 0)
+			return fail(common.ERR_INVALID_ARG, 'content is required when init_mode is import_json');
+		if (length(a.content) > common.MAX_DIRECT_TEXT_BYTES) {
+			return fail(common.ERR_INVALID_ARG,
+				sprintf('content exceeds %d bytes direct transfer limit', common.MAX_DIRECT_TEXT_BYTES));
+		}
+		let imp = import_from_singbox(a.content);
+		if (!imp || !imp.ok)
+			return imp || fail(common.ERR_VALIDATE_FAILED, 'failed to import sing-box JSON');
+		initial_comp = imp.composer;
+		warnings = imp.warnings || [];
+	}
+
+	let target_id = common.make_unique_section_id(uci_cfg, filename || name, 'composer');
+	let target_path = composers_dir + '/' + filename;
+
+	let sv = save_composer(initial_comp, target_path);
+	if (!sv || !sv.ok)
+		return sv || fail(common.ERR_INTERNAL, 'failed to write composer file');
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.set('nimbus', target_id, 'composer');
+		cur.set('nimbus', target_id, 'name', name);
+		cur.set('nimbus', target_id, 'filename', filename);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit composer metadata'
+	});
+	if (!uci_res.ok) {
+		fs.unlink(target_path);
+		return uci_res;
+	}
+
+	return {
+		ok: true,
+		section_id: target_id,
+		name: name,
+		filename: filename,
+		warnings: warnings
+	};
+}
+
+function delete_composer(section_id, opts) {
+	let options = opts || {};
+	let composers_dir = options.composers_dir || common.COMPOSERS_DIR;
+	if (!common.is_valid_section_id(section_id))
+		return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + section_id));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let sec = uci_cfg?.[section_id];
+	if (type(sec) != 'object' || sec['.type'] != 'composer')
+		return fail(common.ERR_NOT_FOUND, sprintf('composer section "%s" not found', section_id));
+
+	if (uci_cfg?.global?.active_profile == section_id)
+		return fail(common.ERR_CONFLICT, sprintf('cannot delete active composer "%s"', section_id));
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.delete('nimbus', section_id);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to delete composer section'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	let fname = sec.filename;
+	let fresh_uci = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	if (common.is_valid_profile_filename(fname) && !find_composer_by_filename(fresh_uci, fname, null))
+		fs.unlink(composers_dir + '/' + fname);
+
+	return { ok: true, section_id: section_id };
+}
+
 export {
 	SCHEMA_VERSION,
 	DEFAULT_EXCLUDE_TYPES,
@@ -2321,6 +2523,10 @@ export {
 	get_enabled_node_sets_for_profile,
 	resolve_composer_path,
 	find_composers_using_profile,
+	generate_api_secret,
+	import_from_profile_file,
+	create_composer,
+	delete_composer,
 	list_composers,
 	compose,
 	query_nodes,

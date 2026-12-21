@@ -1,7 +1,6 @@
 'use strict';
 
 import * as fs from 'fs';
-import * as uci from 'uci';
 import * as ubus from 'ubus';
 import * as uloop from 'uloop';
 import * as common from 'nimbus.common';
@@ -33,99 +32,21 @@ function get_cfg() {
 }
 
 const fail = common.fail;
-
-function to_bool(val, fallback) {
-	if (val === true || val === '1' || val === 1)
-		return true;
-	if (val === false || val === '0' || val === 0)
-		return false;
-	return fallback;
-}
-
-function to_uci_bool(val, fallback) {
-	return to_bool(val, fallback) ? '1' : '0';
-}
-
-function is_valid_section_id(id) {
-	return (type(id) == 'string' && match(id, /^[A-Za-z0-9_]+$/) != null);
-}
-
-function is_http_url(url) {
-	return (type(url) == 'string' && match(trim(url), /^https?:\/\/[^ \t\r\n]+$/) != null);
-}
-
-function parse_int_range(val, min_v, max_v) {
-	let n = null;
-	if (type(val) == 'int') {
-		n = val;
-	} else if (type(val) == 'string' && match(trim(val), /^[0-9]+$/)) {
-		n = int(trim(val), 10);
-		if (common.isnan(n))
-			n = null;
-	}
-	if (n == null || n < min_v || n > max_v)
-		return null;
-	return n;
-}
-
-function make_unique_section_id(uci_cfg, preferred, prefix) {
-	let base = lc(replace(trim('' + (preferred || '')), /\.[^.]+$/, ''));
-	base = replace(base, /[^a-z0-9_]+/g, '_');
-	base = replace(base, /^_+|_+$/g, '');
-	if (length(base) == 0)
-		base = prefix;
-	if (!match(base, /^[a-z_]/))
-		base = prefix + '_' + base;
-
-	let cand = base;
-	let seq = 2;
-	while (exists(uci_cfg, cand)) {
-		cand = sprintf('%s_%d', base, seq);
-		seq++;
-	}
-	return cand;
-}
-
-function open_uci(cfg) {
-	if (cfg.uci_confdir) {
-		common.ensure_dir(cfg.uci_confdir, 0755);
-		let nimbus_file = cfg.uci_confdir + '/nimbus';
-		if (!fs.stat(nimbus_file))
-			common.atomic_write(nimbus_file, '', 0644);
-	}
-	if (cfg.uci_savedir)
-		common.ensure_dir(cfg.uci_savedir, 0755);
-	return (cfg.uci_confdir || cfg.uci_savedir)
-		? uci.cursor(cfg.uci_confdir, cfg.uci_savedir)
-		: uci.cursor();
-}
+const to_bool = common.to_bool;
+const is_valid_section_id = common.is_valid_section_id;
+const is_http_url = common.is_http_url;
+const parse_int_range = common.parse_int_range;
 
 function read_uci(cfg) {
 	return common.uci_get_all('nimbus', cfg.uci_confdir, cfg.uci_savedir);
 }
 
-function with_uci_commit(cfg, mutate_fn, commit_err_msg) {
-	let cur = open_uci(cfg);
-	if (!cur)
-		return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
-
-	let mres = null;
-	try {
-		mres = mutate_fn(cur);
-	} catch (e) {
-		cur.unload('nimbus');
-		return fail(common.ERR_INTERNAL, '' + (e?.message || e));
-	}
-	if (type(mres) == 'object' && mres.ok === false) {
-		cur.unload('nimbus');
-		return mres;
-	}
-
-	let committed = cur.commit('nimbus');
-	cur.unload('nimbus');
-	if (!committed)
-		return fail(common.ERR_INTERNAL, commit_err_msg || 'failed to commit UCI changes');
-	return { ok: true };
+function commit_uci(cfg, mutate_fn, commit_err_msg) {
+	return common.uci_commit(mutate_fn, {
+		uci_confdir: cfg.uci_confdir,
+		uci_savedir: cfg.uci_savedir,
+		error: commit_err_msg
+	});
 }
 
 const build_worker_opts = rctx.to_worker_opts;
@@ -198,16 +119,19 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 	}
 
 	if (!cfg.disable_ubus) {
+		// rpcd-mod-ucode (rpcd/ucode.c) only treats ubus.deferred returned from conn.defer()
+		// as an async response token; target the zero-side-effect _defer_noop method so async RPCs
+		// do not perform extraneous disk reads.
 		let conn = get_ubus_conn(cfg);
 		if (conn) {
-			job.defer = conn.defer('luci.nimbus', 'core_task_status', {}, () => {
+			job.defer = conn.defer('luci.nimbus', '_defer_noop', {}, () => {
 				job.defer = null;
 			});
 			if (!job.defer) {
 				disconnect_ubus();
 				conn = get_ubus_conn(cfg);
 				if (conn) {
-					job.defer = conn.defer('luci.nimbus', 'core_task_status', {}, () => {
+					job.defer = conn.defer('luci.nimbus', '_defer_noop', {}, () => {
 						job.defer = null;
 					});
 				}
@@ -347,7 +271,11 @@ function spawn_subworker(cfg, op, worker_args, on_done) {
 			let res = common.read_json(out_path);
 			fs.unlink(args_path);
 			fs.unlink(out_path);
-			on_done(res, rc);
+			try {
+				on_done(res, rc);
+			} catch (e) {
+				common.log_msg('warn', sprintf('subworker callback error for %s: %s', op, '' + (e?.message || e)), cfg.log_file);
+			}
 		}
 	);
 	if (!job.proc) {
@@ -374,7 +302,7 @@ function normalize_state_name(raw) {
 
 function format_init_action_error(st_after, action, rc, extra) {
 	let next_state = normalize_state_name(st_after?.state);
-	if (rc == 11)
+	if (rc == common.EXIT_LOCKED)
 		return fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress', extra);
 	if (rc != 0 || (action != 'stop' && next_state == 'lockdown')) {
 		return fail(
@@ -384,34 +312,6 @@ function format_init_action_error(st_after, action, rc, extra) {
 		);
 	}
 	return null;
-}
-
-function spawn_init_reload_reply(cfg, reply_once, ok_payload, make_err_extra) {
-	let jid = ++job_seq;
-	let job = { proc: null };
-	active_jobs[jid] = job;
-	job.proc = uloop.process(cfg.init_script, [ 'reload' ], build_child_env(cfg), (rc) => {
-		delete active_jobs[jid];
-		in_flight_write = false;
-		try {
-			let st_after = state_store.read(cfg.state_file) || {};
-			let next_state = normalize_state_name(st_after.state);
-			let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
-			let err = format_init_action_error(st_after, 'reload', rc, extra);
-			if (err) {
-				reply_once(err);
-				return;
-			}
-			reply_once({ ...ok_payload, state: next_state });
-		} catch (e) {
-			reply_once(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
-		}
-	});
-	if (!job.proc) {
-		delete active_jobs[jid];
-		in_flight_write = false;
-		reply_once(fail(common.ERR_INTERNAL, 'failed to spawn service reload'));
-	}
 }
 
 function is_core_task_installing(cfg) {
@@ -434,31 +334,136 @@ function with_write_lock(cfg, fn) {
 	if (!lock_fh)
 		return fail(common.ERR_LOCKED, 'nimbus lock is busy');
 
-	let released = false;
-	function release_once() {
-		if (!released) {
-			released = true;
+	let lock_released = false;
+	let write_active = false;
+
+	function release_file_lock() {
+		if (!lock_released) {
+			lock_released = true;
 			common.release_lock(lock_fh);
 		}
 	}
 
+	function finish() {
+		if (write_active) {
+			write_active = false;
+			in_flight_write = false;
+		}
+		release_file_lock();
+	}
+
+	function activate() {
+		write_active = true;
+		in_flight_write = true;
+	}
+
+	function handoff_init_reload(reply_once, ok_payload, make_err_extra) {
+		release_file_lock();
+		let jid = ++job_seq;
+		let job = { proc: null };
+		active_jobs[jid] = job;
+		job.proc = uloop.process(cfg.init_script, [ 'reload' ], build_child_env(cfg), (rc) => {
+			delete active_jobs[jid];
+			finish();
+			try {
+				let st_after = state_store.read(cfg.state_file) || {};
+				let next_state = normalize_state_name(st_after.state);
+				let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
+				let err = format_init_action_error(st_after, 'reload', rc, extra);
+				if (err) {
+					reply_once(err);
+					return;
+				}
+				reply_once({ ...ok_payload, state: next_state });
+			} catch (e) {
+				reply_once(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
+			}
+		});
+		if (!job.proc) {
+			delete active_jobs[jid];
+			finish();
+			reply_once(fail(common.ERR_INTERNAL, 'failed to spawn service reload'));
+		}
+	}
+
+	let wlock = {
+		run_init: (req, argv, on_done) => {
+			activate();
+			release_file_lock();
+			return run_async(req, cfg, cfg.init_script, argv, (rc) => {
+				finish();
+				return on_done(rc);
+			}, finish);
+		},
+		run_worker: (req, op, worker_args, on_result, opts) => {
+			let on_finally = (type(opts?.on_finally) == 'function') ? opts.on_finally : null;
+			let done_once_flag = false;
+			let cleanup = () => {
+				if (!done_once_flag) {
+					done_once_flag = true;
+					if (on_finally) {
+						try {
+							on_finally();
+						} catch (e) {
+							common.log_msg('warn', sprintf('worker on_finally error for %s: %s', op, '' + (e?.message || e)), cfg.log_file);
+						}
+					}
+					finish();
+				}
+			};
+			activate();
+			if (opts?.release_before_spawn === true)
+				release_file_lock();
+			return run_ucode_worker(req, cfg, op, worker_args, (res, rc) => {
+				// Run on_result while nimbus.lock and in_flight_write are still held (e.g. profile_save finish_save).
+				let reply = on_result(res, rc);
+				cleanup();
+				return reply;
+			}, cleanup);
+		},
+		run_worker_manual: (req, op, worker_args, on_result, on_finally) => {
+			let cleanup_flag = false;
+			let cleanup = () => {
+				if (!cleanup_flag) {
+					cleanup_flag = true;
+					if (type(on_finally) == 'function') {
+						try {
+							on_finally();
+						} catch (e) {
+							common.log_msg('warn', sprintf('worker on_finally error for %s: %s', op, '' + (e?.message || e)), cfg.log_file);
+						}
+					}
+					finish();
+				}
+			};
+			activate();
+			return run_ucode_worker_manual(req, cfg, op, worker_args, (res, rc, reply_once) => {
+				let finish_reply = (obj) => {
+					cleanup();
+					reply_once(obj);
+				};
+				on_result(res, rc, finish_reply, (ok_payload, make_err_extra) => {
+					handoff_init_reload(reply_once, ok_payload, make_err_extra);
+				});
+			}, cleanup);
+		}
+	};
+
 	try {
-		let res = fn(release_once);
+		let res = fn(wlock);
 		if (type(res) == 'object' && exists(res, '__async_result')) {
 			let ar = res.__async_result;
 			if (!ar.started) {
-				in_flight_write = false;
-				release_once();
+				finish();
 				return ar.reply;
 			}
 			return ar.deferred;
 		}
 
-		release_once();
+		finish();
 		return res;
 	} catch (e) {
-		in_flight_write = false;
-		release_once();
+		finish();
 		return fail(common.ERR_INTERNAL, '' + (e?.message || e));
 	}
 }
@@ -635,12 +640,12 @@ function resolve_cached_nftset(cfg) {
 
 function format_access_summary(sa, nftset_bool, uci_cfg) {
 	let src = (type(sa) == 'object') ? sa : null;
-	let acc_cfg = ac.parse_access_config(uci_cfg);
+	let acc_pol = ac.parse_access_policy(uci_cfg);
 
 	return {
-		enabled: (src != null && type(src.enabled) == 'bool') ? src.enabled : acc_cfg.enabled,
-		default_policy: src?.default_policy || acc_cfg.default_policy,
-		lan_device_mode: src?.lan_device_mode || acc_cfg.lan_device_mode,
+		enabled: (src != null && type(src.enabled) == 'bool') ? src.enabled : acc_pol.enabled,
+		default_policy: src?.default_policy || acc_pol.default_policy,
+		lan_device_mode: src?.lan_device_mode || acc_pol.lan_device_mode,
 		rule_count: src?.rule_count ?? 0,
 		device_count: src?.device_count ?? 0,
 		source_count: src?.source_count ?? 0,
@@ -795,28 +800,18 @@ function read_validated_file(filename, validator, base_dir, kind_label) {
 	};
 }
 
-function reload_access_async(req, cfg, release_once, extra_opts, build_reply) {
+function reload_access_async(req, cfg, wlock, extra_opts, build_reply) {
 	let merged_opts = {
 		...build_worker_opts(cfg),
 		...(extra_opts || {}),
 		skip_lock: true
 	};
 
-	in_flight_write = true;
-	let ar = run_ucode_worker(req, cfg, 'reload_access',
-		{ opts: merged_opts },
-		(res) => {
-			in_flight_write = false;
-			release_once();
-			if (!res || res.ok === false)
-				return fail(res?.code || common.ERR_INTERNAL, res?.error || 'failed to reload access control');
-			return build_reply(res);
-		},
-		() => {
-			in_flight_write = false;
-			release_once();
-		}
-	);
+	let ar = wlock.run_worker(req, 'reload_access', { opts: merged_opts }, (res) => {
+		if (!res || res.ok === false)
+			return fail(res?.code || common.ERR_INTERNAL, res?.error || 'failed to reload access control');
+		return build_reply(res);
+	});
 	return { __async_result: ar };
 }
 
@@ -852,15 +847,11 @@ function dispatch_updater_rpc(req, cfg, kind) {
 	let fb_code = is_prof ? common.ERR_VALIDATE_FAILED : common.ERR_NETWORK;
 	let fb_msg = is_prof ? 'subscription update failed' : 'list source update failed';
 
-	return with_write_lock(cfg, (release_once) => {
-		in_flight_write = true;
-		release_once();
-
-		let ar = run_ucode_worker(req, cfg, op, {
+	return with_write_lock(cfg, (wlock) => {
+		let ar = wlock.run_worker(req, op, {
 			section_id: (length(section_id) > 0) ? section_id : null,
 			opts: build_worker_opts(cfg)
 		}, (res) => {
-			in_flight_write = false;
 			if (!res)
 				return fail(common.ERR_INTERNAL, sprintf('%s worker failed', op));
 			if (res.ok === false && !res.code) {
@@ -868,79 +859,9 @@ function dispatch_updater_rpc(req, cfg, kind) {
 				return { ...res, ...err_info };
 			}
 			return res;
-		}, () => {
-			in_flight_write = false;
-			release_once();
-		});
+		}, { release_before_spawn: true });
 		return { __async_result: ar };
 	});
-}
-
-function find_profile_by_filename(uci_cfg, filename, skip_id) {
-	for (let k, sec in (uci_cfg || {})) {
-		if (type(sec) != 'object' || sec['.type'] != 'profile')
-			continue;
-		let id = sec['.name'] || k;
-		if (skip_id && id == skip_id)
-			continue;
-		if (sec.filename == filename)
-			return { id: id, section: sec };
-	}
-	return null;
-}
-
-function find_composer_by_filename(uci_cfg, filename, skip_id) {
-	for (let k, sec in (uci_cfg || {})) {
-		if (type(sec) != 'object' || sec['.type'] != 'composer')
-			continue;
-		let id = sec['.name'] || k;
-		if (skip_id && id == skip_id)
-			continue;
-		if (sec.filename == filename)
-			return { id: id, section: sec };
-	}
-	return null;
-}
-
-function generate_api_secret() {
-	let raw = fs.readfile('/proc/sys/kernel/random/uuid');
-	if (type(raw) != 'string')
-		return null;
-	let hex = replace(trim(raw), /-/g, '');
-	return (length(hex) == 32 && match(hex, /^[0-9a-f]+$/) != null) ? hex : null;
-}
-
-function make_unique_composer_filename(uci_cfg, preferred, composers_dir) {
-	let base = lc(replace(trim('' + (preferred || '')), /\.[^.]+$/, ''));
-	base = replace(base, /[^a-z0-9_.-]+/g, '_');
-	base = replace(base, /^[._-]+|[._-]+$/g, '');
-	if (length(base) == 0)
-		base = 'composer';
-
-	let cand = base + '.json';
-	let seq = 2;
-	while (!common.is_valid_profile_filename(cand) ||
-		find_composer_by_filename(uci_cfg, cand, null) ||
-		(composers_dir && fs.lstat(composers_dir + '/' + cand) != null)) {
-		cand = sprintf('%s_%d.json', base, seq);
-		seq++;
-	}
-	return cand;
-}
-
-function find_list_by_filename(uci_cfg, filename, skip_id) {
-	for (let k, sec in (uci_cfg || {})) {
-		if (type(sec) != 'object' || sec['.type'] != 'list_source')
-			continue;
-		if ((sec.type || 'url') != 'local')
-			continue;
-		let id = sec['.name'] || k;
-		if (skip_id && id == skip_id)
-			continue;
-		if (sec.filename == filename)
-			return { id: id, section: sec };
-	}
-	return null;
 }
 
 function is_core_task_active(cfg) {
@@ -957,6 +878,14 @@ function is_core_task_active(cfg) {
 }
 
 const methods = {
+	// Internal zero-side-effect defer target for rpcd-mod-ucode; intentionally excluded from LuCI ACL.
+	_defer_noop: {
+		args: {},
+		call: function() {
+			return {};
+		}
+	},
+
 	status: {
 		args: {},
 		call: function(req) {
@@ -1119,21 +1048,14 @@ const methods = {
 			if (type(action) != 'string' || index([ 'start', 'stop', 'restart', 'reload' ], action) < 0)
 				return fail(common.ERR_INVALID_ARG, 'action must be one of start, stop, restart, reload');
 
-			return with_write_lock(cfg, (release_once) => {
-				in_flight_write = true;
-				release_once();
-
-				let ar = run_async(req, cfg, cfg.init_script, [ action ], (rc) => {
-					in_flight_write = false;
+			return with_write_lock(cfg, (wlock) => {
+				let ar = wlock.run_init(req, [ action ], (rc) => {
 					let st = state_store.read(cfg.state_file) || {};
 					let next_state = normalize_state_name(st.state);
 					let err = format_init_action_error(st, action, rc, { state: next_state });
 					if (err)
 						return err;
 					return { ok: true, state: next_state };
-				}, () => {
-					in_flight_write = false;
-					release_once();
 				});
 				return { __async_result: ar };
 			});
@@ -1222,7 +1144,7 @@ const methods = {
 		args: {},
 		call: function(req) {
 			let cfg = get_cfg();
-			return with_write_lock(cfg, (release_once) => {
+			return with_write_lock(cfg, (wlock) => {
 				// Remove persisted snapshot first (flash I/O is more failure-prone), then runtime cache so restart won't persist stale cache.db.
 				let per_st = fs.lstat(cfg.persist_cache_file);
 				if (per_st != null && per_st.type == 'file' && !fs.unlink(cfg.persist_cache_file))
@@ -1239,20 +1161,13 @@ const methods = {
 				if (!active)
 					return { ok: true, restarted: false, state: st_name };
 
-				in_flight_write = true;
-				release_once();
-
-				let ar = run_async(req, cfg, cfg.init_script, [ 'restart' ], (rc) => {
-					in_flight_write = false;
+				let ar = wlock.run_init(req, [ 'restart' ], (rc) => {
 					let st_after = state_store.read(cfg.state_file) || {};
 					let next_state = normalize_state_name(st_after.state);
 					let err = format_init_action_error(st_after, 'restart', rc, { state: next_state });
 					if (err)
 						return err;
 					return { ok: true, restarted: (next_state == 'running'), state: next_state };
-				}, () => {
-					in_flight_write = false;
-					release_once();
 				});
 				return { __async_result: ar };
 			});
@@ -1335,7 +1250,7 @@ const methods = {
 
 			let want_validate = (req.args?.validate !== false);
 
-			return with_write_lock(cfg, (release_once) => {
+			return with_write_lock(cfg, (wlock) => {
 				let input = read_text_or_upload(req.args, cfg.upload_profile_path);
 				if (!input.ok)
 					return input;
@@ -1457,24 +1372,15 @@ const methods = {
 					}
 				};
 
-				in_flight_write = true;
-				let ar = run_ucode_worker(req, cfg, 'profile_check', check_args, (chk_res) => {
-					fs.unlink(raw_stage);
-					let reply;
-					if (!chk_res || chk_res.ok !== true) {
+				let ar = wlock.run_worker(req, 'profile_check', check_args, (chk_res) => {
+					if (!chk_res || chk_res.ok !== true)
+						return fail(chk_res?.code || common.ERR_VALIDATE_FAILED, chk_res?.error || 'sing-box check failed');
+					return finish_save(chk_res.checked !== false);
+				}, {
+					on_finally: () => {
+						fs.unlink(raw_stage);
 						cleanup_upload(input.from_upload, cfg.upload_profile_path);
-						reply = fail(chk_res?.code || common.ERR_VALIDATE_FAILED, chk_res?.error || 'sing-box check failed');
-					} else {
-						reply = finish_save(chk_res.checked !== false);
 					}
-					in_flight_write = false;
-					release_once();
-					return reply;
-				}, () => {
-					in_flight_write = false;
-					fs.unlink(raw_stage);
-					cleanup_upload(input.from_upload, cfg.upload_profile_path);
-					release_once();
 				});
 				return { __async_result: ar };
 			});
@@ -1496,98 +1402,15 @@ const methods = {
 		},
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
-			let name = trim('' + (a.name || ''));
-			if (length(name) == 0)
-				return fail(common.ERR_INVALID_ARG, 'profile name is required');
-
-			let ptype = trim('' + (a.type || 'subscription'));
-			if (ptype != 'local' && ptype != 'subscription')
-				return fail(common.ERR_INVALID_ARG, 'profile type must be local or subscription');
-
-			let filename = a.filename;
-			if (!common.is_valid_profile_filename(filename))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid profile filename: %s', '' + filename));
-
-			let url = trim('' + (a.url || ''));
-			if (ptype == 'subscription' && !is_http_url(url))
-				return fail(common.ERR_INVALID_ARG, 'subscription profile requires a valid http(s) URL');
-
-			let interval_hours = 24;
-			if (exists(a, 'update_interval_hours') && a.update_interval_hours != null) {
-				interval_hours = parse_int_range(a.update_interval_hours, 1, 720);
-				if (interval_hours == null)
-					return fail(common.ERR_INVALID_ARG, 'update_interval_hours must be between 1 and 720');
-			}
-
-			let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
-			if (length(req_id) > 0 && !is_valid_section_id(req_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
-
-			let as_cfg = to_bool(a.as_config, false);
-
 			return with_write_lock(cfg, () => {
-				let uci_cfg = read_uci(cfg);
-				let target_id = req_id;
-				let existing = null;
-				let old_fname = '';
-				if (length(target_id) > 0) {
-					existing = uci_cfg?.[target_id];
-					if (type(existing) != 'object' || existing['.type'] != 'profile')
-						return fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', target_id));
-					if (uci_cfg?.global?.active_profile == target_id && !as_cfg)
-						return fail(common.ERR_CONFLICT, sprintf('cannot disable standalone config while profile "%s" is active', target_id));
-					old_fname = existing.filename || '';
-				} else {
-					target_id = make_unique_section_id(uci_cfg, filename || name, 'profile');
-				}
-
-				let dup = find_profile_by_filename(uci_cfg, filename, target_id);
-				if (dup)
-					return fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by profile "%s"', filename, dup.id));
-
-				let moved_from = null;
-				let moved_to = null;
-				if (existing && old_fname != filename && common.is_valid_profile_filename(old_fname)) {
-					let src_path = cfg.profiles_dir + '/' + old_fname;
-					let dst_path = cfg.profiles_dir + '/' + filename;
-					if (fs.lstat(dst_path) != null)
-						return fail(common.ERR_CONFLICT, sprintf('profile file "%s" already exists on disk', filename));
-					let st_src = fs.lstat(src_path);
-					if (st_src) {
-						if (st_src.type != 'file')
-							return fail(common.ERR_INVALID_ARG, 'profile path must be a regular file');
-						if (!fs.rename(src_path, dst_path))
-							return fail(common.ERR_INTERNAL, sprintf('failed to rename profile file "%s" to "%s"', old_fname, filename));
-						moved_from = src_path;
-						moved_to = dst_path;
-					}
-				}
-
-				let ua = trim('' + (a.user_agent || ''));
-				if (length(ua) == 0)
-					ua = 'sing-box/nimbus';
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.set('nimbus', target_id, 'profile');
-					cur.set('nimbus', target_id, 'name', name);
-					cur.set('nimbus', target_id, 'type', ptype);
-					cur.set('nimbus', target_id, 'filename', filename);
-					cur.set('nimbus', target_id, 'as_config', as_cfg ? '1' : '0');
-					cur.set('nimbus', target_id, 'url', (ptype == 'subscription') ? url : '');
-					cur.set('nimbus', target_id, 'user_agent', ua);
-					cur.set('nimbus', target_id, 'via_proxy', to_uci_bool(a.via_proxy, false));
-					cur.set('nimbus', target_id, 'auto_update', to_uci_bool(a.auto_update, false));
-					cur.set('nimbus', target_id, 'update_interval_hours', '' + interval_hours);
-				}, 'failed to commit profile metadata');
-				if (!uci_res.ok) {
-					if (moved_from && moved_to)
-						fs.rename(moved_to, moved_from);
-					return uci_res;
-				}
-
-				sync_cron_nonblocking('profile', read_uci(cfg), cfg);
-				return { ok: true, section_id: target_id };
+				let res = pu.save_profile_meta(req.args || {}, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir,
+					profiles_dir: cfg.profiles_dir
+				});
+				if (res.ok)
+					sync_cron_nonblocking('profile', read_uci(cfg), cfg);
+				return res;
 			});
 		}
 	},
@@ -1596,40 +1419,16 @@ const methods = {
 		args: { section_id: '' },
 		call: function(req) {
 			let cfg = get_cfg();
-			let section_id = req.args?.section_id;
-			if (!is_valid_section_id(section_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + section_id));
-
 			return with_write_lock(cfg, () => {
-				let uci_cfg = read_uci(cfg);
-				let sec = uci_cfg?.[section_id];
-				if (type(sec) != 'object' || sec['.type'] != 'profile')
-					return fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', section_id));
-
-				if (uci_cfg?.global?.active_profile == section_id)
-					return fail(common.ERR_CONFLICT, sprintf('cannot delete active profile "%s"', section_id));
-
-				let refs = cc.find_composers_using_profile(uci_cfg, section_id, { composers_dir: cfg.composers_dir });
-				if (length(refs) > 0) {
-					let names = [];
-					for (let r in refs)
-						push(names, r.name || r.id);
-					return fail(common.ERR_CONFLICT,
-						sprintf('cannot delete profile "%s" while enabled in composer(s): %s', section_id, join(', ', names)));
-				}
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.delete('nimbus', section_id);
-				}, 'failed to delete profile section');
-				if (!uci_res.ok)
-					return uci_res;
-
-				let fname = sec.filename;
-				if (common.is_valid_profile_filename(fname) && !find_profile_by_filename(read_uci(cfg), fname, null))
-					fs.unlink(cfg.profiles_dir + '/' + fname);
-
-				sync_cron_nonblocking('profile', read_uci(cfg), cfg);
-				return { ok: true, section_id: section_id };
+				let res = pu.delete_profile(req.args?.section_id, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir,
+					profiles_dir: cfg.profiles_dir,
+					composers_dir: cfg.composers_dir
+				});
+				if (res.ok)
+					sync_cron_nonblocking('profile', read_uci(cfg), cfg);
+				return res;
 			});
 		}
 	},
@@ -1676,47 +1475,17 @@ const methods = {
 		},
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
-
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let cur_acc = uci_cfg?.access || {};
-
-				let enabled_str = to_uci_bool(exists(a, 'enabled') && a.enabled != null ? a.enabled : cur_acc.enabled, true);
-				let auto_str = to_uci_bool(exists(a, 'auto_update') && a.auto_update != null ? a.auto_update : cur_acc.auto_update, true);
-
-				let def_pol = lc(trim('' + ((exists(a, 'default_policy') && a.default_policy != null && length(trim('' + a.default_policy)) > 0)
-					? a.default_policy
-					: (cur_acc.default_policy || 'proxy'))));
-				if (def_pol != 'proxy' && def_pol != 'bypass' && def_pol != 'block')
-					return fail(common.ERR_INVALID_ARG, 'default_policy must be proxy, bypass, or block');
-
-				let dev_mode = lc(trim('' + ((exists(a, 'lan_device_mode') && a.lan_device_mode != null && length(trim('' + a.lan_device_mode)) > 0)
-					? a.lan_device_mode
-					: (cur_acc.lan_device_mode || 'default_proxy'))));
-				if (dev_mode != 'default_proxy' && dev_mode != 'default_bypass')
-					return fail(common.ERR_INVALID_ARG, 'lan_device_mode must be default_proxy or default_bypass');
-
-				let cron_expr = trim('' + ((exists(a, 'update_cron') && a.update_cron != null && length(trim('' + a.update_cron)) > 0)
-					? a.update_cron
-					: (cur_acc.update_cron || lu.DEFAULT_CRON_EXPR)));
-				if (!lu.is_valid_cron_expr(cron_expr))
-					return fail(common.ERR_INVALID_ARG, sprintf('invalid 5-field cron expression: %s', cron_expr));
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.set('nimbus', 'access', 'access');
-					cur.set('nimbus', 'access', 'enabled', enabled_str);
-					cur.set('nimbus', 'access', 'default_policy', def_pol);
-					cur.set('nimbus', 'access', 'lan_device_mode', dev_mode);
-					cur.set('nimbus', 'access', 'auto_update', auto_str);
-					cur.set('nimbus', 'access', 'update_cron', cron_expr);
-				}, 'failed to commit access policy config');
-				if (!uci_res.ok)
-					return uci_res;
+			return with_write_lock(cfg, (wlock) => {
+				let res = am.save_access_policy(req.args || {}, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir
+				});
+				if (!res.ok)
+					return res;
 
 				sync_cron_nonblocking('access', read_uci(cfg), cfg);
 
-				return reload_access_async(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, wlock, {}, (rl) => {
 					return {
 						ok: true,
 						hot_reloaded: (rl?.hot_reloaded === true),
@@ -1743,123 +1512,18 @@ const methods = {
 		},
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
+			return with_write_lock(cfg, (wlock) => {
+				let res = am.save_access_rule(req.args || {}, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir
+				});
+				if (!res.ok)
+					return res;
 
-			let name = trim('' + (a.name || ''));
-			if (length(name) == 0)
-				return fail(common.ERR_INVALID_ARG, 'rule name is required');
-
-			let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
-			if (length(req_id) > 0 && !is_valid_section_id(req_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
-
-			let mtype = lc(trim('' + (a.match_type || '')));
-			if (index([ 'ip', 'port', 'ip_port', 'domain', 'list' ], mtype) < 0)
-				return fail(common.ERR_INVALID_ARG, 'match_type must be ip, port, ip_port, domain, or list');
-
-			let policy = lc(trim('' + (a.policy || '')));
-			if (policy != 'bypass' && policy != 'proxy' && policy != 'block')
-				return fail(common.ERR_INVALID_ARG, 'policy must be bypass, proxy, or block');
-
-			let default_proto = (mtype == 'port' || mtype == 'ip_port') ? 'tcp_udp' : 'all';
-			let proto = lc(trim('' + ((exists(a, 'proto') && a.proto != null && length(trim('' + a.proto)) > 0) ? a.proto : default_proto)));
-			if (index([ 'all', 'tcp', 'udp', 'tcp_udp' ], proto) < 0)
-				return fail(common.ERR_INVALID_ARG, 'proto must be all, tcp, udp, or tcp_udp');
-
-			if ((mtype == 'port' || mtype == 'ip_port') && proto == 'all')
-				return fail(common.ERR_VALIDATE_FAILED, 'port rules require proto to be tcp, udp, or tcp_udp');
-
-			if (mtype == 'domain' && proto != 'all')
-				return fail(common.ERR_VALIDATE_FAILED, 'domain rules only support proto "all"');
-
-			let norm_ips = [];
-			let norm_ports = [];
-			let norm_domains = [];
-			let list_id = '';
-
-			if (mtype == 'ip' || mtype == 'ip_port') {
-				let ips_res = common.parse_ip_cidr_list(a.ips);
-				if (!ips_res.ok)
-					return fail(ips_res.code || common.ERR_VALIDATE_FAILED, ips_res.error);
-				if (length(ips_res.ips) == 0)
-					return fail(common.ERR_INVALID_ARG, 'at least one IP or CIDR is required');
-				norm_ips = ips_res.ips;
-			}
-
-			if (mtype == 'port' || mtype == 'ip_port') {
-				let ports_res = common.parse_port_list(a.ports);
-				if (!ports_res.ok)
-					return fail(ports_res.code || common.ERR_VALIDATE_FAILED, ports_res.error);
-				if (length(ports_res.ports) == 0)
-					return fail(common.ERR_INVALID_ARG, 'at least one port or port range is required');
-				norm_ports = ports_res.ports;
-			}
-
-			if (mtype == 'domain') {
-				let dom_res = common.parse_domain_list(a.domains);
-				if (!dom_res.ok)
-					return fail(dom_res.code || common.ERR_VALIDATE_FAILED, dom_res.error);
-				if (length(dom_res.domains) == 0)
-					return fail(common.ERR_INVALID_ARG, 'at least one domain is required');
-				norm_domains = dom_res.domains;
-			}
-
-			if (mtype == 'list') {
-				list_id = trim('' + (a.list_id || ''));
-				if (!is_valid_section_id(list_id))
-					return fail(common.ERR_INVALID_ARG, 'list_id is required when match_type is list');
-			}
-
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-
-				if (mtype == 'list') {
-					let lsec = uci_cfg?.[list_id];
-					if (type(lsec) != 'object' || lsec['.type'] != 'list_source')
-						return fail(common.ERR_NOT_FOUND, sprintf('list_source "%s" not found', list_id));
-					if (lc(trim('' + (lsec.format || 'ip'))) == 'domain' && proto != 'all')
-						return fail(common.ERR_VALIDATE_FAILED, 'rules referencing a domain list_source must use proto "all"');
-				}
-
-				let target_id = req_id;
-				if (length(target_id) > 0) {
-					let existing = uci_cfg?.[target_id];
-					if (type(existing) != 'object' || existing['.type'] != 'access_rule')
-						return fail(common.ERR_NOT_FOUND, sprintf('access_rule section "%s" not found', target_id));
-				} else {
-					let pref = match(lc(name), /^rule_/) ? name : ('rule_' + name);
-					target_id = make_unique_section_id(uci_cfg, pref, 'rule');
-				}
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.set('nimbus', target_id, 'access_rule');
-					cur.set('nimbus', target_id, 'name', name);
-					cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
-					cur.set('nimbus', target_id, 'match_type', mtype);
-					cur.set('nimbus', target_id, 'proto', proto);
-					cur.set('nimbus', target_id, 'policy', policy);
-
-					cur.delete('nimbus', target_id, 'ips');
-					cur.delete('nimbus', target_id, 'ports');
-					cur.delete('nimbus', target_id, 'domains');
-					cur.delete('nimbus', target_id, 'list_id');
-
-					if (length(norm_ips) > 0)
-						cur.set('nimbus', target_id, 'ips', norm_ips);
-					if (length(norm_ports) > 0)
-						cur.set('nimbus', target_id, 'ports', norm_ports);
-					if (length(norm_domains) > 0)
-						cur.set('nimbus', target_id, 'domains', norm_domains);
-					if (length(list_id) > 0)
-						cur.set('nimbus', target_id, 'list_id', list_id);
-				}, 'failed to commit access_rule');
-				if (!uci_res.ok)
-					return uci_res;
-
-				return reload_access_async(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, wlock, {}, (rl) => {
 					return {
 						ok: true,
-						section_id: target_id,
+						section_id: res.section_id,
 						hot_reloaded: (rl?.hot_reloaded === true),
 						dns_reloaded: (rl?.dns_reloaded === true),
 						warnings: rl?.warnings || []
@@ -1873,26 +1537,18 @@ const methods = {
 		args: { section_id: '' },
 		call: function(req) {
 			let cfg = get_cfg();
-			let section_id = (type(req.args?.section_id) == 'string') ? trim(req.args.section_id) : '';
-			if (!is_valid_section_id(section_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + req.args?.section_id));
+			return with_write_lock(cfg, (wlock) => {
+				let res = am.delete_access_rule(req.args?.section_id, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir
+				});
+				if (!res.ok)
+					return res;
 
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let sec = uci_cfg?.[section_id];
-				if (type(sec) != 'object' || sec['.type'] != 'access_rule')
-					return fail(common.ERR_NOT_FOUND, sprintf('access_rule section "%s" not found', section_id));
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.delete('nimbus', section_id);
-				}, 'failed to delete access_rule section');
-				if (!uci_res.ok)
-					return uci_res;
-
-				return reload_access_async(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, wlock, {}, (rl) => {
 					return {
 						ok: true,
-						section_id: section_id,
+						section_id: res.section_id,
 						hot_reloaded: (rl?.hot_reloaded === true),
 						dns_reloaded: (rl?.dns_reloaded === true),
 						warnings: rl?.warnings || []
@@ -1913,60 +1569,18 @@ const methods = {
 		},
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
+			return with_write_lock(cfg, (wlock) => {
+				let res = am.save_lan_device(req.args || {}, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir
+				});
+				if (!res.ok)
+					return res;
 
-			let name = trim('' + (a.name || ''));
-			let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
-			if (length(req_id) > 0 && !is_valid_section_id(req_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
-
-			let policy = lc(trim('' + (a.policy || '')));
-			if (policy != 'bypass' && policy != 'proxy' && policy != 'block')
-				return fail(common.ERR_INVALID_ARG, 'device policy must be bypass, proxy, or block');
-
-			let mac_res = common.parse_mac_list(a.mac);
-			if (!mac_res.ok)
-				return fail(mac_res.code || common.ERR_VALIDATE_FAILED, mac_res.error);
-
-			let ip_res = common.parse_ip_cidr_list(a.ip);
-			if (!ip_res.ok)
-				return fail(ip_res.code || common.ERR_VALIDATE_FAILED, ip_res.error);
-
-			if (length(mac_res.macs) == 0 && length(ip_res.ips) == 0)
-				return fail(common.ERR_INVALID_ARG, 'at least one valid MAC or IP/CIDR is required');
-
-			let mac_upper = [];
-			for (let m in mac_res.macs)
-				push(mac_upper, uc(m));
-
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let target_id = req_id;
-				if (length(target_id) > 0) {
-					let existing = uci_cfg?.[target_id];
-					if (type(existing) != 'object' || existing['.type'] != 'lan_device')
-						return fail(common.ERR_NOT_FOUND, sprintf('lan_device section "%s" not found', target_id));
-				} else {
-					let seed = length(name) > 0 ? name : (ip_res.ips[0] || mac_upper[0] || 'device');
-					let pref = match(lc(seed), /^dev_/) ? seed : ('dev_' + seed);
-					target_id = make_unique_section_id(uci_cfg, pref, 'dev');
-				}
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.set('nimbus', target_id, 'lan_device');
-					cur.set('nimbus', target_id, 'name', name);
-					cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
-					cur.set('nimbus', target_id, 'mac', join(', ', mac_upper));
-					cur.set('nimbus', target_id, 'ip', join(', ', ip_res.ips));
-					cur.set('nimbus', target_id, 'policy', policy);
-				}, 'failed to commit lan_device');
-				if (!uci_res.ok)
-					return uci_res;
-
-				return reload_access_async(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, wlock, {}, (rl) => {
 					return {
 						ok: true,
-						section_id: target_id,
+						section_id: res.section_id,
 						hot_reloaded: (rl?.hot_reloaded === true),
 						dns_reloaded: (rl?.dns_reloaded === true),
 						warnings: rl?.warnings || []
@@ -1980,26 +1594,18 @@ const methods = {
 		args: { section_id: '' },
 		call: function(req) {
 			let cfg = get_cfg();
-			let section_id = (type(req.args?.section_id) == 'string') ? trim(req.args.section_id) : '';
-			if (!is_valid_section_id(section_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + req.args?.section_id));
+			return with_write_lock(cfg, (wlock) => {
+				let res = am.delete_lan_device(req.args?.section_id, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir
+				});
+				if (!res.ok)
+					return res;
 
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let sec = uci_cfg?.[section_id];
-				if (type(sec) != 'object' || sec['.type'] != 'lan_device')
-					return fail(common.ERR_NOT_FOUND, sprintf('lan_device section "%s" not found', section_id));
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.delete('nimbus', section_id);
-				}, 'failed to delete lan_device section');
-				if (!uci_res.ok)
-					return uci_res;
-
-				return reload_access_async(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, wlock, {}, (rl) => {
 					return {
 						ok: true,
-						section_id: section_id,
+						section_id: res.section_id,
 						hot_reloaded: (rl?.hot_reloaded === true),
 						dns_reloaded: (rl?.dns_reloaded === true),
 						warnings: rl?.warnings || []
@@ -2014,55 +1620,18 @@ const methods = {
 		call: function(req) {
 			let cfg = get_cfg();
 			let a = req.args || {};
-			let target = lc(trim('' + (a.target || '')));
-			if (target != 'rule' && target != 'device')
-				return fail(common.ERR_INVALID_ARG, 'target must be rule or device');
+			return with_write_lock(cfg, (wlock) => {
+				let res = am.reorder_access_sections(a.target, a.section_ids, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir
+				});
+				if (!res.ok)
+					return res;
 
-			let raw_ids = common.split_tokens(a.section_ids);
-			let ordered_ids = [];
-			let seen_req = {};
-			for (let id in raw_ids) {
-				if (!is_valid_section_id(id))
-					return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id in reorder list: %s', id));
-				if (exists(seen_req, id))
-					return fail(common.ERR_INVALID_ARG, sprintf('duplicate section_id in reorder list: %s', id));
-				seen_req[id] = true;
-				push(ordered_ids, id);
-			}
-
-			let sec_type = (target == 'rule') ? 'access_rule' : 'lan_device';
-
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let existing_secs = common.collect_ordered_sections(uci_cfg, sec_type);
-				let existing_map = {};
-				for (let item in existing_secs)
-					existing_map[item.id] = true;
-
-				for (let id in ordered_ids) {
-					if (!exists(existing_map, id))
-						return fail(common.ERR_NOT_FOUND, sprintf('%s section "%s" not found', sec_type, id));
-				}
-				if (length(ordered_ids) != length(existing_secs))
-					return fail(common.ERR_INVALID_ARG, sprintf('section_ids must include all %d existing %s sections', length(existing_secs), sec_type));
-
-				if (length(ordered_ids) > 1) {
-					let uci_res = with_uci_commit(cfg, (cur) => {
-						let all_map = cur.get_all('nimbus') || {};
-						let total = length(keys(all_map));
-						if (total > 1) {
-							for (let id in ordered_ids)
-								cur.reorder('nimbus', id, total - 1);
-						}
-					}, 'failed to commit reordered sections');
-					if (!uci_res.ok)
-						return uci_res;
-				}
-
-				return reload_access_async(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, wlock, {}, (rl) => {
 					return {
 						ok: true,
-						target: target,
+						target: res.target,
 						hot_reloaded: (rl?.hot_reloaded === true),
 						dns_reloaded: (rl?.dns_reloaded === true),
 						warnings: rl?.warnings || []
@@ -2086,167 +1655,49 @@ const methods = {
 		},
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
-			let name = trim('' + (a.name || ''));
-			if (length(name) == 0)
-				return fail(common.ERR_INVALID_ARG, 'list_source name is required');
+			let dom_opts = {
+				uci_confdir: cfg.uci_confdir,
+				uci_savedir: cfg.uci_savedir,
+				local_dir: cfg.local_lists_dir,
+				cache_dir: cfg.cache_lists_dir
+			};
 
-			let ltype = trim('' + (a.type || 'local'));
-			if (ltype != 'local' && ltype != 'url')
-				return fail(common.ERR_INVALID_ARG, 'list_source type must be local or url');
+			return with_write_lock(cfg, (wlock) => {
+				let prep = am.prepare_list_source_save(req.args || {}, dom_opts);
+				if (!prep.ok)
+					return prep;
 
-			let has_fmt_arg = (exists(a, 'format') && a.format != null && length(trim('' + a.format)) > 0);
-			let fmt_arg = has_fmt_arg ? lc(trim('' + a.format)) : null;
-			if (fmt_arg != null && fmt_arg != 'ip' && fmt_arg != 'domain')
-				return fail(common.ERR_INVALID_ARG, 'list_source format must be ip or domain');
-
-			let family_arg = lc(trim('' + (a.family || 'auto')));
-			if (family_arg != 'auto' && family_arg != 'ipv4' && family_arg != 'ipv6')
-				return fail(common.ERR_INVALID_ARG, 'list_source family must be auto, ipv4, or ipv6');
-
-			let filename = a.filename || '';
-			let url = trim('' + (a.url || ''));
-			if (ltype == 'local') {
-				if (!common.is_valid_list_filename(filename))
-					return fail(common.ERR_INVALID_ARG, sprintf('invalid list filename: %s', '' + filename));
-			} else {
-				if (!is_http_url(url))
-					return fail(common.ERR_INVALID_ARG, 'url list_source requires a valid http(s) URL');
-			}
-
-			let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
-			if (length(req_id) > 0 && !is_valid_section_id(req_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
-
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let target_id = req_id;
-				let existing = null;
-				if (length(target_id) > 0) {
-					existing = uci_cfg?.[target_id];
-					if (type(existing) != 'object' || existing['.type'] != 'list_source')
-						return fail(common.ERR_NOT_FOUND, sprintf('list_source section "%s" not found', target_id));
-				} else {
-					target_id = make_unique_section_id(uci_cfg, filename || name, 'list');
-				}
-
-				let fmt = fmt_arg ?? lc(trim('' + (existing?.format || 'ip')));
-				if (fmt != 'ip' && fmt != 'domain')
-					fmt = 'ip';
-				let family = (fmt == 'domain') ? 'auto' : family_arg;
-
-				if (existing && fmt == 'domain') {
-					for (let r in ac.find_rules_using_list(uci_cfg, target_id)) {
-						if (r.proto != 'all') {
-							return fail(common.ERR_CONFLICT,
-								sprintf('cannot set list_source "%s" format to domain while referenced by protocol-restricted rule "%s"', target_id, r.name || r.id));
-						}
-					}
-				}
-
-				let is_new = (existing == null);
-				let old_type = existing ? (existing.type || 'url') : null;
-				let old_fname = existing ? (existing.filename || '') : '';
-				let old_url = existing ? trim('' + (existing.url || '')) : '';
-				let old_fmt = existing ? lc(trim('' + (existing.format || 'ip'))) : 'ip';
-				if (old_fmt != 'ip' && old_fmt != 'domain')
-					old_fmt = 'ip';
-				let old_family_raw = existing ? lc(trim('' + (existing.family || 'auto'))) : 'auto';
-				let old_family = (old_fmt == 'domain')
-					? 'auto'
-					: ((old_family_raw == 'ipv4' || old_family_raw == 'ipv6') ? old_family_raw : 'auto');
-
-				let local_path = (ltype == 'local') ? (cfg.local_lists_dir + '/' + filename) : null;
-				let need_local_validate = false;
-				if (ltype == 'local') {
-					let dup = find_list_by_filename(uci_cfg, filename, target_id);
-					if (dup)
-						return fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by list_source "%s"', filename, dup.id));
-
-					let st_existing = fs.lstat(local_path);
-					if (st_existing && st_existing.type != 'file')
-						return fail(common.ERR_INVALID_ARG, 'local list path must be a regular file');
-
-					need_local_validate = (is_new || old_type != 'local' || old_fname != filename || old_fmt != fmt || old_family != family) &&
-						(fs.stat(local_path) != null);
-				}
-
-				function commit_list_source() {
-					let uci_res = with_uci_commit(cfg, (cur) => {
-						cur.set('nimbus', target_id, 'list_source');
-						cur.set('nimbus', target_id, 'name', name);
-						cur.set('nimbus', target_id, 'type', ltype);
-						cur.set('nimbus', target_id, 'format', fmt);
-						cur.set('nimbus', target_id, 'enabled', to_uci_bool(a.enabled, true));
-						cur.set('nimbus', target_id, 'family', family);
-						if (ltype == 'local') {
-							cur.set('nimbus', target_id, 'filename', filename);
-							cur.set('nimbus', target_id, 'url', '');
-							cur.set('nimbus', target_id, 'via_proxy', '0');
-						} else {
-							cur.set('nimbus', target_id, 'filename', '');
-							cur.set('nimbus', target_id, 'url', url);
-							cur.set('nimbus', target_id, 'via_proxy', to_uci_bool(a.via_proxy, false));
-						}
-					}, 'failed to commit list_source metadata');
-					if (!uci_res.ok)
-						return uci_res;
-
-					if (existing) {
-						if (old_type == 'local' && (ltype != 'local' || old_fname != filename)) {
-							if (common.is_valid_list_filename(old_fname) && !find_list_by_filename(read_uci(cfg), old_fname, null))
-								fs.unlink(cfg.local_lists_dir + '/' + old_fname);
-						} else if (old_type == 'url' && (ltype != 'url' || old_url != url || old_fmt != fmt)) {
-							fs.unlink(cfg.cache_lists_dir + '/' + target_id + '.txt');
-						}
-					}
-
-					if (ltype == 'local' && !fs.stat(local_path))
-						common.atomic_write(local_path, '', 0644);
-
-					return { ok: true };
-				}
-
+				let plan = prep.plan;
 				function format_save_reply(rl) {
 					return {
 						ok: true,
-						section_id: target_id,
+						section_id: plan.target_id,
 						hot_reloaded: (rl?.hot_reloaded === true),
 						dns_reloaded: (rl?.dns_reloaded === true),
 						warnings: rl?.warnings || []
 					};
 				}
 
-				if (!need_local_validate) {
-					let c_res = commit_list_source();
+				if (!prep.need_local_validate) {
+					let c_res = am.commit_list_source_save(plan, dom_opts);
 					if (!c_res.ok)
 						return c_res;
-					return reload_access_async(req, cfg, release_once, {}, format_save_reply);
+					return reload_access_async(req, cfg, wlock, {}, format_save_reply);
 				}
 
-				in_flight_write = true;
-				let ar = run_ucode_worker_manual(req, cfg, 'validate_local_list', {
-					path: local_path,
-					filename: filename,
-					format: fmt,
-					family: family
-				}, (vres, rc, reply_once) => {
+				let ar = wlock.run_worker_manual(req, 'validate_local_list', prep.validate_args, (vres, rc, finish_reply) => {
 					if (!vres || vres.ok !== true) {
-						in_flight_write = false;
-						release_once();
-						reply_once(fail(
+						finish_reply(fail(
 							vres?.code || common.ERR_VALIDATE_FAILED,
-							vres?.error || sprintf('existing file "%s" contains entries incompatible with format "%s"', filename, fmt),
+							vres?.error || sprintf('existing file "%s" contains entries incompatible with format "%s"', plan.filename, plan.format),
 							vres?.invalid_lines ? { invalid_lines: vres.invalid_lines } : null
 						));
 						return;
 					}
 
-					let c_res = commit_list_source();
+					let c_res = am.commit_list_source_save(plan, dom_opts);
 					if (!c_res.ok) {
-						in_flight_write = false;
-						release_once();
-						reply_once(c_res);
+						finish_reply(c_res);
 						return;
 					}
 
@@ -2256,17 +1707,16 @@ const methods = {
 							skip_lock: true
 						}
 					}, (rl) => {
-						in_flight_write = false;
-						release_once();
-						if (!rl || rl.ok === false) {
-							reply_once(fail(rl?.code || common.ERR_INTERNAL, rl?.error || 'failed to reload access control'));
-							return;
+						try {
+							if (!rl || rl.ok === false) {
+								finish_reply(fail(rl?.code || common.ERR_INTERNAL, rl?.error || 'failed to reload access control'));
+								return;
+							}
+							finish_reply(format_save_reply(rl));
+						} catch (e) {
+							finish_reply(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
 						}
-						reply_once(format_save_reply(rl));
 					});
-				}, () => {
-					in_flight_write = false;
-					release_once();
 				});
 				return { __async_result: ar };
 			});
@@ -2299,7 +1749,7 @@ const methods = {
 				}
 			}
 
-			return with_write_lock(cfg, (release_once) => {
+			return with_write_lock(cfg, (wlock) => {
 				if (from_upload) {
 					let lst = fs.lstat(cfg.upload_list_path);
 					if (!lst)
@@ -2309,7 +1759,7 @@ const methods = {
 				}
 
 				let uci_cfg = read_uci(cfg);
-				let match_src = find_list_by_filename(uci_cfg, filename, null);
+				let match_src = am.find_list_by_filename(uci_cfg, filename, null);
 				if (!match_src) {
 					cleanup_upload(from_upload, cfg.upload_list_path);
 					return fail(common.ERR_NOT_FOUND, sprintf('no local list_source registered for filename "%s"', filename));
@@ -2322,8 +1772,7 @@ const methods = {
 					uci_cfg?.access?.enabled != '0' && uci_cfg?.access?.enabled !== false &&
 					length(active_refs) > 0);
 
-				in_flight_write = true;
-				let ar = run_ucode_worker(req, cfg, 'list_save_and_reload', {
+				let ar = wlock.run_worker(req, 'list_save_and_reload', {
 					filename: filename,
 					source_id: match_src.id,
 					format: fmt,
@@ -2334,14 +1783,11 @@ const methods = {
 					is_referenced: is_referenced,
 					opts: build_worker_opts(cfg)
 				}, (res) => {
-					in_flight_write = false;
-					cleanup_upload(from_upload, cfg.upload_list_path);
-					release_once();
 					return res || fail(common.ERR_INTERNAL, 'list_save worker failed');
-				}, () => {
-					in_flight_write = false;
-					cleanup_upload(from_upload, cfg.upload_list_path);
-					release_once();
+				}, {
+					on_finally: () => {
+						cleanup_upload(from_upload, cfg.upload_list_path);
+					}
 				});
 				return { __async_result: ar };
 			});
@@ -2352,42 +1798,20 @@ const methods = {
 		args: { section_id: '' },
 		call: function(req) {
 			let cfg = get_cfg();
-			let section_id = req.args?.section_id;
-			if (!is_valid_section_id(section_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + section_id));
+			return with_write_lock(cfg, (wlock) => {
+				let res = am.delete_list_source(req.args?.section_id, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir,
+					local_dir: cfg.local_lists_dir,
+					cache_dir: cfg.cache_lists_dir
+				});
+				if (!res.ok)
+					return res;
 
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let sec = uci_cfg?.[section_id];
-				if (type(sec) != 'object' || sec['.type'] != 'list_source')
-					return fail(common.ERR_NOT_FOUND, sprintf('list_source section "%s" not found', section_id));
-
-				let refs = ac.find_rules_using_list(uci_cfg, section_id);
-				if (length(refs) > 0) {
-					let names = [];
-					for (let r in refs)
-						push(names, r.name || r.id);
-					return fail(common.ERR_CONFLICT,
-						sprintf('cannot delete list_source "%s" while referenced by access rule(s): %s', section_id, join(', ', names)));
-				}
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.delete('nimbus', section_id);
-				}, 'failed to delete list_source section');
-				if (!uci_res.ok)
-					return uci_res;
-
-				if ((sec.type || 'url') == 'local') {
-					if (common.is_valid_list_filename(sec.filename) && !find_list_by_filename(read_uci(cfg), sec.filename, null))
-						fs.unlink(cfg.local_lists_dir + '/' + sec.filename);
-				} else {
-					fs.unlink(cfg.cache_lists_dir + '/' + section_id + '.txt');
-				}
-
-				return reload_access_async(req, cfg, release_once, {}, (rl) => {
+				return reload_access_async(req, cfg, wlock, {}, (rl) => {
 					return {
 						ok: true,
-						section_id: section_id,
+						section_id: res.section_id,
 						hot_reloaded: (rl?.hot_reloaded === true),
 						dns_reloaded: (rl?.dns_reloaded === true),
 						warnings: rl?.warnings || []
@@ -2585,24 +2009,21 @@ const methods = {
 			if (is_core_task_active(cfg))
 				return fail(common.ERR_LOCKED, 'a core installation task is currently in progress');
 
-			return with_write_lock(cfg, (release_once) => {
-				in_flight_write = true;
-				let ar = run_ucode_worker_manual(req, cfg, 'core_switch_precheck', {
+			return with_write_lock(cfg, (wlock) => {
+				let ar = wlock.run_worker_manual(req, 'core_switch_precheck', {
 					bin_path: norm_bin,
 					opts: {
 						...build_worker_opts(cfg),
 						skip_lock: true
 					}
-				}, (res, rc, reply_once) => {
+				}, (res, rc, finish_reply, handoff_reload) => {
 					if (!res || res.ok !== true) {
-						in_flight_write = false;
-						release_once();
-						reply_once(res || fail(common.ERR_VALIDATE_FAILED, 'core switch pre-validation failed'));
+						finish_reply(res || fail(common.ERR_VALIDATE_FAILED, 'core switch pre-validation failed'));
 						return;
 					}
 
 					let cur_uci = read_uci(cfg);
-					let uci_res = with_uci_commit(cfg, (cur) => {
+					let uci_res = commit_uci(cfg, (cur) => {
 						if (!cur_uci?.core)
 							cur.set('nimbus', 'core', 'core');
 						if (!cur_uci?.core?.bin_dir)
@@ -2610,9 +2031,7 @@ const methods = {
 						cur.set('nimbus', 'core', 'active_bin', res.bin_path);
 					}, 'failed to commit active_bin to UCI');
 					if (!uci_res.ok) {
-						in_flight_write = false;
-						release_once();
-						reply_once(uci_res);
+						finish_reply(uci_res);
 						return;
 					}
 
@@ -2632,9 +2051,7 @@ const methods = {
 							bin_size: res.bin_size,
 							bin_mtime: res.bin_mtime
 						}, { require_state: true });
-						in_flight_write = false;
-						release_once();
-						reply_once({
+						finish_reply({
 							ok: true,
 							bin_path: res.bin_path,
 							managed: (res.managed === true),
@@ -2646,8 +2063,7 @@ const methods = {
 						return;
 					}
 
-					release_once();
-					spawn_init_reload_reply(cfg, reply_once, {
+					handoff_reload({
 						ok: true,
 						bin_path: res.bin_path,
 						managed: (res.managed === true),
@@ -2656,9 +2072,6 @@ const methods = {
 						version: res.version,
 						reloaded: true
 					}, (next_state) => ({ state: next_state }));
-				}, () => {
-					in_flight_write = false;
-					release_once();
 				});
 				return { __async_result: ar };
 			});
@@ -2669,55 +2082,18 @@ const methods = {
 		args: { channel: '' },
 		call: function(req) {
 			let cfg = get_cfg();
-			let raw_ch = (type(req.args?.channel) == 'string') ? lc(trim(req.args.channel)) : '';
-			if (raw_ch != 'stable' && raw_ch != 'prerelease')
-				return fail(common.ERR_INVALID_ARG, 'channel must be "stable" or "prerelease"');
-
 			if (is_core_task_active(cfg))
 				return fail(common.ERR_LOCKED, 'a core installation task is currently in progress');
 
 			return with_write_lock(cfg, () => {
-				let uci_cfg = read_uci(cfg);
-				let target_bin = cm.resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: cfg.bin_dir });
-				let active_bin = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
-				let is_active = cm.same_bin_path(target_bin, active_bin);
-				if (is_active && cm.is_service_active({ state_file: cfg.state_file, pid_file: cfg.pid_file }))
-					return fail(common.ERR_CONFLICT, 'cannot remove the active core binary while service is running; stop the service or switch to another core first');
-
-				let lst = fs.lstat(target_bin);
-				if (lst) {
-					if (lst.type == 'directory')
-						return fail(common.ERR_INVALID_ARG, 'target binary path is a directory');
-					if (!fs.unlink(target_bin))
-						return fail(common.ERR_INTERNAL, sprintf('failed to remove %s', target_bin));
-				}
-
-				if (is_active) {
-					let uci_res = with_uci_commit(cfg, (cur) => {
-						if (!uci_cfg?.core)
-							cur.set('nimbus', 'core', 'core');
-						cur.set('nimbus', 'core', 'active_bin', '');
-					}, 'failed to clear active_bin in UCI');
-					if (!uci_res.ok)
-						return uci_res;
-
-					state_store.patch_core(cfg.state_file, {
-						managed: false,
-						channel: null,
-						release_type: null,
-						bin_path: null,
-						version: null,
-						bin_sha256: null,
-						bin_size: null,
-						bin_mtime: null
-					}, { require_core: true });
-				}
-
-				return {
-					ok: true,
-					channel: raw_ch,
-					cleared_active: is_active
-				};
+				return cm.remove_core_slot(req.args?.channel, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir,
+					bin_path: cfg.bin_path,
+					bin_dir: cfg.bin_dir,
+					state_file: cfg.state_file,
+					pid_file: cfg.pid_file
+				});
 			});
 		}
 	},
@@ -2726,85 +2102,28 @@ const methods = {
 		args: { bin_dir: '', repo: '', mirror_prefix: '', download_via_proxy: false },
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
-
-			let bin_dir = common.normalize_abs_dir((type(a.bin_dir) == 'string') ? a.bin_dir : '');
-			if (!bin_dir)
-				return fail(common.ERR_INVALID_ARG, 'bin_dir must be a valid absolute directory path');
-
-			let dst_st = fs.stat(bin_dir);
-			if (dst_st && dst_st.type != 'directory')
-				return fail(common.ERR_INVALID_ARG, 'bin_dir points to a file instead of a directory');
-
-			let repo = (type(a.repo) == 'string') ? trim(a.repo) : '';
-			if (!match(repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/))
-				return fail(common.ERR_INVALID_ARG, 'repo must match owner/repo format (e.g. SagerNet/sing-box)');
-
-			let mirror_prefix = (type(a.mirror_prefix) == 'string') ? trim(a.mirror_prefix) : '';
-			if (length(mirror_prefix) > 0 && !is_http_url(mirror_prefix))
-				return fail(common.ERR_INVALID_ARG, 'mirror_prefix must be empty or start with http:// or https://');
-
-			let via_proxy = to_uci_bool(a.download_via_proxy, false);
-
 			if (is_core_task_active(cfg))
 				return fail(common.ERR_LOCKED, 'a core installation task is currently in progress');
 
-			return with_write_lock(cfg, (release_once) => {
-				let uci_cfg = read_uci(cfg);
-				let old_dir = cm.resolve_core_dir(uci_cfg, {});
-				let old_active_bin = cm.resolve_active_core_bin(uci_cfg, { bin_dir: old_dir });
-				let old_slot_ch = old_active_bin
-					? cm.resolve_managed_slot_channel(old_active_bin, uci_cfg, { bin_dir: old_dir })
-					: null;
-				let dir_changed = (old_dir != bin_dir);
-				let remapped_bin = (dir_changed && old_slot_ch)
-					? cm.resolve_slot_bin_path(old_slot_ch, null, { bin_dir: bin_dir })
-					: null;
+			return with_write_lock(cfg, (wlock) => {
+				let res = cm.save_core_settings(req.args || {}, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir,
+					state_file: cfg.state_file,
+					skip_reload: cfg.skip_reload
+				});
+				if (!res.ok)
+					return res;
 
-				if (!common.ensure_dir(bin_dir, 0755))
-					return fail(common.ERR_INTERNAL, sprintf('failed to create core directory: %s', bin_dir));
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					if (!uci_cfg?.core)
-						cur.set('nimbus', 'core', 'core');
-					cur.set('nimbus', 'core', 'bin_dir', bin_dir);
-					if (remapped_bin)
-						cur.set('nimbus', 'core', 'active_bin', remapped_bin);
-					cur.set('nimbus', 'core', 'repo', repo);
-					if (length(mirror_prefix) > 0)
-						cur.set('nimbus', 'core', 'mirror_prefix', mirror_prefix);
-					else
-						cur.delete('nimbus', 'core', 'mirror_prefix');
-					cur.set('nimbus', 'core', 'download_via_proxy', via_proxy);
-				}, 'failed to commit core settings');
-				if (!uci_res.ok)
-					return uci_res;
-
-				if (!remapped_bin) {
+				if (!res.need_reload) {
 					return {
 						ok: true,
 						reloaded: false,
-						core_missing: false
+						core_missing: res.core_missing
 					};
 				}
 
-				let new_bin_ok = (fs.stat(remapped_bin)?.type == 'file' && fs.access(remapped_bin, 'x'));
-				let st_before = state_store.read(cfg.state_file) || {};
-				let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
-				let svc_enabled = (uci_cfg?.global?.enabled == '1');
-
-				if (!svc_active || !svc_enabled || !new_bin_ok || cfg.skip_reload) {
-					return {
-						ok: true,
-						reloaded: false,
-						core_missing: !new_bin_ok
-					};
-				}
-
-				in_flight_write = true;
-				release_once();
-				let ar = run_async(req, cfg, cfg.init_script, [ 'reload' ], (rc) => {
-					in_flight_write = false;
+				let ar = wlock.run_init(req, [ 'reload' ], (rc) => {
 					let st_after = state_store.read(cfg.state_file) || {};
 					let err = format_init_action_error(st_after, 'reload', rc, null);
 					if (err)
@@ -2815,9 +2134,6 @@ const methods = {
 						state: normalize_state_name(st_after.state),
 						core_missing: false
 					};
-				}, () => {
-					in_flight_write = false;
-					release_once();
 				});
 				return { __async_result: ar };
 			});
@@ -2910,106 +2226,13 @@ const methods = {
 		},
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
-			let name = trim('' + (a.name || ''));
-			if (length(name) == 0)
-				return fail(common.ERR_INVALID_ARG, 'composer name is required');
-
-			let init_mode = trim('' + (a.init_mode || 'standard'));
-			if (index([ 'standard', 'blank', 'clone', 'import_profile', 'import_json' ], init_mode) < 0)
-				return fail(common.ERR_INVALID_ARG, 'init_mode must be standard, blank, clone, import_profile, or import_json');
-
-			let raw_fname = (type(a.filename) == 'string') ? trim(a.filename) : '';
-			if (length(raw_fname) > 0 && !common.is_valid_profile_filename(raw_fname))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid composer filename: %s', raw_fname));
-
 			return with_write_lock(cfg, () => {
-				let uci_cfg = read_uci(cfg);
-				let filename = (length(raw_fname) > 0) ? raw_fname : make_unique_composer_filename(uci_cfg, name, cfg.composers_dir);
-
-				let dup = find_composer_by_filename(uci_cfg, filename, null);
-				if (dup)
-					return fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by composer "%s"', filename, dup.id));
-				if (fs.lstat(cfg.composers_dir + '/' + filename) != null)
-					return fail(common.ERR_CONFLICT, sprintf('composer file "%s" already exists on disk', filename));
-
-				let initial_comp = null;
-				let warnings = [];
-
-				if (init_mode == 'blank') {
-					initial_comp = cc.create_empty_composer();
-				} else if (init_mode == 'standard') {
-					initial_comp = cc.create_standard_preset();
-					let api_svc = initial_comp?.override?.services?.[0];
-					if (type(api_svc) == 'object' && api_svc.type == 'api' && !api_svc.secret) {
-						let sec = generate_api_secret();
-						if (sec)
-							api_svc.secret = sec;
-					}
-				} else if (init_mode == 'clone') {
-					let src_id = (type(a.clone_from) == 'string') ? trim(a.clone_from) : '';
-					if (!is_valid_section_id(src_id))
-						return fail(common.ERR_INVALID_ARG, sprintf('invalid clone_from section_id: %s', '' + a.clone_from));
-					let src_res = cc.resolve_composer_path(uci_cfg, src_id, cfg.composers_dir);
-					if (!src_res.ok)
-						return src_res;
-					let lf = cc.load_composer_file(src_res.path);
-					if (!lf.ok)
-						return fail(lf.code, lf.error);
-					initial_comp = cc.deep_clone(lf.composer);
-				} else if (init_mode == 'import_profile') {
-					let pid = (type(a.import_profile_id) == 'string') ? trim(a.import_profile_id) : '';
-					if (!is_valid_section_id(pid))
-						return fail(common.ERR_INVALID_ARG, sprintf('invalid import_profile_id: %s', '' + a.import_profile_id));
-					let psec = uci_cfg?.[pid];
-					if (type(psec) != 'object' || psec['.type'] != 'profile')
-						return fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', pid));
-					let rf = read_validated_file(psec.filename, common.is_valid_profile_filename, cfg.profiles_dir, 'profile');
-					if (!rf.ok)
-						return rf;
-					let imp = cc.import_from_singbox(rf.content);
-					if (!imp || !imp.ok)
-						return imp || fail(common.ERR_VALIDATE_FAILED, 'failed to import sing-box profile');
-					initial_comp = imp.composer;
-					warnings = imp.warnings || [];
-				} else if (init_mode == 'import_json') {
-					if (type(a.content) != 'string' || length(trim(a.content)) == 0)
-						return fail(common.ERR_INVALID_ARG, 'content is required when init_mode is import_json');
-					if (length(a.content) > common.MAX_DIRECT_TEXT_BYTES) {
-						return fail(common.ERR_INVALID_ARG,
-							sprintf('content exceeds %d bytes direct transfer limit', common.MAX_DIRECT_TEXT_BYTES));
-					}
-					let imp = cc.import_from_singbox(a.content);
-					if (!imp || !imp.ok)
-						return imp || fail(common.ERR_VALIDATE_FAILED, 'failed to import sing-box JSON');
-					initial_comp = imp.composer;
-					warnings = imp.warnings || [];
-				}
-
-				let target_id = make_unique_section_id(uci_cfg, filename || name, 'composer');
-				let target_path = cfg.composers_dir + '/' + filename;
-
-				let sv = cc.save_composer(initial_comp, target_path);
-				if (!sv || !sv.ok)
-					return sv || fail(common.ERR_INTERNAL, 'failed to write composer file');
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.set('nimbus', target_id, 'composer');
-					cur.set('nimbus', target_id, 'name', name);
-					cur.set('nimbus', target_id, 'filename', filename);
-				}, 'failed to commit composer metadata');
-				if (!uci_res.ok) {
-					fs.unlink(target_path);
-					return uci_res;
-				}
-
-				return {
-					ok: true,
-					section_id: target_id,
-					name: name,
-					filename: filename,
-					warnings: warnings
-				};
+				return cc.create_composer(req.args || {}, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir,
+					composers_dir: cfg.composers_dir,
+					profiles_dir: cfg.profiles_dir
+				});
 			});
 		}
 	},
@@ -3130,7 +2353,7 @@ const methods = {
 			let want_validate = (a.validate !== false);
 			let want_reload = (a.reload === true);
 
-			return with_write_lock(cfg, (release_once) => {
+			return with_write_lock(cfg, (wlock) => {
 				let uci_cfg = read_uci(cfg);
 				let resolved = cc.resolve_composer_path(uci_cfg, section_id, cfg.composers_dir);
 				if (!resolved.ok)
@@ -3141,8 +2364,7 @@ const methods = {
 				let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 				let final_name = (want_name != null) ? want_name : resolved.name;
 
-				in_flight_write = true;
-				let ar = run_ucode_worker_manual(req, cfg, 'composer_save', {
+				let ar = wlock.run_worker_manual(req, 'composer_save', {
 					composer: norm.composer,
 					composer_file: resolved.path,
 					validate: want_validate,
@@ -3152,22 +2374,18 @@ const methods = {
 						...build_worker_opts(cfg),
 						bin_path: bin_path
 					}
-				}, (res, rc, reply_once) => {
+				}, (res, rc, finish_reply, handoff_reload) => {
 					if (!res || res.ok !== true) {
-						in_flight_write = false;
-						release_once();
-						reply_once(res || fail(common.ERR_INTERNAL, 'composer_save worker failed'));
+						finish_reply(res || fail(common.ERR_INTERNAL, 'composer_save worker failed'));
 						return;
 					}
 
 					if (want_name != null && want_name != resolved.name) {
-						let uci_res = with_uci_commit(cfg, (cur) => {
+						let uci_res = commit_uci(cfg, (cur) => {
 							cur.set('nimbus', section_id, 'name', want_name);
 						}, 'failed to commit composer name');
 						if (!uci_res.ok) {
-							in_flight_write = false;
-							release_once();
-							reply_once(uci_res);
+							finish_reply(uci_res);
 							return;
 						}
 					}
@@ -3177,9 +2395,7 @@ const methods = {
 					let need_reload = (want_reload && active_svc && is_active);
 
 					if (!need_reload) {
-						in_flight_write = false;
-						release_once();
-						reply_once({
+						finish_reply({
 							ok: true,
 							section_id: section_id,
 							name: final_name,
@@ -3195,8 +2411,7 @@ const methods = {
 						return;
 					}
 
-					release_once();
-					spawn_init_reload_reply(cfg, reply_once, {
+					handoff_reload({
 						ok: true,
 						section_id: section_id,
 						name: final_name,
@@ -3221,9 +2436,6 @@ const methods = {
 						composer_json: res.composer_json,
 						warnings: res.warnings || []
 					}));
-				}, () => {
-					in_flight_write = false;
-					release_once();
 				});
 				return { __async_result: ar };
 			});
@@ -3234,30 +2446,12 @@ const methods = {
 		args: { section_id: '' },
 		call: function(req) {
 			let cfg = get_cfg();
-			let section_id = (type(req.args?.section_id) == 'string') ? trim(req.args.section_id) : '';
-			if (!is_valid_section_id(section_id))
-				return fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + req.args?.section_id));
-
 			return with_write_lock(cfg, () => {
-				let uci_cfg = read_uci(cfg);
-				let sec = uci_cfg?.[section_id];
-				if (type(sec) != 'object' || sec['.type'] != 'composer')
-					return fail(common.ERR_NOT_FOUND, sprintf('composer section "%s" not found', section_id));
-
-				if (uci_cfg?.global?.active_profile == section_id)
-					return fail(common.ERR_CONFLICT, sprintf('cannot delete active composer "%s"', section_id));
-
-				let uci_res = with_uci_commit(cfg, (cur) => {
-					cur.delete('nimbus', section_id);
-				}, 'failed to delete composer section');
-				if (!uci_res.ok)
-					return uci_res;
-
-				let fname = sec.filename;
-				if (common.is_valid_profile_filename(fname) && !find_composer_by_filename(read_uci(cfg), fname, null))
-					fs.unlink(cfg.composers_dir + '/' + fname);
-
-				return { ok: true, section_id: section_id };
+				return cc.delete_composer(req.args?.section_id, {
+					uci_confdir: cfg.uci_confdir,
+					uci_savedir: cfg.uci_savedir,
+					composers_dir: cfg.composers_dir
+				});
 			});
 		}
 	},

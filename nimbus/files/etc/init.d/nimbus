@@ -8,6 +8,11 @@ NIMBUS_LIB="/usr/share/nimbus"
 SUPERVISOR_UC="/usr/share/nimbus/supervisor.uc"
 UCODE_BIN="/usr/bin/ucode"
 
+EXIT_SKIP_RESTART=10
+EXIT_LOCKED=11
+EXIT_WAIT_UPSTREAM=12
+EXIT_PRESERVE_LIVE_FAIL=13
+
 start_service() {
 	enabled=0
 	config_load nimbus
@@ -17,7 +22,7 @@ start_service() {
 	if [ "${NIMBUS_PREPARED:-0}" != "1" ]; then
 		rc=0
 		"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" --prepare-start || rc=$?
-		if [ "$rc" -eq 12 ]; then
+		if [ "$rc" -eq "$EXIT_WAIT_UPSTREAM" ]; then
 			return 0
 		elif [ "$rc" -ne 0 ]; then
 			return "$rc"
@@ -63,7 +68,7 @@ run_live_transition() {
 	lt_rc=0
 	"$UCODE_BIN" -S -L "$NIMBUS_LIB" "$SUPERVISOR_UC" "--prepare-$lt_mode" || lt_rc=$?
 
-	if [ "$lt_rc" -eq 10 ]; then
+	if [ "$lt_rc" -eq "$EXIT_SKIP_RESTART" ]; then
 		return 0
 	elif [ "$lt_rc" -eq 0 ]; then
 		if [ "$lt_mode" = "restart" ]; then
@@ -74,12 +79,12 @@ run_live_transition() {
 		start || lt_start_rc=$?
 		NIMBUS_PREPARED=0
 		return "$lt_start_rc"
-	elif [ "$lt_rc" -eq 11 ]; then
-		return 11
-	elif [ "$lt_rc" -eq 12 ]; then
+	elif [ "$lt_rc" -eq "$EXIT_LOCKED" ]; then
+		return "$EXIT_LOCKED"
+	elif [ "$lt_rc" -eq "$EXIT_WAIT_UPSTREAM" ]; then
 		stop_daemon_only
 		return 0
-	elif [ "$lt_rc" -eq 13 ]; then
+	elif [ "$lt_rc" -eq "$EXIT_PRESERVE_LIVE_FAIL" ]; then
 		return 1
 	fi
 

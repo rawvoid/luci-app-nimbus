@@ -538,10 +538,234 @@ function sync_cron(uci_cfg, opts) {
 
 const update_profile = update_profiles;
 
+function find_profile_by_filename(uci_cfg, filename, skip_id) {
+	for (let k, sec in (uci_cfg || {})) {
+		if (type(sec) != 'object' || sec['.type'] != 'profile')
+			continue;
+		let id = sec['.name'] || k;
+		if (skip_id && id == skip_id)
+			continue;
+		if (sec.filename == filename)
+			return { id: id, section: sec };
+	}
+	return null;
+}
+
+function validate_staged_profile(raw_path, opts) {
+	let a = opts || {};
+	let raw = fs.readfile(raw_path);
+	if (raw == null)
+		return common.fail(common.ERR_INTERNAL, 'failed to read staged profile');
+
+	let parsed = null;
+	try {
+		parsed = json(raw);
+	} catch (e) {
+		parsed = null;
+	}
+
+	let res = null;
+	if (a.as_config === true) {
+		if (type(parsed) != 'object')
+			return common.fail(common.ERR_VALIDATE_FAILED, 'profile content must be a valid JSON object');
+		res = cb.build_config({ ...(a.opts || {}), raw_config: parsed, validate_only: true });
+	}
+	if ((!res || res.ok === true) && a.check_composer === true) {
+		if (type(parsed) != 'object' && type(parsed) != 'array')
+			return common.fail(common.ERR_VALIDATE_FAILED, 'profile content must be a valid JSON object or array');
+		let pids = (type(a.profile_ids) == 'array') ? a.profile_ids : [];
+		let ov_docs = {};
+		for (let pid in pids) {
+			if (length(cc.get_enabled_node_sets_for_profile(a.composer, pid)) > 0)
+				ov_docs[pid] = parsed;
+		}
+		if (length(keys(ov_docs)) > 0) {
+			res = cb.build_config({
+				...(a.opts || {}),
+				compose_from_composer: true,
+				composer: a.composer,
+				override_profile_docs: ov_docs,
+				validate_only: true
+			});
+		}
+	}
+	return res || { ok: true, checked: false };
+}
+
+function preview_profile(profile_path, opts) {
+	let options = opts || {};
+	let bres = cb.build_config({ ...(options.opts || {}), profile_path: profile_path, validate_only: true, skip_check: true });
+	if (!bres || !bres.ok) {
+		return {
+			ok: false,
+			code: bres?.code || common.ERR_VALIDATE_FAILED,
+			error: bres?.error || 'profile synthesis failed',
+			warnings: bres?.warnings || []
+		};
+	}
+
+	let pchk = cb.run_preview_check(bres.config, options);
+	return {
+		ok: true,
+		effective: bres.config,
+		effective_json: sprintf('%.2J\n', bres.config),
+		warnings: bres.context?.warnings || [],
+		checked: pchk.checked,
+		check_ok: pchk.check_ok,
+		check_error: pchk.check_error
+	};
+}
+
+function save_profile_meta(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
+
+	let name = trim('' + (a.name || ''));
+	if (length(name) == 0)
+		return common.fail(common.ERR_INVALID_ARG, 'profile name is required');
+
+	let ptype = trim('' + (a.type || 'subscription'));
+	if (ptype != 'local' && ptype != 'subscription')
+		return common.fail(common.ERR_INVALID_ARG, 'profile type must be local or subscription');
+
+	let filename = a.filename;
+	if (!common.is_valid_profile_filename(filename))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid profile filename: %s', '' + filename));
+
+	let url = trim('' + (a.url || ''));
+	if (ptype == 'subscription' && !common.is_http_url(url))
+		return common.fail(common.ERR_INVALID_ARG, 'subscription profile requires a valid http(s) URL');
+
+	let interval_hours = 24;
+	if (exists(a, 'update_interval_hours') && a.update_interval_hours != null) {
+		interval_hours = common.parse_int_range(a.update_interval_hours, 1, 720);
+		if (interval_hours == null)
+			return common.fail(common.ERR_INVALID_ARG, 'update_interval_hours must be between 1 and 720');
+	}
+
+	let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
+	if (length(req_id) > 0 && !common.is_valid_section_id(req_id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
+
+	let as_cfg = common.to_bool(a.as_config, false);
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let target_id = req_id;
+	let existing = null;
+	let old_fname = '';
+
+	if (length(target_id) > 0) {
+		existing = uci_cfg?.[target_id];
+		if (type(existing) != 'object' || existing['.type'] != 'profile')
+			return common.fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', target_id));
+		if (uci_cfg?.global?.active_profile == target_id && !as_cfg)
+			return common.fail(common.ERR_CONFLICT, sprintf('cannot disable standalone config while profile "%s" is active', target_id));
+		old_fname = existing.filename || '';
+	} else {
+		target_id = common.make_unique_section_id(uci_cfg, filename || name, 'profile');
+	}
+
+	let dup = find_profile_by_filename(uci_cfg, filename, target_id);
+	if (dup)
+		return common.fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by profile "%s"', filename, dup.id));
+
+	let moved_from = null;
+	let moved_to = null;
+	if (existing && old_fname != filename && common.is_valid_profile_filename(old_fname)) {
+		let src_path = profiles_dir + '/' + old_fname;
+		let dst_path = profiles_dir + '/' + filename;
+		if (fs.lstat(dst_path) != null)
+			return common.fail(common.ERR_CONFLICT, sprintf('profile file "%s" already exists on disk', filename));
+		let st_src = fs.lstat(src_path);
+		if (st_src) {
+			if (st_src.type != 'file')
+				return common.fail(common.ERR_INVALID_ARG, 'profile path must be a regular file');
+			if (!fs.rename(src_path, dst_path))
+				return common.fail(common.ERR_INTERNAL, sprintf('failed to rename profile file "%s" to "%s"', old_fname, filename));
+			moved_from = src_path;
+			moved_to = dst_path;
+		}
+	}
+
+	let ua = trim('' + (a.user_agent || ''));
+	if (length(ua) == 0)
+		ua = DEFAULT_USER_AGENT;
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.set('nimbus', target_id, 'profile');
+		cur.set('nimbus', target_id, 'name', name);
+		cur.set('nimbus', target_id, 'type', ptype);
+		cur.set('nimbus', target_id, 'filename', filename);
+		cur.set('nimbus', target_id, 'as_config', as_cfg ? '1' : '0');
+		cur.set('nimbus', target_id, 'url', (ptype == 'subscription') ? url : '');
+		cur.set('nimbus', target_id, 'user_agent', ua);
+		cur.set('nimbus', target_id, 'via_proxy', common.to_uci_bool(a.via_proxy, false));
+		cur.set('nimbus', target_id, 'auto_update', common.to_uci_bool(a.auto_update, false));
+		cur.set('nimbus', target_id, 'update_interval_hours', '' + interval_hours);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit profile metadata'
+	});
+	if (!uci_res.ok) {
+		if (moved_from && moved_to)
+			fs.rename(moved_to, moved_from);
+		return uci_res;
+	}
+
+	return { ok: true, section_id: target_id };
+}
+
+function delete_profile(section_id, opts) {
+	let options = opts || {};
+	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
+	let composers_dir = options.composers_dir || common.COMPOSERS_DIR;
+	if (!common.is_valid_section_id(section_id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + section_id));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let sec = uci_cfg?.[section_id];
+	if (type(sec) != 'object' || sec['.type'] != 'profile')
+		return common.fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', section_id));
+
+	if (uci_cfg?.global?.active_profile == section_id)
+		return common.fail(common.ERR_CONFLICT, sprintf('cannot delete active profile "%s"', section_id));
+
+	let refs = cc.find_composers_using_profile(uci_cfg, section_id, { composers_dir: composers_dir });
+	if (length(refs) > 0) {
+		let names = [];
+		for (let r in refs)
+			push(names, r.name || r.id);
+		return common.fail(common.ERR_CONFLICT,
+			sprintf('cannot delete profile "%s" while enabled in composer(s): %s', section_id, join(', ', names)));
+	}
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.delete('nimbus', section_id);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to delete profile section'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	let fname = sec.filename;
+	let fresh_uci = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	if (common.is_valid_profile_filename(fname) && !find_profile_by_filename(fresh_uci, fname, null))
+		fs.unlink(profiles_dir + '/' + fname);
+
+	return { ok: true, section_id: section_id };
+}
+
 export {
 	CRON_TAG,
 	CRON_EXPR,
 	list_profiles,
+	validate_staged_profile,
+	preview_profile,
+	save_profile_meta,
+	delete_profile,
 	update_profiles,
 	update_profile,
 	run_scheduled_updates,

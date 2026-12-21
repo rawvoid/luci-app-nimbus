@@ -712,10 +712,554 @@ function reload_access_control(uci_cfg, opts) {
 	};
 }
 
+function find_list_by_filename(uci_cfg, filename, skip_id) {
+	for (let k, sec in (uci_cfg || {})) {
+		if (type(sec) != 'object' || sec['.type'] != 'list_source')
+			continue;
+		if ((sec.type || 'url') != 'local')
+			continue;
+		let id = sec['.name'] || k;
+		if (skip_id && id == skip_id)
+			continue;
+		if (sec.filename == filename)
+			return { id: id, section: sec };
+	}
+	return null;
+}
+
+function save_access_policy(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let cur_acc = uci_cfg?.access || {};
+
+	let enabled_str = common.to_uci_bool(exists(a, 'enabled') && a.enabled != null ? a.enabled : cur_acc.enabled, true);
+	let auto_str = common.to_uci_bool(exists(a, 'auto_update') && a.auto_update != null ? a.auto_update : cur_acc.auto_update, true);
+
+	let def_pol = lc(trim('' + ((exists(a, 'default_policy') && a.default_policy != null && length(trim('' + a.default_policy)) > 0)
+		? a.default_policy
+		: (cur_acc.default_policy || 'proxy'))));
+	if (def_pol != 'proxy' && def_pol != 'bypass' && def_pol != 'block')
+		return common.fail(common.ERR_INVALID_ARG, 'default_policy must be proxy, bypass, or block');
+
+	let dev_mode = lc(trim('' + ((exists(a, 'lan_device_mode') && a.lan_device_mode != null && length(trim('' + a.lan_device_mode)) > 0)
+		? a.lan_device_mode
+		: (cur_acc.lan_device_mode || 'default_proxy'))));
+	if (dev_mode != 'default_proxy' && dev_mode != 'default_bypass')
+		return common.fail(common.ERR_INVALID_ARG, 'lan_device_mode must be default_proxy or default_bypass');
+
+	let cron_expr = trim('' + ((exists(a, 'update_cron') && a.update_cron != null && length(trim('' + a.update_cron)) > 0)
+		? a.update_cron
+		: (cur_acc.update_cron || ac.DEFAULT_CRON_EXPR)));
+	if (!common.is_valid_cron_expr(cron_expr))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid 5-field cron expression: %s', cron_expr));
+
+	return common.uci_commit((cur) => {
+		cur.set('nimbus', 'access', 'access');
+		cur.set('nimbus', 'access', 'enabled', enabled_str);
+		cur.set('nimbus', 'access', 'default_policy', def_pol);
+		cur.set('nimbus', 'access', 'lan_device_mode', dev_mode);
+		cur.set('nimbus', 'access', 'auto_update', auto_str);
+		cur.set('nimbus', 'access', 'update_cron', cron_expr);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit access policy config'
+	});
+}
+
+function save_access_rule(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+
+	let name = trim('' + (a.name || ''));
+	if (length(name) == 0)
+		return common.fail(common.ERR_INVALID_ARG, 'rule name is required');
+
+	let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
+	if (length(req_id) > 0 && !common.is_valid_section_id(req_id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
+
+	let mtype = lc(trim('' + (a.match_type || '')));
+	if (index([ 'ip', 'port', 'ip_port', 'domain', 'list' ], mtype) < 0)
+		return common.fail(common.ERR_INVALID_ARG, 'match_type must be ip, port, ip_port, domain, or list');
+
+	let policy = lc(trim('' + (a.policy || '')));
+	if (policy != 'bypass' && policy != 'proxy' && policy != 'block')
+		return common.fail(common.ERR_INVALID_ARG, 'policy must be bypass, proxy, or block');
+
+	let default_proto = (mtype == 'port' || mtype == 'ip_port') ? 'tcp_udp' : 'all';
+	let proto = lc(trim('' + ((exists(a, 'proto') && a.proto != null && length(trim('' + a.proto)) > 0) ? a.proto : default_proto)));
+	if (index([ 'all', 'tcp', 'udp', 'tcp_udp' ], proto) < 0)
+		return common.fail(common.ERR_INVALID_ARG, 'proto must be all, tcp, udp, or tcp_udp');
+
+	if ((mtype == 'port' || mtype == 'ip_port') && proto == 'all')
+		return common.fail(common.ERR_VALIDATE_FAILED, 'port rules require proto to be tcp, udp, or tcp_udp');
+
+	if (mtype == 'domain' && proto != 'all')
+		return common.fail(common.ERR_VALIDATE_FAILED, 'domain rules only support proto "all"');
+
+	let norm_ips = [];
+	let norm_ports = [];
+	let norm_domains = [];
+	let list_id = '';
+
+	if (mtype == 'ip' || mtype == 'ip_port') {
+		let ips_res = common.parse_ip_cidr_list(a.ips);
+		if (!ips_res.ok)
+			return common.fail(ips_res.code || common.ERR_VALIDATE_FAILED, ips_res.error);
+		if (length(ips_res.ips) == 0)
+			return common.fail(common.ERR_INVALID_ARG, 'at least one IP or CIDR is required');
+		norm_ips = ips_res.ips;
+	}
+
+	if (mtype == 'port' || mtype == 'ip_port') {
+		let ports_res = common.parse_port_list(a.ports);
+		if (!ports_res.ok)
+			return common.fail(ports_res.code || common.ERR_VALIDATE_FAILED, ports_res.error);
+		if (length(ports_res.ports) == 0)
+			return common.fail(common.ERR_INVALID_ARG, 'at least one port or port range is required');
+		norm_ports = ports_res.ports;
+	}
+
+	if (mtype == 'domain') {
+		let dom_res = common.parse_domain_list(a.domains);
+		if (!dom_res.ok)
+			return common.fail(dom_res.code || common.ERR_VALIDATE_FAILED, dom_res.error);
+		if (length(dom_res.domains) == 0)
+			return common.fail(common.ERR_INVALID_ARG, 'at least one domain is required');
+		norm_domains = dom_res.domains;
+	}
+
+	if (mtype == 'list') {
+		list_id = trim('' + (a.list_id || ''));
+		if (!common.is_valid_section_id(list_id))
+			return common.fail(common.ERR_INVALID_ARG, 'list_id is required when match_type is list');
+	}
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+
+	if (mtype == 'list') {
+		let lsec = uci_cfg?.[list_id];
+		if (type(lsec) != 'object' || lsec['.type'] != 'list_source')
+			return common.fail(common.ERR_NOT_FOUND, sprintf('list_source "%s" not found', list_id));
+		if (ac.normalize_list_format(lsec.format) == 'domain' && proto != 'all')
+			return common.fail(common.ERR_VALIDATE_FAILED, 'rules referencing a domain list_source must use proto "all"');
+	}
+
+	let target_id = req_id;
+	if (length(target_id) > 0) {
+		let existing = uci_cfg?.[target_id];
+		if (type(existing) != 'object' || existing['.type'] != 'access_rule')
+			return common.fail(common.ERR_NOT_FOUND, sprintf('access_rule section "%s" not found', target_id));
+	} else {
+		let pref = match(lc(name), /^rule_/) ? name : ('rule_' + name);
+		target_id = common.make_unique_section_id(uci_cfg, pref, 'rule');
+	}
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.set('nimbus', target_id, 'access_rule');
+		cur.set('nimbus', target_id, 'name', name);
+		cur.set('nimbus', target_id, 'enabled', common.to_uci_bool(a.enabled, true));
+		cur.set('nimbus', target_id, 'match_type', mtype);
+		cur.set('nimbus', target_id, 'proto', proto);
+		cur.set('nimbus', target_id, 'policy', policy);
+
+		cur.delete('nimbus', target_id, 'ips');
+		cur.delete('nimbus', target_id, 'ports');
+		cur.delete('nimbus', target_id, 'domains');
+		cur.delete('nimbus', target_id, 'list_id');
+
+		if (length(norm_ips) > 0)
+			cur.set('nimbus', target_id, 'ips', norm_ips);
+		if (length(norm_ports) > 0)
+			cur.set('nimbus', target_id, 'ports', norm_ports);
+		if (length(norm_domains) > 0)
+			cur.set('nimbus', target_id, 'domains', norm_domains);
+		if (length(list_id) > 0)
+			cur.set('nimbus', target_id, 'list_id', list_id);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit access_rule'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	return { ok: true, section_id: target_id };
+}
+
+function delete_access_rule(section_id, opts) {
+	let options = opts || {};
+	let id = (type(section_id) == 'string') ? trim(section_id) : '';
+	if (!common.is_valid_section_id(id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + section_id));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let sec = uci_cfg?.[id];
+	if (type(sec) != 'object' || sec['.type'] != 'access_rule')
+		return common.fail(common.ERR_NOT_FOUND, sprintf('access_rule section "%s" not found', id));
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.delete('nimbus', id);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to delete access_rule section'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	return { ok: true, section_id: id };
+}
+
+function save_lan_device(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+
+	let name = trim('' + (a.name || ''));
+	let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
+	if (length(req_id) > 0 && !common.is_valid_section_id(req_id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
+
+	let policy = lc(trim('' + (a.policy || '')));
+	if (policy != 'bypass' && policy != 'proxy' && policy != 'block')
+		return common.fail(common.ERR_INVALID_ARG, 'device policy must be bypass, proxy, or block');
+
+	let mac_res = common.parse_mac_list(a.mac);
+	if (!mac_res.ok)
+		return common.fail(mac_res.code || common.ERR_VALIDATE_FAILED, mac_res.error);
+
+	let ip_res = common.parse_ip_cidr_list(a.ip);
+	if (!ip_res.ok)
+		return common.fail(ip_res.code || common.ERR_VALIDATE_FAILED, ip_res.error);
+
+	if (length(mac_res.macs) == 0 && length(ip_res.ips) == 0)
+		return common.fail(common.ERR_INVALID_ARG, 'at least one valid MAC or IP/CIDR is required');
+
+	let mac_upper = [];
+	for (let m in mac_res.macs)
+		push(mac_upper, uc(m));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let target_id = req_id;
+	if (length(target_id) > 0) {
+		let existing = uci_cfg?.[target_id];
+		if (type(existing) != 'object' || existing['.type'] != 'lan_device')
+			return common.fail(common.ERR_NOT_FOUND, sprintf('lan_device section "%s" not found', target_id));
+	} else {
+		let seed = length(name) > 0 ? name : (ip_res.ips[0] || mac_upper[0] || 'device');
+		let pref = match(lc(seed), /^dev_/) ? seed : ('dev_' + seed);
+		target_id = common.make_unique_section_id(uci_cfg, pref, 'dev');
+	}
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.set('nimbus', target_id, 'lan_device');
+		cur.set('nimbus', target_id, 'name', name);
+		cur.set('nimbus', target_id, 'enabled', common.to_uci_bool(a.enabled, true));
+		cur.set('nimbus', target_id, 'mac', join(', ', mac_upper));
+		cur.set('nimbus', target_id, 'ip', join(', ', ip_res.ips));
+		cur.set('nimbus', target_id, 'policy', policy);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit lan_device'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	return { ok: true, section_id: target_id };
+}
+
+function delete_lan_device(section_id, opts) {
+	let options = opts || {};
+	let id = (type(section_id) == 'string') ? trim(section_id) : '';
+	if (!common.is_valid_section_id(id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + section_id));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let sec = uci_cfg?.[id];
+	if (type(sec) != 'object' || sec['.type'] != 'lan_device')
+		return common.fail(common.ERR_NOT_FOUND, sprintf('lan_device section "%s" not found', id));
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.delete('nimbus', id);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to delete lan_device section'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	return { ok: true, section_id: id };
+}
+
+function reorder_access_sections(target, section_ids, opts) {
+	let options = opts || {};
+	let tgt = lc(trim('' + (target || '')));
+	if (tgt != 'rule' && tgt != 'device')
+		return common.fail(common.ERR_INVALID_ARG, 'target must be rule or device');
+
+	let raw_ids = common.split_tokens(section_ids);
+	let ordered_ids = [];
+	let seen_req = {};
+	for (let id in raw_ids) {
+		if (!common.is_valid_section_id(id))
+			return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id in reorder list: %s', id));
+		if (exists(seen_req, id))
+			return common.fail(common.ERR_INVALID_ARG, sprintf('duplicate section_id in reorder list: %s', id));
+		seen_req[id] = true;
+		push(ordered_ids, id);
+	}
+
+	let sec_type = (tgt == 'rule') ? 'access_rule' : 'lan_device';
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let existing_secs = common.collect_ordered_sections(uci_cfg, sec_type);
+	let existing_map = {};
+	for (let item in existing_secs)
+		existing_map[item.id] = true;
+
+	for (let id in ordered_ids) {
+		if (!exists(existing_map, id))
+			return common.fail(common.ERR_NOT_FOUND, sprintf('%s section "%s" not found', sec_type, id));
+	}
+	if (length(ordered_ids) != length(existing_secs))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('section_ids must include all %d existing %s sections', length(existing_secs), sec_type));
+
+	if (length(ordered_ids) > 1) {
+		let uci_res = common.uci_commit((cur) => {
+			let all_map = cur.get_all('nimbus') || {};
+			let total = length(keys(all_map));
+			if (total > 1) {
+				for (let id in ordered_ids)
+					cur.reorder('nimbus', id, total - 1);
+			}
+		}, {
+			uci_confdir: options.uci_confdir,
+			uci_savedir: options.uci_savedir,
+			error: 'failed to commit reordered sections'
+		});
+		if (!uci_res.ok)
+			return uci_res;
+	}
+
+	return { ok: true, target: tgt };
+}
+
+function prepare_list_source_save(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+	let local_dir = options.local_dir || common.LOCAL_LISTS_DIR;
+
+	let name = trim('' + (a.name || ''));
+	if (length(name) == 0)
+		return common.fail(common.ERR_INVALID_ARG, 'list_source name is required');
+
+	let ltype = trim('' + (a.type || 'local'));
+	if (ltype != 'local' && ltype != 'url')
+		return common.fail(common.ERR_INVALID_ARG, 'list_source type must be local or url');
+
+	let has_fmt_arg = (exists(a, 'format') && a.format != null && length(trim('' + a.format)) > 0);
+	let fmt_arg = has_fmt_arg ? lc(trim('' + a.format)) : null;
+	if (fmt_arg != null && fmt_arg != 'ip' && fmt_arg != 'domain')
+		return common.fail(common.ERR_INVALID_ARG, 'list_source format must be ip or domain');
+
+	let family_arg = lc(trim('' + (a.family || 'auto')));
+	if (family_arg != 'auto' && family_arg != 'ipv4' && family_arg != 'ipv6')
+		return common.fail(common.ERR_INVALID_ARG, 'list_source family must be auto, ipv4, or ipv6');
+
+	let filename = a.filename || '';
+	let url = trim('' + (a.url || ''));
+	if (ltype == 'local') {
+		if (!common.is_valid_list_filename(filename))
+			return common.fail(common.ERR_INVALID_ARG, sprintf('invalid list filename: %s', '' + filename));
+	} else if (!common.is_http_url(url)) {
+		return common.fail(common.ERR_INVALID_ARG, 'url list_source requires a valid http(s) URL');
+	}
+
+	let req_id = (type(a.section_id) == 'string') ? trim(a.section_id) : '';
+	if (length(req_id) > 0 && !common.is_valid_section_id(req_id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', req_id));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let target_id = req_id;
+	let existing = null;
+	if (length(target_id) > 0) {
+		existing = uci_cfg?.[target_id];
+		if (type(existing) != 'object' || existing['.type'] != 'list_source')
+			return common.fail(common.ERR_NOT_FOUND, sprintf('list_source section "%s" not found', target_id));
+	} else {
+		target_id = common.make_unique_section_id(uci_cfg, filename || name, 'list');
+	}
+
+	let fmt = fmt_arg ?? ac.normalize_list_format(existing?.format);
+	let family = ac.normalize_list_family(fmt, family_arg);
+
+	if (existing && fmt == 'domain') {
+		for (let r in ac.find_rules_using_list(uci_cfg, target_id)) {
+			if (r.proto != 'all') {
+				return common.fail(common.ERR_CONFLICT,
+					sprintf('cannot set list_source "%s" format to domain while referenced by protocol-restricted rule "%s"', target_id, r.name || r.id));
+			}
+		}
+	}
+
+	let is_new = (existing == null);
+	let old_type = existing ? (existing.type || 'url') : null;
+	let old_fname = existing ? (existing.filename || '') : '';
+	let old_url = existing ? trim('' + (existing.url || '')) : '';
+	let old_fmt = ac.normalize_list_format(existing?.format);
+	let old_family = ac.normalize_list_family(old_fmt, existing?.family);
+
+	let local_path = (ltype == 'local') ? (local_dir + '/' + filename) : null;
+	let need_local_validate = false;
+	if (ltype == 'local') {
+		let dup = find_list_by_filename(uci_cfg, filename, target_id);
+		if (dup)
+			return common.fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by list_source "%s"', filename, dup.id));
+
+		let st_existing = fs.lstat(local_path);
+		if (st_existing && st_existing.type != 'file')
+			return common.fail(common.ERR_INVALID_ARG, 'local list path must be a regular file');
+
+		need_local_validate = (is_new || old_type != 'local' || old_fname != filename || old_fmt != fmt || old_family != family) &&
+			(fs.stat(local_path) != null);
+	}
+
+	return {
+		ok: true,
+		need_local_validate: need_local_validate,
+		validate_args: need_local_validate ? {
+			path: local_path,
+			filename: filename,
+			format: fmt,
+			family: family
+		} : null,
+		plan: {
+			target_id: target_id,
+			name: name,
+			type: ltype,
+			format: fmt,
+			enabled: common.to_uci_bool(a.enabled, true),
+			family: family,
+			filename: filename,
+			url: url,
+			via_proxy: common.to_uci_bool(a.via_proxy, false),
+			existing: (existing != null),
+			old_type: old_type,
+			old_fname: old_fname,
+			old_url: old_url,
+			old_fmt: old_fmt,
+			local_path: local_path
+		}
+	};
+}
+
+function commit_list_source_save(plan, opts) {
+	let options = opts || {};
+	let local_dir = options.local_dir || common.LOCAL_LISTS_DIR;
+	let cache_dir = options.cache_dir || common.CACHE_LISTS_DIR;
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.set('nimbus', plan.target_id, 'list_source');
+		cur.set('nimbus', plan.target_id, 'name', plan.name);
+		cur.set('nimbus', plan.target_id, 'type', plan.type);
+		cur.set('nimbus', plan.target_id, 'format', plan.format);
+		cur.set('nimbus', plan.target_id, 'enabled', plan.enabled);
+		cur.set('nimbus', plan.target_id, 'family', plan.family);
+		if (plan.type == 'local') {
+			cur.set('nimbus', plan.target_id, 'filename', plan.filename);
+			cur.set('nimbus', plan.target_id, 'url', '');
+			cur.set('nimbus', plan.target_id, 'via_proxy', '0');
+		} else {
+			cur.set('nimbus', plan.target_id, 'filename', '');
+			cur.set('nimbus', plan.target_id, 'url', plan.url);
+			cur.set('nimbus', plan.target_id, 'via_proxy', plan.via_proxy);
+		}
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit list_source metadata'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	if (plan.existing) {
+		if (plan.old_type == 'local' && (plan.type != 'local' || plan.old_fname != plan.filename)) {
+			let fresh_uci = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+			if (common.is_valid_list_filename(plan.old_fname) && !find_list_by_filename(fresh_uci, plan.old_fname, null))
+				fs.unlink(local_dir + '/' + plan.old_fname);
+		} else if (plan.old_type == 'url' && (plan.type != 'url' || plan.old_url != plan.url || plan.old_fmt != plan.format)) {
+			fs.unlink(cache_dir + '/' + plan.target_id + '.txt');
+		}
+	}
+
+	if (plan.type == 'local' && !fs.stat(plan.local_path))
+		common.atomic_write(plan.local_path, '', 0644);
+
+	return { ok: true, section_id: plan.target_id };
+}
+
+function delete_list_source(section_id, opts) {
+	let options = opts || {};
+	let local_dir = options.local_dir || common.LOCAL_LISTS_DIR;
+	let cache_dir = options.cache_dir || common.CACHE_LISTS_DIR;
+	if (!common.is_valid_section_id(section_id))
+		return common.fail(common.ERR_INVALID_ARG, sprintf('invalid section_id: %s', '' + section_id));
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let sec = uci_cfg?.[section_id];
+	if (type(sec) != 'object' || sec['.type'] != 'list_source')
+		return common.fail(common.ERR_NOT_FOUND, sprintf('list_source section "%s" not found', section_id));
+
+	let refs = ac.find_rules_using_list(uci_cfg, section_id);
+	if (length(refs) > 0) {
+		let names = [];
+		for (let r in refs)
+			push(names, r.name || r.id);
+		return common.fail(common.ERR_CONFLICT,
+			sprintf('cannot delete list_source "%s" while referenced by access rule(s): %s', section_id, join(', ', names)));
+	}
+
+	let ltype = sec.type || 'url';
+	let fname = sec.filename || '';
+
+	let uci_res = common.uci_commit((cur) => {
+		cur.delete('nimbus', section_id);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to delete list_source section'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	if (ltype == 'local' && common.is_valid_list_filename(fname)) {
+		let fresh_uci = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+		if (!find_list_by_filename(fresh_uci, fname, null))
+			fs.unlink(local_dir + '/' + fname);
+	} else {
+		fs.unlink(cache_dir + '/' + section_id + '.txt');
+	}
+
+	return { ok: true, section_id: section_id };
+}
+
 export {
 	try_get_cached_access_summary,
 	try_get_cached_access_status,
 	collect_access_model,
 	get_access_status,
-	reload_access_control
+	reload_access_control,
+	find_list_by_filename,
+	save_access_policy,
+	save_access_rule,
+	delete_access_rule,
+	save_lan_device,
+	delete_lan_device,
+	reorder_access_sections,
+	prepare_list_source_save,
+	commit_list_source_save,
+	delete_list_source
 };

@@ -1184,6 +1184,101 @@ function build_config(opts) {
 	return tr;
 }
 
+function run_preview_check(cfg_obj, opts) {
+	let options = opts || {};
+	if (options.validate === false || options.bin_ok !== true)
+		return { checked: false, check_ok: null, check_error: null };
+
+	let tmp_cfg = common.next_tmp_path(sprintf('%s/nimbus-preview', getenv('TMPDIR') || '/tmp'));
+	if (!common.write_json_atomic(tmp_cfg, cfg_obj, 0600))
+		return { checked: true, check_ok: false, check_error: 'failed to stage preview config for sing-box check' };
+
+	let chk = null;
+	try {
+		chk = run_singbox_check(options.bin_path, tmp_cfg, options.check_dir || options.opts?.check_dir || common.CHECK_DIR);
+	} catch (e) {
+		fs.unlink(tmp_cfg);
+		die(e);
+	}
+	fs.unlink(tmp_cfg);
+
+	let ok = (chk?.ok === true);
+	return {
+		checked: true,
+		check_ok: ok,
+		check_error: ok ? null : (chk?.error || 'sing-box check failed')
+	};
+}
+
+function preview_composer(opts) {
+	let options = opts || {};
+	let bres = build_config({
+		...(options.opts || {}),
+		compose_from_composer: true,
+		composer: options.composer,
+		composer_file: options.composer_file,
+		validate_only: true,
+		skip_check: true
+	});
+	if (!bres || !bres.ok) {
+		return {
+			ok: false,
+			code: bres?.code || common.ERR_VALIDATE_FAILED,
+			error: bres?.error || 'composer transform failed',
+			warnings: bres?.warnings || []
+		};
+	}
+
+	let pchk = run_preview_check(bres.config, options);
+	return {
+		ok: true,
+		composed: bres.composed_config,
+		effective: bres.config,
+		composed_json: sprintf('%.2J\n', bres.composed_config),
+		effective_json: sprintf('%.2J\n', bres.config),
+		warnings: bres.context?.warnings || [],
+		checked: pchk.checked,
+		check_ok: pchk.check_ok,
+		check_error: pchk.check_error,
+		summary: bres.composer_summary || bres.context?.composer || null
+	};
+}
+
+function validate_and_save_composer(composer, composer_file, opts) {
+	let options = opts || {};
+	let want_check = (options.validate !== false && options.bin_ok === true);
+	let bres = build_config({
+		...(options.opts || {}),
+		compose_from_composer: true,
+		composer: composer,
+		validate_only: true,
+		skip_check: !want_check
+	});
+	if (options.validate !== false && (!bres || !bres.ok)) {
+		return {
+			ok: false,
+			code: bres?.code || common.ERR_VALIDATE_FAILED,
+			error: bres?.error || 'composer validation failed',
+			warnings: bres?.warnings || []
+		};
+	}
+
+	let sv = cc.save_composer(composer, composer_file);
+	if (!sv || !sv.ok)
+		return sv || { ok: false, code: common.ERR_INTERNAL, error: 'failed to save composer configuration' };
+
+	let w = bres?.ok ? (bres.context?.warnings || []) : (bres?.warnings || []);
+	return {
+		ok: true,
+		checked: want_check,
+		changed: sv.changed,
+		mtime: sv.mtime,
+		composer: sv.composer,
+		composer_json: sprintf('%.2J\n', sv.composer),
+		warnings: w
+	};
+}
+
 export {
 	classify_core_release_type,
 	probe_core_version,
@@ -1193,5 +1288,8 @@ export {
 	extract_api_secrets,
 	transform_config,
 	run_singbox_check,
-	build_config
+	build_config,
+	run_preview_check,
+	preview_composer,
+	validate_and_save_composer
 };

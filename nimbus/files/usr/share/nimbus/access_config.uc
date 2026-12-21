@@ -95,7 +95,7 @@ function resolve_access_cache_path(opts) {
 		(options.state_file ? common.run_path(fs.dirname(options.state_file), common.ACCESS_CACHE_FILE) : common.ACCESS_CACHE_FILE);
 }
 
-function parse_access_config(uci_cfg, opts) {
+function parse_access_policy(uci_cfg, opts) {
 	let options = opts || {};
 	let acc = uci_cfg?.access || {};
 
@@ -106,6 +106,20 @@ function parse_access_config(uci_cfg, opts) {
 	let lan_device_mode = normalize_lan_mode(options.lan_device_mode ?? acc.lan_device_mode ?? 'default_proxy');
 	let auto_update = (acc.auto_update != '0' && acc.auto_update !== false);
 	let update_cron = trim('' + (acc.update_cron || DEFAULT_CRON_EXPR));
+
+	return {
+		enabled: enabled,
+		default_policy: default_policy,
+		lan_device_mode: lan_device_mode,
+		auto_update: auto_update,
+		update_cron: update_cron
+	};
+}
+
+function parse_access_config(uci_cfg, opts) {
+	let options = opts || {};
+	let pol = parse_access_policy(uci_cfg, options);
+	let enabled = pol.enabled;
 
 	let raw_rules = [];
 	if (type(options.access_rules) == 'array') {
@@ -184,11 +198,7 @@ function parse_access_config(uci_cfg, opts) {
 	}
 
 	return {
-		enabled: enabled,
-		default_policy: default_policy,
-		lan_device_mode: lan_device_mode,
-		auto_update: auto_update,
-		update_cron: update_cron,
+		...pol,
 		rules: rules,
 		devices: devices,
 		sources: sources,
@@ -592,6 +602,7 @@ export {
 	get_list_sections,
 	resolve_source_path,
 	resolve_access_cache_path,
+	parse_access_policy,
 	parse_access_config,
 	resolve_list_source_ref,
 	find_rules_using_list,

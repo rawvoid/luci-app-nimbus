@@ -85,6 +85,11 @@ let uci_cfg = {
 	}
 };
 
+let pol_only = ac.parse_access_policy(uci_cfg);
+check(pol_only.enabled === true && pol_only.default_policy == 'bypass' && pol_only.lan_device_mode == 'default_bypass' &&
+	pol_only.auto_update === false && pol_only.update_cron == '15 4 * * *',
+	'parse_access_policy returns scalar policy fields without scanning sections');
+
 let parsed = ac.parse_access_config(uci_cfg);
 check(parsed.enabled === true && parsed.default_policy == 'bypass' && parsed.lan_device_mode == 'default_bypass',
 	'parse_access_config reads access policy fields');

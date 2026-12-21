@@ -664,4 +664,32 @@ check(dl_bad_to.ok === false && dl_bad_to.rc == 28 &&
 	index(seen_curl, '--proxy') < 0,
 	'common.http_download falls back on invalid timeouts, requires strict bool via_proxy, and reports non-zero rc');
 
+// Exit code constants & shared UCI helpers
+check(common.EXIT_SKIP_RESTART == 10 &&
+	common.EXIT_LOCKED == 11 &&
+	common.EXIT_WAIT_UPSTREAM == 12 &&
+	common.EXIT_PRESERVE_LIVE_FAIL == 13,
+	'common.EXIT_* constants match init.d/nimbus contract');
+check(common.is_valid_section_id('rule_1') === true &&
+	common.is_valid_section_id('bad-id') === false &&
+	common.is_valid_section_id('') === false,
+	'common.is_valid_section_id validates [A-Za-z0-9_]+');
+check(common.make_unique_section_id({ r1: {}, r1_2: {} }, 'r1', 'rule') == 'r1_3' &&
+	common.make_unique_section_id({}, '123-abc.json', 'rule') == 'rule_123_abc',
+	'common.make_unique_section_id sanitizes, prefixes digits, and deduplicates');
+let uci_c_dir = work_dir + '/uci_commit_conf';
+let uci_s_dir = work_dir + '/uci_commit_save';
+check(common.uci_commit((cur) => {
+	cur.set('nimbus', 'sec_test', 'profile');
+	cur.set('nimbus', 'sec_test', 'name', 'Unit Test');
+}, { uci_confdir: uci_c_dir, uci_savedir: uci_s_dir }).ok === true &&
+	common.uci_get_all('nimbus', uci_c_dir, uci_s_dir)?.sec_test?.name == 'Unit Test',
+	'common.uci_commit persists UCI section changes');
+let uci_abort = common.uci_commit(() => common.fail(common.ERR_CONFLICT, 'abort'), {
+	uci_confdir: uci_c_dir,
+	uci_savedir: uci_s_dir
+});
+check(uci_abort.ok === false && uci_abort.code == common.ERR_CONFLICT,
+	'common.uci_commit unloads without committing when mutate_fn returns error');
+
 printf('test_common.uc: %d assertions passed\n', passed);

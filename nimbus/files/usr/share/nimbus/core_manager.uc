@@ -1568,6 +1568,132 @@ function precheck_switch_core(bin_path, opts) {
 	};
 }
 
+function remove_core_slot(channel, opts) {
+	let options = opts || {};
+	let raw_ch = (type(channel) == 'string') ? lc(trim(channel)) : '';
+	if (raw_ch != 'stable' && raw_ch != 'prerelease')
+		return common.fail(common.ERR_INVALID_ARG, 'channel must be "stable" or "prerelease"');
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let target_bin = resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: options.bin_dir });
+	let active_bin = resolve_active_core_bin(uci_cfg, { bin_path: options.bin_path, bin_dir: options.bin_dir });
+	let is_active = same_bin_path(target_bin, active_bin);
+	if (is_active && is_service_active({ state_file: options.state_file, pid_file: options.pid_file }))
+		return common.fail(common.ERR_CONFLICT, 'cannot remove the active core binary while service is running; stop the service or switch to another core first');
+
+	let lst = fs.lstat(target_bin);
+	if (lst) {
+		if (lst.type == 'directory')
+			return common.fail(common.ERR_INVALID_ARG, 'target binary path is a directory');
+		if (!fs.unlink(target_bin))
+			return common.fail(common.ERR_INTERNAL, sprintf('failed to remove %s', target_bin));
+	}
+
+	if (is_active) {
+		let uci_res = common.uci_commit((cur) => {
+			if (!uci_cfg?.core)
+				cur.set('nimbus', 'core', 'core');
+			cur.set('nimbus', 'core', 'active_bin', '');
+		}, {
+			uci_confdir: options.uci_confdir,
+			uci_savedir: options.uci_savedir,
+			error: 'failed to clear active_bin in UCI'
+		});
+		if (!uci_res.ok)
+			return uci_res;
+
+		state_store.patch_core(options.state_file || common.STATE_FILE, {
+			managed: false,
+			channel: null,
+			release_type: null,
+			bin_path: null,
+			version: null,
+			bin_sha256: null,
+			bin_size: null,
+			bin_mtime: null
+		}, { require_core: true });
+	}
+
+	return {
+		ok: true,
+		channel: raw_ch,
+		cleared_active: is_active
+	};
+}
+
+function save_core_settings(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+
+	let bin_dir = common.normalize_abs_dir((type(a.bin_dir) == 'string') ? a.bin_dir : '');
+	if (!bin_dir)
+		return common.fail(common.ERR_INVALID_ARG, 'bin_dir must be a valid absolute directory path');
+
+	let dst_st = fs.stat(bin_dir);
+	if (dst_st && dst_st.type != 'directory')
+		return common.fail(common.ERR_INVALID_ARG, 'bin_dir points to a file instead of a directory');
+
+	let repo = (type(a.repo) == 'string') ? trim(a.repo) : '';
+	if (!match(repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/))
+		return common.fail(common.ERR_INVALID_ARG, 'repo must match owner/repo format (e.g. SagerNet/sing-box)');
+
+	let mirror_prefix = (type(a.mirror_prefix) == 'string') ? trim(a.mirror_prefix) : '';
+	if (length(mirror_prefix) > 0 && !common.is_http_url(mirror_prefix))
+		return common.fail(common.ERR_INVALID_ARG, 'mirror_prefix must be empty or start with http:// or https://');
+
+	let via_proxy = common.to_uci_bool(a.download_via_proxy, false);
+
+	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let old_dir = resolve_core_dir(uci_cfg, {});
+	let old_active_bin = resolve_active_core_bin(uci_cfg, { bin_dir: old_dir });
+	let old_slot_ch = old_active_bin ? resolve_managed_slot_channel(old_active_bin, uci_cfg, { bin_dir: old_dir }) : null;
+	let dir_changed = (old_dir != bin_dir);
+	let remapped_bin = (dir_changed && old_slot_ch) ? resolve_slot_bin_path(old_slot_ch, null, { bin_dir: bin_dir }) : null;
+
+	if (!common.ensure_dir(bin_dir, 0755))
+		return common.fail(common.ERR_INTERNAL, sprintf('failed to create core directory: %s', bin_dir));
+
+	let uci_res = common.uci_commit((cur) => {
+		if (!uci_cfg?.core)
+			cur.set('nimbus', 'core', 'core');
+		cur.set('nimbus', 'core', 'bin_dir', bin_dir);
+		if (remapped_bin)
+			cur.set('nimbus', 'core', 'active_bin', remapped_bin);
+		cur.set('nimbus', 'core', 'repo', repo);
+		if (length(mirror_prefix) > 0)
+			cur.set('nimbus', 'core', 'mirror_prefix', mirror_prefix);
+		else
+			cur.delete('nimbus', 'core', 'mirror_prefix');
+		cur.set('nimbus', 'core', 'download_via_proxy', via_proxy);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit core settings'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	if (!remapped_bin) {
+		return {
+			ok: true,
+			need_reload: false,
+			core_missing: false
+		};
+	}
+
+	let new_bin_ok = (fs.stat(remapped_bin)?.type == 'file' && fs.access(remapped_bin, 'x'));
+	let st_before = state_store.read(options.state_file || common.STATE_FILE) || {};
+	let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
+	let svc_enabled = (uci_cfg?.global?.enabled == '1');
+	let need_reload = (svc_active && svc_enabled && new_bin_ok && !options.skip_reload);
+
+	return {
+		ok: true,
+		need_reload: need_reload,
+		core_missing: !new_bin_ok
+	};
+}
+
 export {
 	DEFAULT_BIN_DIR,
 	DEFAULT_REPO,
@@ -1596,5 +1722,7 @@ export {
 	check_update,
 	get_task_status,
 	install_core,
-	precheck_switch_core
+	precheck_switch_core,
+	remove_core_slot,
+	save_core_settings
 };

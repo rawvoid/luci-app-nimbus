@@ -1114,6 +1114,7 @@ function prepare_list_source_save(args, opts) {
 
 	let local_path = (ltype == 'local') ? (local_dir + '/' + filename) : null;
 	let need_local_validate = false;
+	let validate_args = null;
 	if (ltype == 'local') {
 		let dup = find_list_by_filename(uci_cfg, filename, target_id);
 		if (dup)
@@ -1123,19 +1124,39 @@ function prepare_list_source_save(args, opts) {
 		if (st_existing && st_existing.type != 'file')
 			return common.fail(common.ERR_INVALID_ARG, 'local list path must be a regular file');
 
-		need_local_validate = (is_new || old_type != 'local' || old_fname != filename || old_fmt != fmt || old_family != family) &&
-			(fs.stat(local_path) != null);
+		let is_local_rename = (!is_new && old_type == 'local' && old_fname != filename);
+		if (is_local_rename) {
+			if (st_existing != null)
+				return common.fail(common.ERR_CONFLICT, sprintf('local list file "%s" already exists', filename));
+
+			let old_path = common.is_valid_list_filename(old_fname) ? (local_dir + '/' + old_fname) : null;
+			let st_old = old_path ? fs.lstat(old_path) : null;
+			if (st_old && st_old.type != 'file')
+				return common.fail(common.ERR_INVALID_ARG, 'existing local list path must be a regular file');
+			if ((old_fmt != fmt || old_family != family) && st_old != null) {
+				need_local_validate = true;
+				validate_args = {
+					path: old_path,
+					filename: old_fname,
+					format: fmt,
+					family: family
+				};
+			}
+		} else if ((is_new || old_type != 'local' || old_fmt != fmt || old_family != family) && st_existing != null) {
+			need_local_validate = true;
+			validate_args = {
+				path: local_path,
+				filename: filename,
+				format: fmt,
+				family: family
+			};
+		}
 	}
 
 	return {
 		ok: true,
 		need_local_validate: need_local_validate,
-		validate_args: need_local_validate ? {
-			path: local_path,
-			filename: filename,
-			format: fmt,
-			family: family
-		} : null,
+		validate_args: validate_args,
 		plan: {
 			target_id: target_id,
 			name: name,
@@ -1161,6 +1182,21 @@ function commit_list_source_save(plan, opts) {
 	let local_dir = options.local_dir || common.LOCAL_LISTS_DIR;
 	let cache_dir = options.cache_dir || common.CACHE_LISTS_DIR;
 
+	let renamed_from = null;
+	if (plan.existing && plan.old_type == 'local' && plan.type == 'local' && plan.old_fname != plan.filename) {
+		let old_path = common.is_valid_list_filename(plan.old_fname) ? (local_dir + '/' + plan.old_fname) : null;
+		let st_old = old_path ? fs.lstat(old_path) : null;
+		if (st_old) {
+			if (st_old.type != 'file')
+				return common.fail(common.ERR_INVALID_ARG, 'existing local list path must be a regular file');
+			if (fs.lstat(plan.local_path) != null)
+				return common.fail(common.ERR_CONFLICT, sprintf('local list file "%s" already exists', plan.filename));
+			if (!fs.rename(old_path, plan.local_path))
+				return common.fail(common.ERR_INTERNAL, sprintf('failed to rename local list "%s" to "%s"', plan.old_fname, plan.filename));
+			renamed_from = old_path;
+		}
+	}
+
 	let uci_res = common.uci_commit((cur) => {
 		cur.set('nimbus', plan.target_id, 'list_source');
 		cur.set('nimbus', plan.target_id, 'name', plan.name);
@@ -1182,11 +1218,18 @@ function commit_list_source_save(plan, opts) {
 		uci_savedir: options.uci_savedir,
 		error: 'failed to commit list_source metadata'
 	});
-	if (!uci_res.ok)
+	if (!uci_res.ok) {
+		if (renamed_from && !fs.rename(plan.local_path, renamed_from)) {
+			return common.fail(
+				uci_res.code || common.ERR_INTERNAL,
+				sprintf('%s (and failed to roll back rename of "%s")', uci_res.error || 'failed to commit list_source metadata', plan.old_fname)
+			);
+		}
 		return uci_res;
+	}
 
 	if (plan.existing) {
-		if (plan.old_type == 'local' && (plan.type != 'local' || plan.old_fname != plan.filename)) {
+		if (plan.old_type == 'local' && plan.type != 'local') {
 			let fresh_uci = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 			if (common.is_valid_list_filename(plan.old_fname) && !find_list_by_filename(fresh_uci, plan.old_fname, null))
 				fs.unlink(local_dir + '/' + plan.old_fname);

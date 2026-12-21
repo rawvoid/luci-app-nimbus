@@ -1274,8 +1274,11 @@ function resolve_composer_file_from_opts(uci_cfg, options) {
 }
 
 function load_normalized_composer(uci_cfg, options) {
-	if (options.composer != null)
+	if (options.composer != null) {
+		if (options.normalized === true)
+			return { ok: true, composer: options.composer };
 		return normalize_composer(options.composer);
+	}
 
 	let p_res = resolve_composer_file_from_opts(uci_cfg, options);
 	if (!p_res.ok)
@@ -1386,7 +1389,7 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 		if (length(b.sets) < 2) {
 			let ext = extract_source_nodes(doc, ns, existing_tags_map);
 			if (!ext.ok)
-				return fail(ext.code, ext.error, { warnings: warnings });
+				return fail(ext.code, ext.error, { warnings: warnings, extracted_nodes: length(all_extracted_nodes) });
 
 			for (let w in ext.warnings) {
 				push(warnings, w);
@@ -1402,16 +1405,16 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 				? doc
 				: ((type(doc) == 'object' && type(doc.outbounds) == 'array') ? doc.outbounds : null);
 			if (!raw_arr)
-				return fail(common.ERR_VALIDATE_FAILED, 'source document must be a JSON array of outbounds or an object with outbounds array', { warnings: warnings });
+				return fail(common.ERR_VALIDATE_FAILED, 'source document must be a JSON array of outbounds or an object with outbounds array', { warnings: warnings, extracted_nodes: length(all_extracted_nodes) });
 
 			let compiled = [];
 			for (let bns in b.sets) {
 				let re_inc = compile_regex(bns.include_regex ?? '', 'node_set.include_regex');
 				if (is_regex_err(re_inc))
-					return fail(re_inc.code, re_inc.error, { warnings: warnings });
+					return fail(re_inc.code, re_inc.error, { warnings: warnings, extracted_nodes: length(all_extracted_nodes) });
 				let re_exc = compile_regex(bns.exclude_regex ?? '', 'node_set.exclude_regex');
 				if (is_regex_err(re_exc))
-					return fail(re_exc.code, re_exc.error, { warnings: warnings });
+					return fail(re_exc.code, re_exc.error, { warnings: warnings, extracted_nodes: length(all_extracted_nodes) });
 				if (!exists(per_set_warnings, bns.id))
 					per_set_warnings[bns.id] = [];
 				per_set_nodes[bns.id] = [];
@@ -2198,10 +2201,14 @@ function summarize_composer(uci_cfg, opts) {
 
 	let comp = null;
 	if (options.composer != null) {
-		let norm = normalize_composer(options.composer);
-		if (!norm.ok)
-			return empty_summary;
-		comp = norm.composer;
+		if (options.normalized === true) {
+			comp = options.composer;
+		} else {
+			let norm = normalize_composer(options.composer);
+			if (!norm.ok)
+				return empty_summary;
+			comp = norm.composer;
+		}
 	} else {
 		let p_res = resolve_composer_file_from_opts(uci_cfg, options);
 		if (!p_res.ok || !fs.stat(p_res.path))
@@ -2211,7 +2218,7 @@ function summarize_composer(uci_cfg, opts) {
 			return empty_summary;
 	}
 
-	let res = compose(uci_cfg, { ...options, composer: comp });
+	let res = compose(uci_cfg, { ...options, composer: comp, normalized: true });
 	if (res.ok)
 		return res.summary;
 
@@ -2276,7 +2283,7 @@ function list_composers(uci_cfg, opts) {
 		let lf = (fpath && st != null) ? load_composer_file(fpath) : null;
 		let invalid_file = (st != null && (!lf || !lf.ok));
 		let summary = (exists_file && lf && lf.ok)
-			? summarize_composer(uci_data, { composer: lf.composer, profiles_dir: profiles_dir, doc_cache: doc_cache })
+			? summarize_composer(uci_data, { composer: lf.composer, normalized: true, profiles_dir: profiles_dir, doc_cache: doc_cache })
 			: { ...empty_summary };
 
 		let entry = {

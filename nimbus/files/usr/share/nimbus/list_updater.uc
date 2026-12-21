@@ -8,11 +8,9 @@ import * as am from 'access_manager';
 
 const CRON_TAG = 'nimbus-list-sync';
 const CRON_CMD = '/usr/bin/ucode -S -L /usr/share/nimbus -e \'import * as l from "list_updater"; l.update_lists();\'';
-const DEFAULT_CRON_EXPR = ac.DEFAULT_CRON_EXPR;
 const CURL_CONNECT_TIMEOUT = '10';
 const CURL_MAX_TIME = '30';
 const MAX_UPLOAD_LIST_BYTES = 10 * 1024 * 1024;
-const RE_HTTP_URL = /^https?:\/\/.+/;
 
 function download_url_to_tmp(url, tmp_path, sec, opts, cache_path) {
 	let options = opts || {};
@@ -206,6 +204,17 @@ function update_lists(section_id, opts) {
 		}
 	}
 
+	if (length(targets) == 0 && options.force_reload !== true) {
+		return {
+			ok: true,
+			all_succeeded: true,
+			hot_reloaded: false,
+			dns_reloaded: false,
+			warnings: [],
+			results: []
+		};
+	}
+
 	let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
 	common.ensure_dir(tmp_dir, 0755);
 
@@ -252,7 +261,7 @@ function update_lists(section_id, opts) {
 		let family = ac.normalize_list_family(fmt, sec.family);
 		let url = trim('' + (sec.url || ''));
 
-		if (!match(url, RE_HTTP_URL)) {
+		if (!common.is_http_url(url)) {
 			record_fail(id, fmt, common.ERR_INVALID_ARG, 'invalid or empty URL');
 			continue;
 		}
@@ -374,7 +383,10 @@ function update_lists(section_id, opts) {
 			continue;
 
 		let prev_meta = st?.list_meta?.[sc.id];
-		let meta_drifted = (prev_meta?.family != sc.family || prev_meta?.format != sc.fmt);
+		let meta_drifted = (
+			(prev_meta?.family != null && prev_meta.family != sc.family) ||
+			(prev_meta?.format != null && prev_meta.format != sc.fmt)
+		);
 		let family_drifted = (prev_meta?.family != null && prev_meta.family != sc.family);
 		preparsed_sources[sc.id] = sc.parsed;
 
@@ -516,8 +528,6 @@ function update_lists(section_id, opts) {
 	return out;
 }
 
-const is_valid_cron_expr = common.is_valid_cron_expr;
-
 function build_cron_line(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
@@ -529,13 +539,15 @@ function build_cron_line(uci_cfg, opts) {
 		: (exists(g, 'enabled') ? g.enabled : '1');
 	let enabled = (options.enabled ?? acc.enabled ?? '1');
 	let auto_update = (options.auto_update ?? acc.auto_update ?? '1');
-	let cron_expr = trim('' + (options.update_cron ?? acc.update_cron ?? DEFAULT_CRON_EXPR));
+	let cron_expr = trim('' + (options.update_cron ?? acc.update_cron ?? ''));
+	if (length(cron_expr) == 0)
+		cron_expr = ac.DEFAULT_CRON_EXPR;
 
 	let is_on = (global_enabled != '0' && global_enabled !== false) &&
 		(enabled != '0' && enabled !== false) &&
 		(auto_update == '1' || auto_update === true);
 
-	if (is_on && !is_valid_cron_expr(cron_expr)) {
+	if (is_on && !common.is_valid_cron_expr(cron_expr)) {
 		return {
 			ok: false,
 			code: common.ERR_INVALID_ARG,
@@ -654,12 +666,10 @@ function save_local_list_and_sync(filename, content, opts) {
 
 export {
 	CRON_TAG,
-	DEFAULT_CRON_EXPR,
 	validate_local_list_file,
 	save_local_list,
 	save_local_list_and_sync,
 	update_lists,
-	is_valid_cron_expr,
 	build_cron_line,
 	sync_cron
 };

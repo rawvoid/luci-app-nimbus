@@ -16,14 +16,7 @@ const CURL_CONNECT_TIMEOUT = '15';
 const CURL_MAX_TIME = '60';
 
 function parse_interval_hours(val) {
-	if (type(val) == 'int')
-		return (val >= 1 && val <= 720) ? val : DEFAULT_INTERVAL_HOURS;
-	if (type(val) == 'string' && match(trim(val), /^[0-9]+$/)) {
-		let n = int(trim(val), 10);
-		if (!common.isnan(n) && n >= 1 && n <= 720)
-			return n;
-	}
-	return DEFAULT_INTERVAL_HOURS;
+	return common.parse_int_range(val, 1, 720) ?? DEFAULT_INTERVAL_HOURS;
 }
 
 function get_profile_sections(uci_cfg) {
@@ -185,6 +178,9 @@ function update_profiles(section_id, opts) {
 		}
 	}
 
+	if (length(targets) == 0)
+		return { ok: true, reloaded: false, results: [] };
+
 	let tmp_dir = options.tmp_dir || getenv('TMPDIR') || '/tmp';
 	common.ensure_dir(tmp_dir, 0755);
 	common.ensure_dir(profiles_dir, 0755);
@@ -219,6 +215,20 @@ function update_profiles(section_id, opts) {
 	let results = [];
 	let active_changed = false;
 	let all_ok = true;
+	let probed_core_version = null;
+	let probed_core_release_type = null;
+	let core_ver_probed = false;
+
+	function ensure_probed_core_version() {
+		if (!core_ver_probed && options.skip_check !== true && bin_path) {
+			core_ver_probed = true;
+			let pver = cb.probe_core_version(bin_path);
+			if (pver.ok) {
+				probed_core_version = pver.version;
+				probed_core_release_type = pver.release_type;
+			}
+		}
+	}
 
 	function push_fail(id, err) {
 		all_ok = false;
@@ -250,7 +260,7 @@ function update_profiles(section_id, opts) {
 			continue;
 		}
 
-		if (!match(url, /^https?:\/\/.+/)) {
+		if (!common.is_http_url(url)) {
 			push_fail(id, 'invalid or empty subscription URL');
 			continue;
 		}
@@ -284,12 +294,15 @@ function update_profiles(section_id, opts) {
 			if (type(parsed_json) != 'object') {
 				val_err = 'downloaded subscription is not a valid JSON object';
 			} else {
+				ensure_probed_core_version();
 				let bres = cb.build_config({
 					uci: uci_data,
 					uci_confdir: options.uci_confdir,
 					uci_savedir: options.uci_savedir,
 					raw_config: parsed_json,
 					bin_path: bin_path,
+					core_version: probed_core_version,
+					core_release_type: probed_core_release_type,
 					check_dir: check_dir,
 					validate_only: true,
 					skip_check: (options.skip_check === true)
@@ -310,6 +323,7 @@ function update_profiles(section_id, opts) {
 		}
 
 		if (!val_err && used_by_active_composer) {
+			ensure_probed_core_version();
 			let bres = cb.build_config({
 				uci: uci_data,
 				uci_confdir: options.uci_confdir,
@@ -320,6 +334,8 @@ function update_profiles(section_id, opts) {
 				profiles_dir: profiles_dir,
 				override_profile_docs: { [id]: parsed_json },
 				bin_path: bin_path,
+				core_version: probed_core_version,
+				core_release_type: probed_core_release_type,
 				check_dir: check_dir,
 				validate_only: true,
 				skip_check: (options.skip_check === true)
@@ -340,6 +356,7 @@ function update_profiles(section_id, opts) {
 		push(staged_commits, {
 			id: id,
 			fname: fname,
+			url: url,
 			raw: raw,
 			new_hash: new_hash,
 			as_cfg: as_cfg,
@@ -392,7 +409,8 @@ function update_profiles(section_id, opts) {
 	for (let sc in staged_commits) {
 		let cur_sec = fresh_uci?.[sc.id];
 		if (type(cur_sec) != 'object' || cur_sec['.type'] != 'profile' ||
-			(cur_sec.type || 'local') != 'subscription' || cur_sec.filename != sc.fname) {
+			(cur_sec.type || 'local') != 'subscription' || cur_sec.filename != sc.fname ||
+			trim('' + (cur_sec.url || '')) != sc.url) {
 			continue;
 		}
 
@@ -536,7 +554,6 @@ function sync_cron(uci_cfg, opts) {
 	return common.sync_built_cron(b, options);
 }
 
-const update_profile = update_profiles;
 
 function find_profile_by_filename(uci_cfg, filename, skip_id) {
 	for (let k, sec in (uci_cfg || {})) {
@@ -767,7 +784,6 @@ export {
 	save_profile_meta,
 	delete_profile,
 	update_profiles,
-	update_profile,
 	run_scheduled_updates,
 	has_auto_update_subscriptions,
 	build_cron_line,

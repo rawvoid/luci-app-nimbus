@@ -404,4 +404,38 @@ check(tc_as_cfg_res.ok === false &&
 	fs.readfile(toctou_prof_dir + '/tc_sub.json') == '[]\n',
 	'update_profiles rejects commit when profile as_config flips 0->1 during download');
 
+// 7c. TOCTOU: subscription URL edited during download must skip commit
+let toctou_uci_url = replace(toctou_uci, 'https://example.com/sub.json', 'https://example.com/sub-new.json');
+common.atomic_write(toctou_conf_dir + '/nimbus', toctou_uci, 0644);
+let tc_url_res = pu.update_profiles('tc_sub', {
+	uci_confdir: toctou_conf_dir,
+	profiles_dir: toctou_prof_dir,
+	composers_dir: toctou_comp_dir,
+	state_file: toctou_state,
+	lock_file: toctou_lock,
+	skip_check: true,
+	runner: (argv) => {
+		let out_idx = index(argv, '-o');
+		common.atomic_write(argv[out_idx + 1], nodes_arr_raw, 0600);
+		common.atomic_write(toctou_conf_dir + '/nimbus', toctou_uci_url, 0644);
+		return 0;
+	}
+});
+check(tc_url_res.ok === true &&
+	fs.readfile(toctou_prof_dir + '/tc_sub.json') == '[]\n',
+	'update_profiles skips commit when subscription URL changes during download');
+
+// 7d. Empty targets no-op cron returns early without rewriting state.json
+let pu_noop_conf = work_dir + '/pu_noop_conf';
+let pu_noop_state = work_dir + '/pu_noop_state.json';
+common.ensure_dir(pu_noop_conf, 0755);
+common.atomic_write(pu_noop_conf + '/nimbus', "config global 'global'\n\toption enabled '1'\n", 0644);
+let pu_noop = pu.update_profiles(null, {
+	uci_confdir: pu_noop_conf,
+	state_file: pu_noop_state,
+	lock_file: toctou_lock
+});
+check(pu_noop.ok === true && pu_noop.reloaded === false && length(pu_noop.results) == 0 && fs.stat(pu_noop_state) == null,
+	'update_profiles with zero targets returns early without creating state.json');
+
 printf('test_profile_updater.uc: %d assertions passed\n', passed);

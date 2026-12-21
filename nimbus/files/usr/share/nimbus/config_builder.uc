@@ -1069,16 +1069,13 @@ function build_config(opts) {
 	let skip_check = (options.skip_check === true);
 
 	let core_version = options.core_version || null;
-	let core_release_type = options.core_release_type || null;
-	if (!skip_check || !core_version) {
+	let core_release_type = options.core_release_type || (core_version ? classify_core_release_type(core_version) : null);
+	if (!skip_check && !core_version) {
 		let ver = probe_core_version(bin_path);
-		if (!ver.ok) {
-			if (!skip_check)
-				return ver;
-		} else {
-			core_version = ver.version;
-			core_release_type = ver.release_type;
-		}
+		if (!ver.ok)
+			return ver;
+		core_version = ver.version;
+		core_release_type = ver.release_type;
 	}
 
 	let has_raw_config = (exists(options, 'raw_config') && options.raw_config != null);

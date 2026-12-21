@@ -1037,4 +1037,93 @@ let sw_arbitrary = cm.precheck_switch_core(work_dir + '/etc_nimbus_bin/sing-box'
 check(sw_arbitrary.ok === false && sw_arbitrary.code == common.ERR_INVALID_ARG,
 	'precheck_switch_core rejects arbitrary unmanaged binary path outside system_cores and managed slots');
 
+// Fail-closed SHA256 verification when checksum_url is advertised
+let sha_work_dir = work_dir + '/sha_fail_work';
+let sha_bin_dir = work_dir + '/sha_fail_bins';
+let sha_dl_fail = cm.install_core({
+	uci: { core: { bin_dir: sha_bin_dir, repo: 'SagerNet/sing-box' } },
+	source: 'github',
+	channel: 'stable',
+	download_url: 'https://example.com/sing-box.tar.gz',
+	asset_name: 'sing-box.tar.gz',
+	checksum_url: 'https://example.com/SHA256SUMS',
+	work_dir: sha_work_dir,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	fetcher: (url, out_path) => {
+		if (index(url, 'SHA256SUMS') >= 0)
+			return { ok: false, rc: 22 };
+		common.atomic_write(out_path, 'dummy-archive-bytes', 0600);
+		return { ok: true, rc: 0 };
+	}
+});
+check(sha_dl_fail.ok === false && sha_dl_fail.code == common.ERR_NETWORK,
+	'install_core fails closed with ERR_NETWORK when advertised checksum_url download fails');
+
+let sha_missing_entry = cm.install_core({
+	uci: { core: { bin_dir: sha_bin_dir, repo: 'SagerNet/sing-box' } },
+	source: 'github',
+	channel: 'stable',
+	download_url: 'https://example.com/sing-box.tar.gz',
+	asset_name: 'sing-box.tar.gz',
+	checksum_url: 'https://example.com/SHA256SUMS',
+	work_dir: sha_work_dir,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	fetcher: (url, out_path) => {
+		if (index(url, 'SHA256SUMS') >= 0) {
+			common.atomic_write(out_path, '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  other-file.tar.gz\n', 0600);
+			return { ok: true, rc: 0 };
+		}
+		common.atomic_write(out_path, 'dummy-archive-bytes', 0600);
+		return { ok: true, rc: 0 };
+	}
+});
+check(sha_missing_entry.ok === false && sha_missing_entry.code == common.ERR_VALIDATE_FAILED,
+	'install_core fails closed with ERR_VALIDATE_FAILED when checksum file omits target asset');
+
+// Explicit upload_path must NOT fall back to or unlink common.UPLOAD_BIN_PATH
+check(common.atomic_write(common.UPLOAD_BIN_PATH, 'decoy-upload-bytes', 0600), 'seed decoy UPLOAD_BIN_PATH');
+let custom_missing_up = cm.install_core({
+	uci: { core: { bin_dir: sha_bin_dir, repo: 'SagerNet/sing-box' } },
+	source: 'upload',
+	upload_path: work_dir + '/does-not-exist-upload.bin',
+	work_dir: sha_work_dir,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file
+});
+check(custom_missing_up.ok === false &&
+	custom_missing_up.code == common.ERR_NOT_FOUND &&
+	fs.readfile(common.UPLOAD_BIN_PATH) == 'decoy-upload-bytes',
+	'install_core with explicit missing upload_path does not fall back to or unlink UPLOAD_BIN_PATH');
+fs.unlink(common.UPLOAD_BIN_PATH);
+
+// Boolean true download_via_proxy in UCI core section must be honored
+let seen_proxy_arg = null;
+let proxy_cfg_path = work_dir + '/proxy_cfg.json';
+common.write_json_atomic(proxy_cfg_path, {
+	inbounds: [ { type: 'mixed', listen: '127.0.0.1', listen_port: 17890 } ]
+}, 0600);
+cm.check_update({ core: { repo: 'SagerNet/sing-box', download_via_proxy: true } }, {
+	arch_override: 'aarch64_generic',
+	disable_gzip: true,
+	config_file: proxy_cfg_path,
+	runner: (argv) => {
+		let idx = index(argv, '-x');
+		if (idx < 0)
+			idx = index(argv, '--proxy');
+		if (idx >= 0)
+			seen_proxy_arg = argv[idx + 1];
+		return 22;
+	}
+});
+check(seen_proxy_arg == 'http://127.0.0.1:17890', 'check_update honors boolean download_via_proxy: true with local proxy inbound');
+
 printf('test_core_manager.uc: %d assertions passed\n', passed);

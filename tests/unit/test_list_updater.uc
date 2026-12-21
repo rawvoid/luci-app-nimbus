@@ -1492,4 +1492,82 @@ check(dd_res_del.ok === true &&
 	st_after_del?.effective?.acl_direct_dns === null,
 	'reload_access_control removes stale :53 WAN DNS bypass rule and clears state.effective.acl_* when last domain bypass rule is deleted');
 
+// Post-reboot regression: missing list_meta in tmpfs state.json + HTTP 304 must NOT trigger spurious reload
+let pr_dir = work_dir + '/post_reboot_304';
+let pr_conf = pr_dir + '/conf';
+let pr_save = pr_dir + '/save';
+let pr_cache = pr_dir + '/cache';
+let pr_state = pr_dir + '/state.json';
+let pr_lock = pr_dir + '/nimbus.lock';
+common.ensure_dir(pr_conf, 0755);
+common.ensure_dir(pr_save, 0755);
+common.ensure_dir(pr_cache, 0755);
+check(common.atomic_write(pr_conf + '/nimbus',
+	"config list_source 'pr_src'\n\toption name 'PR'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'ipv4'\n\toption enabled '1'\n\toption url 'https://example.com/pr.txt'\n",
+	0644), 'write post-reboot list_source UCI');
+check(common.atomic_write(pr_cache + '/pr_src.txt', '1.1.1.1/32\n', 0644), 'seed cached pr_src.txt');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, pr_state), 'seed tmpfs state without list_meta');
+let pr_reloads = 0;
+let pr_res = lu.update_lists('pr_src', {
+	uci_confdir: pr_conf,
+	uci_savedir: pr_save,
+	cache_dir: pr_cache,
+	state_file: pr_state,
+	lock_file: pr_lock,
+	fetcher: () => ({ ok: true, rc: 0 }),
+	on_reload: () => { pr_reloads++; return true; }
+});
+check(pr_res.ok === true && pr_res.hot_reloaded === false && pr_res.dns_reloaded === false && pr_reloads == 0 &&
+	pr_res.results?.[0]?.status == 'unchanged',
+	'update_lists skips spurious reload on HTTP 304 when state.json lacks list_meta after reboot');
+
+// No-op update_lists with zero enabled url sources returns early without writing state.json
+let noop_conf = pr_dir + '/noop_conf';
+let noop_state = pr_dir + '/noop_state.json';
+common.ensure_dir(noop_conf, 0755);
+check(common.atomic_write(noop_conf + '/nimbus', "config access 'access'\n\toption enabled '1'\n", 0644), 'write empty list_source UCI');
+let noop_res = lu.update_lists(null, { uci_confdir: noop_conf, uci_savedir: pr_save, state_file: noop_state, lock_file: pr_lock });
+check(noop_res.ok === true && noop_res.all_succeeded === true && noop_res.hot_reloaded === false &&
+	noop_res.dns_reloaded === false && length(noop_res.results) == 0 && fs.stat(noop_state) == null,
+	'update_lists with zero targets returns early without creating state.json');
+
+// Local list_source rename preserves file contents, rejects existing target, and validates old file on format change
+let rn_dir = work_dir + '/list_rename';
+let rn_conf = rn_dir + '/conf';
+let rn_save = rn_dir + '/save';
+let rn_local = rn_dir + '/local';
+let rn_cache = rn_dir + '/cache';
+common.ensure_dir(rn_conf, 0755);
+common.ensure_dir(rn_save, 0755);
+common.ensure_dir(rn_local, 0755);
+common.ensure_dir(rn_cache, 0755);
+check(common.atomic_write(rn_conf + '/nimbus',
+	"config list_source 'rn1'\n\toption name 'RN1'\n\toption type 'local'\n\toption format 'ip'\n\toption family 'ipv4'\n\toption enabled '1'\n\toption filename 'old.txt'\n",
+	0644), 'write local list_source UCI for rename test');
+check(common.atomic_write(rn_local + '/old.txt', '10.10.10.0/24\n', 0644), 'seed old.txt');
+check(common.atomic_write(rn_local + '/taken.txt', '10.20.20.0/24\n', 0644), 'seed taken.txt');
+let rn_opts = { uci_confdir: rn_conf, uci_savedir: rn_save, local_dir: rn_local, cache_dir: rn_cache };
+let rn_conflict = am.prepare_list_source_save({
+	section_id: 'rn1', name: 'RN1', type: 'local', format: 'ip', family: 'ipv4', filename: 'taken.txt'
+}, rn_opts);
+check(rn_conflict.ok === false && rn_conflict.code == common.ERR_CONFLICT,
+	'prepare_list_source_save rejects rename when destination file already exists');
+
+let rn_fmt_change = am.prepare_list_source_save({
+	section_id: 'rn1', name: 'RN1', type: 'local', format: 'domain', family: 'auto', filename: 'new.txt'
+}, rn_opts);
+check(rn_fmt_change.ok === true && rn_fmt_change.need_local_validate === true &&
+	rn_fmt_change.validate_args?.path == rn_local + '/old.txt',
+	'prepare_list_source_save points format-change validation at old file during rename');
+
+let rn_ok = am.prepare_list_source_save({
+	section_id: 'rn1', name: 'RN1', type: 'local', format: 'ip', family: 'ipv4', filename: 'new.txt'
+}, rn_opts);
+check(rn_ok.ok === true, 'prepare_list_source_save allows rename to free filename');
+let rn_commit = am.commit_list_source_save(rn_ok.plan, rn_opts);
+check(rn_commit.ok === true &&
+	fs.stat(rn_local + '/old.txt') == null &&
+	fs.readfile(rn_local + '/new.txt') == '10.10.10.0/24\n',
+	'commit_list_source_save renames local list file without losing contents');
+
 printf('test_list_updater.uc: %d assertions passed\n', passed);

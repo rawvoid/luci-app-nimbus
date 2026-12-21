@@ -761,6 +761,7 @@ function fetch_github_api_json(api_url, via_proxy, opts) {
 
 	let dl = curl_download(api_url, tmp_api, via_proxy, {
 		...options,
+		max_filesize: options.max_filesize ?? (4 * 1024 * 1024),
 		headers: headers
 	});
 	if (!dl.ok) {
@@ -897,8 +898,7 @@ function check_update(uci_cfg, opts) {
 	}
 
 	let mirror_prefix = options.mirror_prefix ?? c.mirror_prefix ?? '';
-	let via_proxy = (options.download_via_proxy ?? c.download_via_proxy) == '1' ||
-		options.download_via_proxy === true;
+	let via_proxy = common.to_bool(options.download_via_proxy ?? c.download_via_proxy, false);
 
 	let arch = detect_arch(options);
 	if (!arch.ok)
@@ -1149,21 +1149,7 @@ function atomic_replace_binary(src_bin, target_bin) {
 	if (fs.chmod(src_bin, 0755) && fs.rename(src_bin, target_bin))
 		return { ok: true };
 
-	let tmp_target = common.next_tmp_path(sprintf('%s.new', target_bin));
-	fs.unlink(tmp_target);
-
-	let rc = system([ '/bin/cp', '-f', src_bin, tmp_target ], 30000);
-	if (rc != 0 || !fs.chmod(tmp_target, 0755)) {
-		fs.unlink(tmp_target);
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to stage new binary at %s', tmp_target)
-		};
-	}
-
-	if (!fs.rename(tmp_target, target_bin)) {
-		fs.unlink(tmp_target);
+	if (!common.copy_file_atomic(src_bin, target_bin, 0755)) {
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
@@ -1227,17 +1213,14 @@ function install_core(opts) {
 		};
 	}
 
-	let upload_candidates = [];
-	if (type(options.upload_path) == 'string' && length(options.upload_path) > 0)
-		push(upload_candidates, options.upload_path);
-	push(upload_candidates, common.UPLOAD_BIN_PATH);
+	let upload_path = (type(options.upload_path) == 'string' && length(options.upload_path) > 0)
+		? options.upload_path
+		: common.UPLOAD_BIN_PATH;
 
 	function cleanup_all() {
 		common.remove_tree(work_dir);
-		if (source == 'upload') {
-			for (let up in upload_candidates)
-				fs.unlink(up);
-		}
+		if (source == 'upload')
+			fs.unlink(upload_path);
 	}
 
 	function fail_install(code, err_msg) {
@@ -1288,7 +1271,7 @@ function install_core(opts) {
 				sums_url = upd.checksum_asset.download_url;
 		}
 
-		if (!match(dl_url, /^https?:\/\/.+/))
+		if (!common.is_http_url(dl_url))
 			return fail_install(common.ERR_INVALID_ARG, 'invalid asset download_url');
 
 		let sp1 = check_pre_download_space(asset_size, bin_path, space_opts);
@@ -1296,15 +1279,17 @@ function install_core(opts) {
 			return fail_install(sp1.code, sp1.error);
 
 		write_task_state('downloading', 40, sprintf('Downloading %s', asset_name), null, null, task_opts);
-		let via_proxy = (options.download_via_proxy ?? uci_data?.core?.download_via_proxy) == '1' ||
-			options.download_via_proxy === true;
+		let via_proxy = common.to_bool(options.download_via_proxy ?? uci_data?.core?.download_via_proxy, false);
 
-		let archive_path = work_dir + '/' + fs.basename(asset_name);
+		let archive_path = work_dir + '/asset.download';
 		let dl_res = curl_download(dl_url, archive_path, via_proxy, options);
 		if (!dl_res.ok || !fs.stat(archive_path))
 			return fail_install(common.ERR_NETWORK, sprintf('failed to download %s', asset_name));
 
 		write_task_state('verifying', 65, 'Verifying archive SHA256 checksum', null, null, task_opts);
+
+		let checksum_advertised = (type(options.sha256sums_text) == 'string' ||
+			(type(sums_url) == 'string' && length(sums_url) > 0));
 
 		if (!expected_sha256 && type(options.sha256sums_text) == 'string')
 			expected_sha256 = parse_sha256sums(options.sha256sums_text, asset_name);
@@ -1312,14 +1297,14 @@ function install_core(opts) {
 		if (!expected_sha256 && type(sums_url) == 'string' && length(sums_url) > 0) {
 			let sums_path = work_dir + '/SHA256SUMS';
 			let sdl = curl_download(sums_url, sums_path, via_proxy, options);
-			if (sdl.ok) {
-				let sums_txt = fs.readfile(sums_path);
-				expected_sha256 = parse_sha256sums(sums_txt, asset_name);
-			}
+			if (!sdl.ok)
+				return fail_install(common.ERR_NETWORK, sprintf('failed to download SHA256 checksum file for %s', asset_name));
+			let sums_txt = fs.readfile(sums_path);
+			expected_sha256 = parse_sha256sums(sums_txt, asset_name);
 		}
 
-		if (options.require_checksum === true && !expected_sha256)
-			return fail_install(common.ERR_VALIDATE_FAILED, 'missing SHA256 checksum for release asset');
+		if ((checksum_advertised || options.require_checksum === true) && !expected_sha256)
+			return fail_install(common.ERR_VALIDATE_FAILED, sprintf('missing SHA256 checksum entry for %s', asset_name));
 
 		if (expected_sha256) {
 			let actual_sha256 = common.sha256_file(archive_path);
@@ -1337,25 +1322,16 @@ function install_core(opts) {
 		// source == 'upload'
 		write_task_state('checking_space', 10, 'Validating uploaded core package', null, null, task_opts);
 
-		let found_upload = null;
-		for (let up in upload_candidates) {
-			let lst = fs.lstat(up);
-			if (lst) {
-				if (lst.type != 'file')
-					return fail_install(common.ERR_INVALID_ARG, 'uploaded core path must be a regular file (symlinks rejected)');
-				found_upload = up;
-				break;
-			}
-		}
-
-		if (!found_upload)
+		let lst = fs.lstat(upload_path);
+		if (!lst)
 			return fail_install(common.ERR_NOT_FOUND, 'uploaded core file not found in /tmp');
+		if (lst.type != 'file')
+			return fail_install(common.ERR_INVALID_ARG, 'uploaded core path must be a regular file (symlinks rejected)');
 
-		let up_stat = fs.stat(found_upload);
-		if (!up_stat || up_stat.size <= 0)
+		if (lst.size <= 0)
 			return fail_install(common.ERR_VALIDATE_FAILED, 'uploaded core file is empty');
 
-		candidate_archive_or_bin = found_upload;
+		candidate_archive_or_bin = upload_path;
 	}
 
 	if (is_gzip_file(candidate_archive_or_bin)) {
@@ -1540,6 +1516,8 @@ function precheck_switch_core(bin_path, opts) {
 			uci_confdir: options.uci_confdir,
 			uci_savedir: options.uci_savedir,
 			bin_path: target_bin,
+			core_version: ver.version,
+			core_release_type: ver.release_type,
 			composers_dir: options.composers_dir,
 			profiles_dir: options.profiles_dir,
 			check_dir: options.check_dir,
@@ -1582,14 +1560,11 @@ function remove_core_slot(channel, opts) {
 		return common.fail(common.ERR_CONFLICT, 'cannot remove the active core binary while service is running; stop the service or switch to another core first');
 
 	let lst = fs.lstat(target_bin);
-	if (lst) {
-		if (lst.type == 'directory')
-			return common.fail(common.ERR_INVALID_ARG, 'target binary path is a directory');
-		if (!fs.unlink(target_bin))
-			return common.fail(common.ERR_INTERNAL, sprintf('failed to remove %s', target_bin));
-	}
+	if (lst && lst.type == 'directory')
+		return common.fail(common.ERR_INVALID_ARG, 'target binary path is a directory');
 
 	if (is_active) {
+		let prev_active_bin = uci_cfg?.core?.active_bin;
 		let uci_res = common.uci_commit((cur) => {
 			if (!uci_cfg?.core)
 				cur.set('nimbus', 'core', 'core');
@@ -1602,6 +1577,24 @@ function remove_core_slot(channel, opts) {
 		if (!uci_res.ok)
 			return uci_res;
 
+		if (lst && !fs.unlink(target_bin)) {
+			// Roll back UCI active_bin if binary removal fails
+			let rb = common.uci_commit((cur) => {
+				if (prev_active_bin != null && prev_active_bin != '')
+					cur.set('nimbus', 'core', 'active_bin', prev_active_bin);
+				else
+					cur.delete('nimbus', 'core', 'active_bin');
+			}, {
+				uci_confdir: options.uci_confdir,
+				uci_savedir: options.uci_savedir,
+				error: 'failed to roll back active_bin in UCI'
+			});
+			let err_msg = sprintf('failed to remove %s', target_bin);
+			if (!rb.ok)
+				err_msg += sprintf(' (and failed to roll back active_bin in UCI: %s)', rb.error || 'commit error');
+			return common.fail(common.ERR_INTERNAL, err_msg);
+		}
+
 		state_store.patch_core(options.state_file || common.STATE_FILE, {
 			managed: false,
 			channel: null,
@@ -1612,6 +1605,9 @@ function remove_core_slot(channel, opts) {
 			bin_size: null,
 			bin_mtime: null
 		}, { require_core: true });
+	} else if (lst) {
+		if (!fs.unlink(target_bin))
+			return common.fail(common.ERR_INTERNAL, sprintf('failed to remove %s', target_bin));
 	}
 
 	return {

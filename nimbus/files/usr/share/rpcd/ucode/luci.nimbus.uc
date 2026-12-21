@@ -1704,12 +1704,15 @@ const methods = {
 			return with_write_lock(cfg, () => {
 				let uci_cfg = read_uci(cfg);
 				let target_id = req_id;
+				let existing = null;
+				let old_fname = '';
 				if (length(target_id) > 0) {
-					let existing = uci_cfg?.[target_id];
+					existing = uci_cfg?.[target_id];
 					if (type(existing) != 'object' || existing['.type'] != 'profile')
 						return fail(common.ERR_NOT_FOUND, sprintf('profile section "%s" not found', target_id));
 					if (uci_cfg?.global?.active_profile == target_id && !as_cfg)
 						return fail(common.ERR_CONFLICT, sprintf('cannot disable standalone config while profile "%s" is active', target_id));
+					old_fname = existing.filename || '';
 				} else {
 					target_id = make_unique_section_id(uci_cfg, filename || name, 'profile');
 				}
@@ -1718,13 +1721,34 @@ const methods = {
 				if (dup)
 					return fail(common.ERR_CONFLICT, sprintf('filename "%s" is already used by profile "%s"', filename, dup.id));
 
+				let moved_from = null;
+				let moved_to = null;
+				if (existing && old_fname != filename && common.is_valid_profile_filename(old_fname)) {
+					let src_path = cfg.profiles_dir + '/' + old_fname;
+					let dst_path = cfg.profiles_dir + '/' + filename;
+					if (fs.lstat(dst_path) != null)
+						return fail(common.ERR_CONFLICT, sprintf('profile file "%s" already exists on disk', filename));
+					let st_src = fs.lstat(src_path);
+					if (st_src) {
+						if (st_src.type != 'file')
+							return fail(common.ERR_INVALID_ARG, 'profile path must be a regular file');
+						if (!fs.rename(src_path, dst_path))
+							return fail(common.ERR_INTERNAL, sprintf('failed to rename profile file "%s" to "%s"', old_fname, filename));
+						moved_from = src_path;
+						moved_to = dst_path;
+					}
+				}
+
 				let ua = trim('' + (a.user_agent || ''));
 				if (length(ua) == 0)
 					ua = 'sing-box/nimbus';
 
 				let cur = open_uci(cfg);
-				if (!cur)
+				if (!cur) {
+					if (moved_from && moved_to)
+						fs.rename(moved_to, moved_from);
 					return fail(common.ERR_INTERNAL, 'failed to open UCI cursor');
+				}
 
 				cur.set('nimbus', target_id, 'profile');
 				cur.set('nimbus', target_id, 'name', name);
@@ -1739,8 +1763,11 @@ const methods = {
 
 				let committed = cur.commit('nimbus');
 				cur.unload('nimbus');
-				if (!committed)
+				if (!committed) {
+					if (moved_from && moved_to)
+						fs.rename(moved_to, moved_from);
 					return fail(common.ERR_INTERNAL, 'failed to commit profile metadata');
+				}
 
 				sync_cron_nonblocking('profile', read_uci(cfg), cfg);
 				return { ok: true, section_id: target_id };

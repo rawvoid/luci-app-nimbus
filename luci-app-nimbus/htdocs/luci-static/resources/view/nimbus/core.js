@@ -94,6 +94,7 @@ return view.extend({
 		var checkingUpdate = false;
 		var switchingBin = '';
 		var savingSettings = false;
+		var startingInstall = false;
 		var removingChannel = '';
 		var taskPollFn = null;
 		var taskPollInFlight = false;
@@ -199,7 +200,7 @@ return view.extend({
 				return _('Core directory must be a valid absolute directory path (e.g. /etc/nimbus/bin).');
 			if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cur.repo))
 				return _('Repository must match owner/repo format (e.g. SagerNet/sing-box).');
-			if (cur.mirror_prefix && !/^https?:\/\/[^\s]+$/.test(cur.mirror_prefix))
+			if (cur.mirror_prefix && !uiHelpers.isHttpUrl(cur.mirror_prefix))
 				return _('Mirror prefix must be empty or start with http:// or https://.');
 			return null;
 		}
@@ -208,6 +209,7 @@ return view.extend({
 			return Boolean(
 				isTaskActive(task.state) ||
 				checkingUpdate ||
+				startingInstall ||
 				switchingBin ||
 				savingSettings ||
 				removingChannel
@@ -307,15 +309,14 @@ return view.extend({
 			syncSettingsButtonState();
 
 			return nimbusApi.coreSettingsSave(cur).then(function(res) {
-				savingSettings = false;
 				if (!res || res.ok === false) {
+					savingSettings = false;
 					syncSettingsButtonState();
 					showSettingsError(nimbusApi.formatError(res));
 					renderChannelsSection();
 					return false;
 				}
 				savedSettings = normalizeLoadedSettings(cur);
-				syncSettingsButtonState();
 				if (invalidateUpdates) {
 					updatesByChannel.stable = null;
 					updatesByChannel.prerelease = null;
@@ -332,6 +333,9 @@ return view.extend({
 					}
 				}
 				return refreshInfo(Boolean(o.syncInputs)).then(function() {
+					savingSettings = false;
+					renderChannelsSection();
+					syncSettingsButtonState();
 					return true;
 				});
 			}).catch(function(err) {
@@ -393,59 +397,94 @@ return view.extend({
 			});
 		}
 
-		function triggerInstall(channel, source) {
-			var prep = (source === 'github') ? ensureSettingsSaved() : Promise.resolve(true);
-			prep.then(function(ok) {
-				if (!ok)
-					return;
+		function runInstallRequest(channel, source) {
+			var upd = (source === 'github' && channel) ? updatesByChannel[channel] : null;
+			var dlUrl = (upd && upd.ok && upd.asset && upd.asset.download_url) ? upd.asset.download_url : '';
+			var dg = (upd && upd.ok && upd.asset && upd.asset.digest) ? upd.asset.digest : '';
+			var assetSize = (upd && upd.ok && upd.asset && upd.asset.size_bytes > 0) ? upd.asset.size_bytes : 0;
 
-				var upd = (source === 'github' && channel) ? updatesByChannel[channel] : null;
-				var dlUrl = (upd && upd.ok && upd.asset && upd.asset.download_url) ? upd.asset.download_url : '';
-				var dg = (upd && upd.ok && upd.asset && upd.asset.digest) ? upd.asset.digest : '';
-				var assetSize = (upd && upd.ok && upd.asset && upd.asset.size_bytes > 0) ? upd.asset.size_bytes : 0;
-
-				return nimbusApi.coreInstall({
-					channel: channel || '',
-					source: source,
-					download_url: dlUrl,
-					digest: dg,
-					asset_size: assetSize
-				}).then(function(res) {
-					if (!res || res.ok === false) {
-						uiHelpers.notifyError(res);
-						return;
-					}
-					showTaskBanner = true;
-					task = {
-						ok: true,
-						channel: res.channel || channel || null,
-						state: 'checking_space',
-						progress: 5,
-						message: _('Starting core installation...'),
-						error: null
-					};
-					renderProgress();
+			return nimbusApi.coreInstall({
+				channel: channel || '',
+				source: source,
+				download_url: dlUrl,
+				digest: dg,
+				asset_size: assetSize
+			}).then(function(res) {
+				startingInstall = false;
+				if (!res || res.ok === false) {
+					uiHelpers.notifyError(res);
 					renderChannelsSection();
 					syncSettingsButtonState();
-					startTaskPolling();
-				});
+					return;
+				}
+				showTaskBanner = true;
+				task = {
+					ok: true,
+					channel: res.channel || channel || null,
+					state: 'checking_space',
+					progress: 5,
+					message: _('Starting core installation...'),
+					error: null
+				};
+				renderProgress();
+				renderChannelsSection();
+				syncSettingsButtonState();
+				startTaskPolling();
 			}).catch(function(err) {
+				startingInstall = false;
+				renderChannelsSection();
+				syncSettingsButtonState();
+				uiHelpers.notifyError(err);
+			});
+		}
+
+		function triggerInstall(channel, source) {
+			if (isAnyBusy())
+				return Promise.resolve();
+			startingInstall = true;
+			renderChannelsSection();
+			syncSettingsButtonState();
+
+			var prep = (source === 'github') ? ensureSettingsSaved() : Promise.resolve(true);
+			return prep.then(function(ok) {
+				if (!ok) {
+					startingInstall = false;
+					renderChannelsSection();
+					syncSettingsButtonState();
+					return;
+				}
+				return runInstallRequest(channel, source);
+			}).catch(function(err) {
+				startingInstall = false;
+				renderChannelsSection();
+				syncSettingsButtonState();
 				uiHelpers.notifyError(err);
 			});
 		}
 
 		function handleUploadCore(btn) {
 			if (isAnyBusy())
-				return;
+				return Promise.resolve();
 
-			ensureSettingsSaved().then(function(ok) {
-				if (!ok)
+			startingInstall = true;
+			renderChannelsSection();
+			syncSettingsButtonState();
+
+			return ensureSettingsSaved().then(function(ok) {
+				if (!ok) {
+					startingInstall = false;
+					renderChannelsSection();
+					syncSettingsButtonState();
 					return;
+				}
 
 				return uiHelpers.uploadCoreFile(btn).then(function() {
-					triggerInstall('', 'upload');
+					return runInstallRequest('', 'upload');
 				});
 			}).catch(function(err) {
+				startingInstall = false;
+				renderChannelsSection();
+				syncSettingsButtonState();
 				if (!nimbusApi.isUploadCancelled(err))
 					uiHelpers.notifyError(err);
 			});
@@ -460,8 +499,8 @@ return view.extend({
 			syncSettingsButtonState();
 
 			nimbusApi.coreSwitch(binPath).then(function(res) {
-				switchingBin = '';
 				if (!res || res.ok === false) {
+					switchingBin = '';
 					uiHelpers.notifyError(res);
 					renderChannelsSection();
 					syncSettingsButtonState();
@@ -472,7 +511,11 @@ return view.extend({
 						_('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(displayLabel || binPath, res.version || '')
 					);
 				}
-				return refreshInfo(false);
+				return refreshInfo(false).then(function() {
+					switchingBin = '';
+					renderChannelsSection();
+					syncSettingsButtonState();
+				});
 			}).catch(function(err) {
 				switchingBin = '';
 				uiHelpers.notifyError(err);
@@ -501,14 +544,18 @@ return view.extend({
 				syncSettingsButtonState();
 
 				return nimbusApi.coreRemove(slot.channel).then(function(res) {
-					removingChannel = '';
 					if (!res || res.ok === false) {
+						removingChannel = '';
 						uiHelpers.notifyError(res);
 						renderChannelsSection();
 						syncSettingsButtonState();
 						return;
 					}
-					return refreshInfo(false);
+					return refreshInfo(false).then(function() {
+						removingChannel = '';
+						renderChannelsSection();
+						syncSettingsButtonState();
+					});
 				});
 			}).catch(function(err) {
 				removingChannel = '';
@@ -773,7 +820,7 @@ return view.extend({
 					'click': function(ev) { handleUploadCore(ev.currentTarget); }
 				}, _('Upload Core'))
 			];
-			if (checkingUpdate || switchingBin || savingSettings || removingChannel)
+			if (checkingUpdate || startingInstall || switchingBin || savingSettings || removingChannel)
 				createBtns.push(' ', E('span', { 'class': 'spinning' }, _('Processing...')));
 			var createBar = E('div', { 'class': 'cbi-section-create' }, createBtns);
 

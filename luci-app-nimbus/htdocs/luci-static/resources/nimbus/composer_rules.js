@@ -53,7 +53,7 @@ function renderDnsTab(ctx) {
 		]),
 		E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('Advanced Options')),
-			E('div', { 'class': 'cbi-value-field' }, extraBtn)
+			E('div', { 'class': 'cbi-value-field' }, E('div', {}, extraBtn))
 		])
 	]);
 
@@ -327,7 +327,7 @@ function renderRouteTab(ctx) {
 		]),
 		E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('Advanced Options')),
-			E('div', { 'class': 'cbi-value-field' }, extraBtn)
+			E('div', { 'class': 'cbi-value-field' }, E('div', {}, extraBtn))
 		])
 	]);
 

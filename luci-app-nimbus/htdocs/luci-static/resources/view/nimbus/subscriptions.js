@@ -48,19 +48,36 @@ return view.extend({
 		}
 
 		function handleUploadJson(filename, validate, btn) {
+			if (busy)
+				return Promise.resolve();
+			var ownsBusy = false;
 			return uiHelpers.uploadProfileFile(btn).then(function() {
+				if (busy)
+					return;
+				ownsBusy = true;
+				busy = true;
+				renderTable();
 				return nimbusApi.profileSave({
 					filename: filename,
 					from_upload: true,
 					validate: validate !== false
+				}).then(function(res) {
+					if (!res || res.ok === false) {
+						busy = false;
+						renderTable();
+						uiHelpers.notifyError(res);
+						return;
+					}
+					return refreshAll().then(function() {
+						busy = false;
+						renderTable();
+					});
 				});
-			}).then(function(res) {
-				if (!res || res.ok === false) {
-					uiHelpers.notifyError(res);
-					return;
-				}
-				return refreshAll();
 			}).catch(function(err) {
+				if (ownsBusy) {
+					busy = false;
+					renderTable();
+				}
 				if (!nimbusApi.isUploadCancelled(err))
 					uiHelpers.notifyError(err);
 			});
@@ -83,6 +100,7 @@ return view.extend({
 					rows: 18,
 					saveLabel: _('Save'),
 					uploadLabel: _('Upload .json File'),
+					isBusy: function() { return busy; },
 					extraNodes: [
 						E('div', { 'class': 'cbi-section-node' }, [
 							E('div', { 'class': 'cbi-value' }, [
@@ -95,7 +113,7 @@ return view.extend({
 						])
 					],
 					onUpload: function() {
-						handleUploadJson(profile.filename, validateCb.checked, null);
+						return handleUploadJson(profile.filename, validateCb.checked, null);
 					},
 					onSave: function(raw, ctx) {
 						if (nimbusApi.utf8ByteLength(raw) > nimbusApi.MAX_DIRECT_TEXT_BYTES) {
@@ -377,18 +395,27 @@ return view.extend({
 		}
 
 		function deleteProfile(profile) {
+			if (busy)
+				return Promise.resolve();
 			return uiHelpers.confirmAction(
 				_('Delete Profile'),
 				_('Delete profile "%s" (%s) and its configuration file?').format(profile.name || profile.id, profile.filename)
 			).then(function(yes) {
-				if (!yes)
+				if (!yes || busy)
 					return;
+				busy = true;
+				renderTable();
 				return nimbusApi.profileDelete(profile.id).then(function(res) {
 					if (!res || res.ok === false)
 						uiHelpers.notifyError(res);
-					return refreshAll();
+					return refreshAll().then(function() {
+						busy = false;
+						renderTable();
+					});
 				});
 			}).catch(function(err) {
+				busy = false;
+				renderTable();
 				uiHelpers.notifyError(err);
 			});
 		}

@@ -172,7 +172,9 @@ return view.extend({
 				E('p', {}, logPre),
 				E('div', { 'class': 'cbi-section-create' }, [
 					linesSelect,
+					' ',
 					clearBtn,
+					' ',
 					E('div', { 'class': 'cbi-checkbox' }, [
 						scrollCb,
 						E('label', { 'for': 'nimbus-log-autoscroll' })

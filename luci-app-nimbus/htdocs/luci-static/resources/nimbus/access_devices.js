@@ -58,16 +58,30 @@ function openDeviceModal(ctx, existing) {
 			})
 		)
 	);
+	var lastAutoName = '';
+	var lastAutoIp = '';
 	hintSelect.addEventListener('change', function() {
 		var mac = hintSelect.value;
 		if (!mac || !hostHints[mac])
 			return;
 		var info = hostHints[mac];
 		macInput.value = mac.toUpperCase();
-		if (!nameInput.value.trim() && info.name)
-			nameInput.value = info.name;
-		if (!ipInput.value.trim() && Array.isArray(info.ipaddrs) && info.ipaddrs.length > 0)
-			ipInput.value = info.ipaddrs[0];
+		var curName = nameInput.value.trim();
+		if (!curName || curName === lastAutoName) {
+			var nextName = info.name || '';
+			if (nextName || curName === lastAutoName) {
+				nameInput.value = nextName;
+				lastAutoName = nextName;
+			}
+		}
+		var curIp = ipInput.value.trim();
+		if (!curIp || curIp === lastAutoIp) {
+			var nextIp = (Array.isArray(info.ipaddrs) && info.ipaddrs.length > 0) ? info.ipaddrs[0] : '';
+			if (nextIp || curIp === lastAutoIp) {
+				ipInput.value = nextIp;
+				lastAutoIp = nextIp;
+			}
+		}
 	});
 
 	var saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-save' }, _('Save & Apply'));

@@ -448,18 +448,27 @@ return view.extend({
 		}
 
 		function deleteComposer(comp) {
+			if (busy)
+				return Promise.resolve();
 			return uiHelpers.confirmAction(
 				_('Delete Composer Configuration'),
 				_('Delete Composer "%s" (%s) and its JSON file?').format(comp.name || comp.id, comp.filename)
 			).then(function(yes) {
-				if (!yes)
+				if (!yes || busy)
 					return;
+				busy = true;
+				renderListViews();
 				return nimbusApi.composerDelete(comp.id).then(function(res) {
 					if (!res || res.ok === false)
 						uiHelpers.notifyError(res);
-					return refreshLists();
+					return refreshLists().then(function() {
+						busy = false;
+						renderListViews();
+					});
 				});
 			}).catch(function(err) {
+				busy = false;
+				renderListViews();
 				uiHelpers.notifyError(err);
 			});
 		}

@@ -828,7 +828,11 @@ return view.extend({
 			return nimbusApi.status().then(function(st) {
 				if (st && st.ok !== false)
 					renderAll(st);
-			}).catch(function() {});
+				else
+					renderAll(status);
+			}).catch(function() {
+				renderAll(status);
+			});
 		}
 
 		renderAll(status);

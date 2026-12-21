@@ -286,7 +286,7 @@ function openTextEditorModal(opts) {
 	showEditorModal();
 }
 
-function renderPreviewResultBlocks(res, filename) {
+function renderPreviewResultBlocks(res, trailingNode) {
 	var statusBadge;
 	if (res.checked) {
 		statusBadge = [
@@ -301,8 +301,12 @@ function renderPreviewResultBlocks(res, filename) {
 	}
 
 	var headNodes = Array.isArray(statusBadge) ? statusBadge.slice() : [ statusBadge ];
-	if (filename != null)
-		headNodes.push(' ', E('code', {}, filename || '-'));
+	if (trailingNode != null) {
+		headNodes.push(
+			' ',
+			(typeof trailingNode === 'string') ? E('code', {}, trailingNode || '-') : trailingNode
+		);
+	}
 
 	var blocks = [ E('p', {}, headNodes) ];
 	if (res.checked && !res.check_ok && res.check_error) {

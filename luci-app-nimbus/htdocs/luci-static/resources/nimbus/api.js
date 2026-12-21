@@ -2,6 +2,20 @@
 'require baseclass';
 'require rpc';
 
+function formatErrorCode(code) {
+	var map = {
+		'E_INVALID_ARG': _('Invalid argument'),
+		'E_NOT_FOUND': _('Resource not found'),
+		'E_CONFLICT': _('Resource conflict'),
+		'E_VALIDATE_FAILED': _('Validation failed'),
+		'E_LOCKED': _('Another operation is in progress'),
+		'E_NETWORK': _('Network request failed'),
+		'E_DISK_SPACE': _('Insufficient disk space'),
+		'E_INTERNAL': _('Internal error')
+	};
+	return map[code] || code || _('Error');
+}
+
 var MAX_DIRECT_TEXT_BYTES = 262144;
 var DEFAULT_UPDATE_CRON = '30 3 * * *';
 var UPLOAD_PROFILE_PATH = '/tmp/nimbus-upload.json';
@@ -686,20 +700,6 @@ return baseclass.extend({
 		return d.toLocaleString();
 	},
 
-	formatErrorCode: function(code) {
-		var map = {
-			'E_INVALID_ARG': _('Invalid argument'),
-			'E_NOT_FOUND': _('Resource not found'),
-			'E_CONFLICT': _('Resource conflict'),
-			'E_VALIDATE_FAILED': _('Validation failed'),
-			'E_LOCKED': _('Another operation is in progress'),
-			'E_NETWORK': _('Network request failed'),
-			'E_DISK_SPACE': _('Insufficient disk space'),
-			'E_INTERNAL': _('Internal error')
-		};
-		return map[code] || code || _('Error');
-	},
-
 	formatError: function(errOrRes) {
 		if (!errOrRes)
 			return _('Unknown error');
@@ -707,7 +707,7 @@ return baseclass.extend({
 			return errOrRes;
 		var detail = errOrRes.error || errOrRes.message || '';
 		if (errOrRes.code) {
-			var label = this.formatErrorCode(errOrRes.code);
+			var label = formatErrorCode(errOrRes.code);
 			return detail ? '%s: %s'.format(label, detail) : label;
 		}
 		return detail || _('Operation failed');

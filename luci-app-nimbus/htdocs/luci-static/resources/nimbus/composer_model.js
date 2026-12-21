@@ -1020,19 +1020,6 @@ function showComposerPreviewModal(title, previewArgs) {
 		composedText = res.composed_json || snippets.prettyJson(res.composed || {});
 		copyBtn.disabled = false;
 
-		var statusBadge;
-		if (res.checked) {
-			statusBadge = [
-				E('span', {}, _('sing-box check:')),
-				' ',
-				res.check_ok
-					? E('span', { 'class': 'label success' }, _('Passed'))
-					: E('span', { 'class': 'label warning' }, _('Failed'))
-			];
-		} else {
-			statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
-		}
-
 		var sum = res.summary || {};
 		var summaryLine = E('small', {},
 			_('%d node sets · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets').format(
@@ -1078,28 +1065,7 @@ function showComposerPreviewModal(title, previewArgs) {
 			}, _('Composed JSON (Stage A)'))
 		]);
 
-		var blocks = [
-			E('p', {}, (Array.isArray(statusBadge) ? statusBadge : [ statusBadge ]).concat([
-				' ',
-				summaryLine
-			]))
-		];
-
-		if (res.checked && !res.check_ok && res.check_error) {
-			blocks.push(E('div', { 'class': 'alert-message error' }, [
-				E('strong', {}, _('Validation Error:')),
-				E('pre', { 'style': 'white-space:pre-wrap;word-break:break-word;' }, res.check_error)
-			]));
-		}
-
-		if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-			blocks.push(E('div', { 'class': 'alert-message warning' }, [
-				E('strong', {}, _('Warnings:')),
-				E('ul', {}, res.warnings.map(function(w) {
-					return E('li', {}, nimbusApi.formatWarning(w));
-				}))
-			]));
-		}
+		var blocks = uiHelpers.renderPreviewResultBlocks(res, summaryLine);
 
 		blocks.push(E('ul', { 'class': 'cbi-tabmenu' }, [ effLi, compLi ]));
 		blocks.push(E('div', { 'class': 'cbi-section-node cbi-section-node-tabbed' }, previewTextarea));

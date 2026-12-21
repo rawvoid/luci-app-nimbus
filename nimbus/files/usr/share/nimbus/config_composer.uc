@@ -883,14 +883,26 @@ function normalize_composer(raw) {
 	};
 }
 
-function read_composer(path) {
+function load_composer_file(path) {
 	if (type(path) != 'string' || length(trim(path)) == 0)
-		return null;
+		return { ok: false, exists: false, code: common.ERR_INVALID_ARG, error: 'composer file path is required' };
+	let st = fs.lstat(path);
+	if (!st)
+		return { ok: false, exists: false, code: common.ERR_NOT_FOUND, error: sprintf('composer configuration file not found: %s', path) };
+	if (st.type != 'file')
+		return { ok: false, exists: true, non_regular: true, code: common.ERR_INVALID_ARG, error: 'composer path must be a regular file' };
 	let raw = common.read_json(path);
 	if (raw == null)
-		return null;
+		return { ok: false, exists: true, invalid: true, code: common.ERR_VALIDATE_FAILED, error: sprintf('failed to parse composer configuration: %s', path) };
 	let norm = normalize_composer(raw);
-	return norm.ok ? norm.composer : null;
+	if (!norm.ok)
+		return { ok: false, exists: true, invalid: true, code: norm.code, error: norm.error };
+	return { ok: true, exists: true, composer: norm.composer, mtime: st.mtime, size: st.size };
+}
+
+function read_composer(path) {
+	let res = load_composer_file(path);
+	return res.ok ? res.composer : null;
 }
 
 function save_composer(composer, path) {
@@ -1275,16 +1287,8 @@ function load_normalized_composer(uci_cfg, options) {
 	if (!p_res.ok)
 		return p_res;
 
-	let cpath = p_res.path;
-	let st = fs.stat(cpath);
-	if (!st)
-		return fail(common.ERR_NOT_FOUND, sprintf('composer configuration file not found: %s', cpath));
-
-	let raw = common.read_json(cpath);
-	if (raw == null)
-		return fail(common.ERR_VALIDATE_FAILED, sprintf('failed to parse composer configuration: %s', cpath));
-
-	return normalize_composer(raw);
+	let lf = load_composer_file(p_res.path);
+	return lf.ok ? { ok: true, composer: lf.composer } : fail(lf.code, lf.error);
 }
 
 function get_nested_bucket(root, k1, k2, k3) {
@@ -2236,38 +2240,46 @@ function list_composers(uci_cfg, opts) {
 	let out = [];
 	let doc_cache = {};
 
+	let empty_summary = {
+		initialized: false,
+		node_sets: 0,
+		extracted_nodes: 0,
+		groups: 0,
+		manual_outbounds: 0,
+		inbounds: 0,
+		dns_servers: 0,
+		route_rules: 0,
+		rule_sets: 0
+	};
+
 	for (let item in get_ordered_composers(uci_data)) {
 		let id = item.id;
 		let sec = item.section;
 		let fname = sec.filename || '';
 		let valid_name = common.is_valid_profile_filename(fname);
 		let fpath = valid_name ? (composers_dir + '/' + fname) : null;
-		let st = fpath ? fs.stat(fpath) : null;
+		let st = fpath ? fs.lstat(fpath) : null;
 		let exists_file = (st != null && st.type == 'file');
-		let summary = exists_file
-			? summarize_composer(uci_data, { composer_file: fpath, profiles_dir: profiles_dir, doc_cache: doc_cache })
-			: {
-				initialized: false,
-				node_sets: 0,
-				extracted_nodes: 0,
-				groups: 0,
-				manual_outbounds: 0,
-				inbounds: 0,
-				dns_servers: 0,
-				route_rules: 0,
-				rule_sets: 0
-			};
+		let lf = (fpath && st != null) ? load_composer_file(fpath) : null;
+		let invalid_file = (st != null && (!lf || !lf.ok));
+		let summary = (exists_file && lf && lf.ok)
+			? summarize_composer(uci_data, { composer: lf.composer, profiles_dir: profiles_dir, doc_cache: doc_cache })
+			: { ...empty_summary };
 
-		push(out, {
+		let entry = {
 			id: id,
 			name: sec.name || id,
 			filename: fname,
 			exists: exists_file,
+			invalid: invalid_file,
 			size_bytes: exists_file ? st.size : 0,
 			mtime: exists_file ? st.mtime : null,
 			active: (id == active_id),
 			summary: summary
-		});
+		};
+		if (invalid_file)
+			entry.error = lf?.error || 'invalid composer configuration';
+		push(out, entry);
 	}
 
 	return {
@@ -2287,6 +2299,7 @@ export {
 	create_standard_preset,
 	compile_regex,
 	normalize_composer,
+	load_composer_file,
 	read_composer,
 	save_composer,
 	extract_source_nodes,

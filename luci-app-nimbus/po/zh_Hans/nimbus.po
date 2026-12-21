@@ -2619,3 +2619,6 @@ msgstr "先前的改动已保存，但期间产生的新编辑仍未保存。"
 
 msgid "Reset was skipped because the draft changed while reloading."
 msgstr "重新加载期间草稿已发生改动，已跳过重置以避免覆盖。"
+
+msgid "Invalid"
+msgstr "无效"

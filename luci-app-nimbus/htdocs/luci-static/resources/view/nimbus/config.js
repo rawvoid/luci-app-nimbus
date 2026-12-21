@@ -506,14 +506,19 @@ return view.extend({
 						nameCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
 
 					var sum = c.summary || {};
-					var summaryEl = c.exists
-						? E('small', {}, _('%d node sets · %d nodes · %d groups · %d rules').format(
+					var summaryEl;
+					if (c.invalid) {
+						summaryEl = E('span', { 'class': 'label warning', 'title': c.error || null }, _('Invalid'));
+					} else if (c.exists) {
+						summaryEl = E('small', {}, _('%d node sets · %d nodes · %d groups · %d rules').format(
 							sum.node_sets || 0,
 							sum.extracted_nodes || 0,
 							sum.groups || 0,
 							sum.route_rules || 0
-						))
-						: E('em', {}, _('Missing'));
+						));
+					} else {
+						summaryEl = E('em', {}, _('Missing'));
+					}
 
 					var actBtns = [
 						E('button', {
@@ -525,7 +530,7 @@ return view.extend({
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-action',
-							'disabled': (busy || !c.exists) ? 'disabled' : null,
+							'disabled': (busy || !c.exists || c.invalid) ? 'disabled' : null,
 							'click': function() {
 								composerView.showPreviewModal(_('Preview & Check: %s').format(c.name || c.id), {
 									section_id: c.id,
@@ -536,7 +541,7 @@ return view.extend({
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button',
-							'disabled': (busy || !c.exists) ? 'disabled' : null,
+							'disabled': (busy || !c.exists || c.invalid) ? 'disabled' : null,
 							'click': function() {
 								openCreateModal({
 									cloneFrom: c.id,

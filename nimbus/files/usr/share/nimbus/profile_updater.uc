@@ -238,7 +238,10 @@ function update_profiles(section_id, opts) {
 			active_composer = norm.composer;
 		} else {
 			active_composer_hash = common.sha256_file(active_composer_path);
-			active_composer = cc.read_composer(active_composer_path);
+			let lf = cc.load_composer_file(active_composer_path);
+			if (lf.exists && !lf.ok)
+				return { ok: false, code: lf.code, error: lf.error, reloaded: false, results: [] };
+			active_composer = lf.ok ? lf.composer : null;
 		}
 	}
 
@@ -402,8 +405,18 @@ function update_profiles(section_id, opts) {
 		: null;
 	let fresh_comp_changed = (fresh_composer_path != active_composer_path || fresh_composer_hash != active_composer_hash);
 	let fresh_active_comp = null;
-	if (fresh_active.ok && fresh_active.kind == 'composer')
-		fresh_active_comp = (options.composer != null || !fresh_comp_changed) ? active_composer : cc.read_composer(fresh_composer_path);
+	let fresh_comp_err = null;
+	if (fresh_active.ok && fresh_active.kind == 'composer') {
+		if (options.composer != null || !fresh_comp_changed) {
+			fresh_active_comp = active_composer;
+		} else {
+			let flf = cc.load_composer_file(fresh_composer_path);
+			if (flf.exists && !flf.ok)
+				fresh_comp_err = flf.error;
+			else if (flf.ok)
+				fresh_active_comp = flf.composer;
+		}
+	}
 
 	for (let sc in staged_commits) {
 		let cur_sec = fresh_uci?.[sc.id];
@@ -415,6 +428,11 @@ function update_profiles(section_id, opts) {
 		let cur_as_cfg = (cur_sec.as_config == '1' || cur_sec.as_config === true);
 		if (cur_as_cfg && !sc.as_cfg) {
 			push_fail(sc.id, 'profile as_config changed during download; please retry update');
+			continue;
+		}
+
+		if (fresh_comp_err != null) {
+			push_fail(sc.id, fresh_comp_err);
 			continue;
 		}
 

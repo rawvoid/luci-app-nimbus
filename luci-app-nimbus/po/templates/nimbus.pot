@@ -2614,3 +2614,6 @@ msgstr ""
 
 msgid "Reset was skipped because the draft changed while reloading."
 msgstr ""
+
+msgid "Invalid"
+msgstr ""

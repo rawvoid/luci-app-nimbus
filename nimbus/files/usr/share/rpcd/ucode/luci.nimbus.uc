@@ -1571,8 +1571,11 @@ const methods = {
 				let active_comp = null;
 				let enabled_in_active_comp = [];
 				if (active_target.ok && active_target.kind == 'composer') {
-					active_comp = cc.read_composer(active_target.path);
-					if (active_comp) {
+					let lf = cc.load_composer_file(active_target.path);
+					if (lf.exists && !lf.ok)
+						return fail(lf.code, lf.error);
+					if (lf.ok) {
+						active_comp = lf.composer;
 						for (let pid in matching_ids) {
 							if (length(cc.get_enabled_node_sets_for_profile(active_comp, pid)) > 0)
 								push(enabled_in_active_comp, pid);
@@ -3068,22 +3071,12 @@ const methods = {
 				return resolved;
 
 			let cpath = resolved.path;
-			let st = fs.lstat(cpath);
-			if (st && st.type != 'file')
-				return fail(common.ERR_INVALID_ARG, 'composer path must be a regular file');
-			let exists_flag = (st != null);
-			let comp = null;
-			if (exists_flag) {
-				let raw = common.read_json(cpath);
-				if (raw == null)
-					return fail(common.ERR_VALIDATE_FAILED, sprintf('failed to parse composer configuration: %s', resolved.section.filename));
-				let norm = cc.normalize_composer(raw);
-				if (!norm.ok)
-					return norm;
-				comp = norm.composer;
-			} else {
-				comp = cc.create_empty_composer();
-			}
+			let lf = cc.load_composer_file(cpath);
+			if (lf.exists && !lf.ok)
+				return fail(lf.code, lf.error);
+			let exists_flag = lf.exists;
+			let comp = lf.ok ? lf.composer : cc.create_empty_composer();
+			let st = lf.ok ? { mtime: lf.mtime } : null;
 			let plist = pu.list_profiles(uci_cfg, {
 				uci_confdir: cfg.uci_confdir,
 				uci_savedir: cfg.uci_savedir,

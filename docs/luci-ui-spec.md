@@ -8,7 +8,7 @@
 
 1. **优先使用 LuCI 官方组件与标准 DOM**：
    - 静态配置表单页（如 `view/nimbus/settings.js`）优先使用 `form.Map` / `form.NamedSection` / `form.TypedSection`。
-   - 动态视图（`view/nimbus/*.js`）及共享前端模块（`nimbus/api.js`、`nimbus/ui_helpers.js`、`nimbus/composer.js`、`nimbus/composer_model.js`、`nimbus/composer_modals.js`、`nimbus/composer_outbounds.js`、`nimbus/composer_rules.js`、`nimbus/composer_snippets.js`）遵循 LuCI 客户端模块规范（`'use strict';` + `'require ...';`），复用标准 `cbi-*` DOM 结构与 `ui.*` 组件，不自造私有表格、私有开关/复选框、`<datalist>` 或非标准按钮样式。其中 `nimbus/api.js` 仅承载纯 RPC 与格式化工具，`nimbus/ui_helpers.js` 承载共享 LuCI DOM、弹窗、上传、通知与剪贴板辅助函数。
+   - 动态视图（`view/nimbus/*.js`）及共享前端模块（`nimbus/api.js`、`nimbus/ui_helpers.js`、`nimbus/access_shared.js`、`nimbus/access_rules.js`、`nimbus/access_devices.js`、`nimbus/access_sources.js`、`nimbus/composer.js`、`nimbus/composer_model.js`、`nimbus/composer_modals.js`、`nimbus/composer_outbounds.js`、`nimbus/composer_rules.js`、`nimbus/composer_snippets.js`）遵循 LuCI 客户端模块规范（`'use strict';` + `'require ...';`），复用标准 `cbi-*` DOM 结构与 `ui.*` 组件，不自造私有表格、私有开关/复选框、`<datalist>` 或非标准按钮样式。其中 `nimbus/api.js` 仅承载纯 RPC 与格式化工具，`nimbus/ui_helpers.js` 承载共享 LuCI DOM、弹窗、上传、通知与剪贴板辅助函数。
 2. **不引入自定义样式表与装饰性内联样式**：
    - 不新增自定义 `.css` 文件或 `<style>` 块。
    - 不写装饰性内联 `style`（如颜色、背景、边框、圆角、阴影、字号、内外边距、`display:flex` / `display:grid` 排版）；配色、间距与响应式折叠统一交给路由器激活的 LuCI 主题处理。

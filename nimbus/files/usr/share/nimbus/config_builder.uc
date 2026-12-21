@@ -1262,7 +1262,7 @@ function run_singbox_check(bin_path, config_path, check_dir) {
 	if (!fs.access(bin_path, 'x'))
 		return fail(common.ERR_NOT_FOUND, sprintf('sing-box binary not found or not executable: %s', '' + bin_path));
 
-	let cdir = check_dir || common.CHECK_DIR;
+	let cdir = common.next_tmp_path(check_dir || common.CHECK_DIR);
 	remove_tree(cdir);
 	if (!common.ensure_dir(cdir, 0700))
 		return fail(common.ERR_INTERNAL, sprintf('failed to prepare check directory: %s', cdir));

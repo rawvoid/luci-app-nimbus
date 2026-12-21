@@ -348,7 +348,7 @@
 - **响应**：`{ "ok": true, "section_id": "old_cfg" }`（若为当前 `global.active_profile`，或被任意一套 `config composer` 中启用的 `node_sets` 引用时，返回 `E_CONFLICT` 并指明引用方）。
 
 ### 3.7 `profile_update`（写，异步非阻塞派发）
-通过 `uloop.process` 调用 `profile_updater.uc` 立即拉取指定或全部 `type='subscription'` 订阅配置，按 `as_config` 与当前生效配置引用情况完成预校验且仅在 `SHA256` 变化时原子替换；若更新了当前生效配置（直接激活或被当前激活的编排配置启用）且服务在运行，自动平滑重载。
+通过 `uloop.process` 调用 `profile_updater.uc` 立即拉取指定或全部 `type='subscription'` 订阅配置（下载与预校验在互斥锁外执行，提交时持 `nimbus.lock` 复核 `as_config` 与激活编排状态），仅在 `SHA256` 变化时原子替换；若更新了当前生效配置且服务处于 `running` 或 `waiting` 态，释放 `nimbus.lock` 后自动平滑重载。
 
 - **请求**：
 ```json

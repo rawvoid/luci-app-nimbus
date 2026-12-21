@@ -209,14 +209,18 @@ function update_profiles(section_id, opts) {
 		profiles_dir: profiles_dir
 	});
 	let active_composer = null;
+	let active_composer_path = null;
+	let active_composer_hash = null;
 	if (active_target.ok && active_target.kind == 'composer') {
+		active_composer_path = options.composer_file || active_target.path;
 		if (options.composer != null) {
 			let norm = cc.normalize_composer(options.composer);
 			if (!norm.ok)
 				return { ok: false, code: norm.code, error: norm.error, reloaded: false, results: [] };
 			active_composer = norm.composer;
 		} else {
-			active_composer = cc.read_composer(options.composer_file || active_target.path);
+			active_composer_hash = common.sha256_file(active_composer_path);
+			active_composer = cc.read_composer(active_composer_path);
 		}
 	}
 
@@ -260,7 +264,7 @@ function update_profiles(section_id, opts) {
 			continue;
 		}
 
-		let tmp_path = sprintf('%s/nimbus-sub-%s.%d.tmp', tmp_dir, id, time());
+		let tmp_path = common.next_tmp_path(sprintf('%s/nimbus-sub-%s', tmp_dir, id));
 		fs.unlink(tmp_path);
 
 		let dl = download_subscription_to_tmp(url, tmp_path, sec, options);
@@ -279,12 +283,10 @@ function update_profiles(section_id, opts) {
 			parsed_json = null;
 		}
 
-		let used_as_active_profile = (active_target.ok && active_target.kind == 'profile' && active_target.id == id);
 		let active_comp_sets = (active_target.ok && active_target.kind == 'composer')
 			? cc.get_enabled_node_sets_for_profile(active_composer, id)
 			: [];
 		let used_by_active_composer = (length(active_comp_sets) > 0);
-		let is_used = (used_as_active_profile || used_by_active_composer);
 		let val_err = null;
 
 		if (as_cfg) {
@@ -349,7 +351,8 @@ function update_profiles(section_id, opts) {
 			fname: fname,
 			raw: raw,
 			new_hash: new_hash,
-			is_used: is_used
+			as_cfg: as_cfg,
+			used_by_active_composer: used_by_active_composer
 		});
 	}
 
@@ -367,12 +370,41 @@ function update_profiles(section_id, opts) {
 		}
 	}
 
-	// Re-read UCI under lock to prevent TOCTOU writes to deleted/modified profiles
+	// Re-read UCI and active composer state under lock to prevent TOCTOU commits after download
 	let fresh_uci = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let fresh_active = common.resolve_active_target(fresh_uci, {
+		composers_dir: composers_dir,
+		profiles_dir: profiles_dir
+	});
+	let fresh_composer_path = (fresh_active.ok && fresh_active.kind == 'composer')
+		? (options.composer_file || fresh_active.path)
+		: null;
+	let fresh_composer_hash = (fresh_composer_path != null && options.composer == null)
+		? common.sha256_file(fresh_composer_path)
+		: null;
+	let fresh_comp_changed = (fresh_composer_path != active_composer_path || fresh_composer_hash != active_composer_hash);
+	let fresh_active_comp = null;
+	if (fresh_active.ok && fresh_active.kind == 'composer')
+		fresh_active_comp = (options.composer != null || !fresh_comp_changed) ? active_composer : cc.read_composer(fresh_composer_path);
+
 	for (let sc in staged_commits) {
 		let cur_sec = fresh_uci?.[sc.id];
 		if (type(cur_sec) != 'object' || cur_sec['.type'] != 'profile' ||
 			(cur_sec.type || 'local') != 'subscription' || cur_sec.filename != sc.fname) {
+			continue;
+		}
+
+		let cur_as_cfg = (cur_sec.as_config == '1' || cur_sec.as_config === true);
+		if (cur_as_cfg && !sc.as_cfg) {
+			push_fail(sc.id, 'profile as_config changed during download; please retry update');
+			continue;
+		}
+
+		let cur_used_profile = (fresh_active.ok && fresh_active.kind == 'profile' && fresh_active.id == sc.id);
+		let cur_used_composer = (fresh_active.ok && fresh_active.kind == 'composer' &&
+			length(cc.get_enabled_node_sets_for_profile(fresh_active_comp, sc.id)) > 0);
+		if (cur_used_composer && (!sc.used_by_active_composer || fresh_comp_changed)) {
+			push_fail(sc.id, 'active composer changed during download; please retry update');
 			continue;
 		}
 
@@ -385,7 +417,7 @@ function update_profiles(section_id, opts) {
 				push_fail(sc.id, sprintf('failed to write profile file: %s', target_path));
 				continue;
 			}
-			if (sc.is_used)
+			if (cur_used_profile || cur_used_composer)
 				active_changed = true;
 		}
 

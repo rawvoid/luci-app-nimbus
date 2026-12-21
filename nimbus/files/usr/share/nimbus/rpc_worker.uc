@@ -19,9 +19,7 @@ function run_preview_check(cfg_obj, a) {
 
 	let chk = null;
 	try {
-		let base_chk = a.check_dir || a.opts?.check_dir || common.CHECK_DIR;
-		let uniq_chk = sprintf('%s.%s', base_chk, fs.readlink('/proc/self') || '0');
-		chk = cb.run_singbox_check(a.bin_path, tmp_cfg, uniq_chk);
+		chk = cb.run_singbox_check(a.bin_path, tmp_cfg, a.check_dir || a.opts?.check_dir || common.CHECK_DIR);
 	} catch (e) {
 		fs.unlink(tmp_cfg);
 		die(e);

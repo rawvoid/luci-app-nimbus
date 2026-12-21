@@ -670,13 +670,13 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 负责处理所有 `type == 'subscription'` 的 `config profile` 远程拉取、预校验与定时更新：
 
 1. **拉取与预校验（按 `as_config` 与当前活动配置自适应）**：
-   - 使用 `curl -fsSL --connect-timeout 15 --max-time 60 -A <profile.user_agent>` 下载至 `/tmp/nimbus-sub-<id>.tmp`；当 `profile.via_proxy == '1'` 且本地代理入站可用时附加 `--proxy`。
-   - **当 `profile.as_config == '1'`**：要求下载内容为合法顶层 JSON 对象，并调用 `config_builder.uc` 在隔离临时目录 `/tmp/nimbus-check-dir` 执行完整合成与 `sing-box check` 校验；若该订阅同时被当前生效的编排配置启用为节点源，亦需校验编排合成通过。
+   - 使用 `curl -fsSL --proto =http,https --proto-redir =http,https --max-filesize 10485760 --connect-timeout 15 --max-time 60 -A <profile.user_agent>` 下载至唯一临时文件（`/tmp/nimbus-sub-<id>.tmp.<pid>.<seq>`）；当 `profile.via_proxy == '1'` 且本地代理入站可用时附加 `--proxy`。
+   - **当 `profile.as_config == '1'`**：要求下载内容为合法顶层 JSON 对象，并调用 `config_builder.uc` 在每次校验独立的临时目录（`/tmp/nimbus-check-dir.tmp.<pid>.<seq>`）执行完整合成与 `sing-box check` 校验；若该订阅同时被当前生效的编排配置启用为节点源，亦需校验编排合成通过。
    - **当 `profile.as_config == '0'`**：支持完整配置对象（`{ "outbounds": [...] }`）或纯出站 JSON 数组（`[...]`），至少校验含非空有效出站条目；若当前生效配置为编排配置且存在启用的 `node_sets` 引用该订阅（`ns.enabled === true && ns.profile_id == id`），则以内存候选文档替换该源并执行完整 Stage A + Stage B 合成及 `sing-box check` 校验。
    - 任何校验失败均直接丢弃临时文件，**严禁覆写** `/etc/nimbus/profiles/<filename>`。
 2. **哈希比对与原子替换**：
-   - 计算临时文件与现有 `/etc/nimbus/profiles/<filename>` 的 `SHA256`：哈希一致则记为 `"unchanged"` 不触发写盘；仅当变化时写入同目录临时文件并 `rename()` 原子替换，确保闪存零无效磨损。
-   - 若该订阅正是当前 `global.active_profile`（`as_config == '1'`），或被当前生效的 `config composer` 启用为节点源，且服务处于 `running` 态，在互斥锁保护下自动触发运行期配置重建与平滑重载。
+   - 下载与预校验在互斥锁外执行，提交阶段获取 `nimbus.lock` 后重新读取 UCI 与激活编排状态（防止下载期间切换 `as_config` 或修改激活编排造成 TOCTOU 漏检）；计算临时文件与现有 `/etc/nimbus/profiles/<filename>` 的 `SHA256`：哈希一致则记为 `"unchanged"` 不触发写盘；仅当变化时写入同目录临时文件并 `rename()` 原子替换，确保闪存零无效磨损。
+   - 若该订阅正是当前 `global.active_profile`（`as_config == '1'`），或被当前生效的 `config composer` 启用为节点源，且服务处于 `running` 或 `waiting` 态，在**释放 `nimbus.lock` 后**自动触发运行期配置重建与平滑重载（避免与 `supervisor.uc --prepare-reload` 死锁）。
 3. **定时调度（每小时分发器）**：
    - 因标准 5 段 Cron 无法精确表达任意小时周期（UCI `update_interval_hours` 为 `1`–`720`），当存在至少 1 个启用 `auto_update == '1'` 的订阅时，在 `/etc/crontabs/root` 注册一条每小时整点触发的任务（`0 * * * * ... # nimbus-profile`）。
    - 分发器遍历所有 `type == 'subscription'` 且 `auto_update == '1'` 的配置，检查 `(now - stat(file).mtime) >= update_interval_hours * 3600`（文件不存在视作立即到期），到期则执行 1–2 步更新流程。

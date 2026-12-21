@@ -5,6 +5,9 @@ import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
 import * as nft from 'nft_manager';
+import * as dns from 'dns_manager';
+import * as ac from 'access_config';
+import * as am from 'access_manager';
 import * as lu from 'list_updater';
 
 let passed = 0;
@@ -27,7 +30,7 @@ check(common.ensure_dir(work_dir, 0755), 'create work_dir');
 let dirty_raw = fs.readfile(dirty_fixture);
 check(type(dirty_raw) == 'string' && length(dirty_raw) > 0, 'read tests/fixtures/list_dirty.txt');
 
-let strict_res = lu.parse_list_content(dirty_raw, { format: 'ip', family: 'auto', strict: true });
+let strict_res = ac.parse_list_content(dirty_raw, { format: 'ip', family: 'auto', strict: true });
 check(strict_res.ok === false && strict_res.code == common.ERR_VALIDATE_FAILED,
 	'strict parse_list_content(format=ip) rejects dirty fixture containing domains, /0, reserved, and malformed lines');
 check(length(strict_res.invalid_lines) == 10 && strict_res.invalid_count == 17,
@@ -37,7 +40,7 @@ check(strict_res.invalid_lines[0].line == 16 && strict_res.invalid_lines[0].text
 check(strict_res.invalid_lines[2].line == 20 && strict_res.invalid_lines[2].text == '0.0.0.0/0',
 	'invalid_lines accurately identifies 0.0.0.0/0 at line 20');
 
-let clean_res = lu.clean_list_content(dirty_raw, { format: 'ip', family: 'auto' });
+let clean_res = ac.clean_list_content(dirty_raw, { format: 'ip', family: 'auto' });
 check(clean_res.ok === true, 'clean_list_content(format=ip) succeeds on dirty fixture');
 check(clean_res.v4_count == 4 &&
 	clean_res.v4[0] == '1.0.1.0/24' &&
@@ -72,7 +75,7 @@ let domain_sample =
 	'*.apple.com\r\n' +
 	'.icloud.com.\r\n' +
 	'ads.example.com\r\n';
-let dom_parsed = lu.parse_list_content(domain_sample, { format: 'domain', strict: true });
+let dom_parsed = ac.parse_list_content(domain_sample, { format: 'domain', strict: true });
 check(dom_parsed.ok === true && dom_parsed.format == 'domain' && dom_parsed.domain_count == 5 &&
 	dom_parsed.domains[0] == 'ads.example.com' &&
 	dom_parsed.domains[1] == 'tracker.example.net' &&
@@ -81,22 +84,22 @@ check(dom_parsed.ok === true && dom_parsed.format == 'domain' && dom_parsed.doma
 	dom_parsed.domains[4] == 'icloud.com',
 	'parse_list_content(format=domain) parses plain, hosts, Adblock, wildcard, and ignores localhost');
 
-let dom_bad = lu.parse_list_content('apple.com\n1.2.3.4\n-bad.domain.com\n', { format: 'domain', strict: true });
+let dom_bad = ac.parse_list_content('apple.com\n1.2.3.4\n-bad.domain.com\n', { format: 'domain', strict: true });
 check(dom_bad.ok === false && dom_bad.invalid_count == 2 && dom_bad.invalid_lines[0].line == 2,
 	'strict domain parser rejects raw IP addresses and malformed labels with line numbers');
 
 // 3. HTML error page detection and family filtering ('ipv4' vs 'ipv6')
-let html_res = lu.parse_list_content('1.0.1.0/24\r\n<!DOCTYPE html>\r\n<html><body>502 Bad Gateway</body></html>\r\n',
+let html_res = ac.parse_list_content('1.0.1.0/24\r\n<!DOCTYPE html>\r\n<html><body>502 Bad Gateway</body></html>\r\n',
 	{ format: 'ip', family: 'auto', strict: true });
 check(html_res.ok === false && html_res.is_html === true && html_res.invalid_lines[0].line == 2,
 	'HTML error page is rejected with accurate line number');
-check(lu.clean_list_content('<html><body>error</body></html>', { format: 'domain' }).ok === false,
+check(ac.clean_list_content('<html><body>error</body></html>', { format: 'domain' }).ok === false,
 	'clean_list_content also rejects HTML error pages in domain mode');
 
-let v4_only_bad = lu.parse_list_content('1.0.1.0/24\n2400:3200::/32\n', { format: 'ip', family: 'ipv4', strict: true });
+let v4_only_bad = ac.parse_list_content('1.0.1.0/24\n2400:3200::/32\n', { format: 'ip', family: 'ipv4', strict: true });
 check(v4_only_bad.ok === false && v4_only_bad.invalid_lines[0].line == 2,
 	'ipv4-only list rejects IPv6 entry in strict mode');
-let v6_only_ok = lu.parse_list_content('2400:3200::/32\r\n[2400:3200::2]:443\r\n', { format: 'ip', family: 'ipv6', strict: true });
+let v6_only_ok = ac.parse_list_content('2400:3200::/32\r\n[2400:3200::2]:443\r\n', { format: 'ip', family: 'ipv6', strict: true });
 check(v6_only_ok.ok === true && v6_only_ok.v6_count == 2 && v6_only_ok.v4_count == 0,
 	'ipv6-only list accepts valid IPv6 CIDR and [ipv6]:port with CRLF');
 
@@ -442,7 +445,7 @@ let upd_locked = lu.update_lists('cn_ipv4', {
 });
 check(upd_locked.ok === false && upd_locked.code == common.ERR_LOCKED,
 	'update_lists returns E_LOCKED when nimbus.lock is held');
-let rel_locked = lu.reload_access_control(null, {
+let rel_locked = am.reload_access_control(null, {
 	...list_opts,
 	lock_file: lock_path,
 	lock_timeout_ms: 40
@@ -454,7 +457,7 @@ common.release_lock(held_fh);
 // 9. reload_access_control surfaces nft -f failure & preserves static_guard
 check(state_store.write({ state: 'running', access: { enabled: true, v4_count: 99 } }, state_file),
 	'seed running state before nft reload failure test');
-let rel_fail = lu.reload_access_control(null, {
+let rel_fail = am.reload_access_control(null, {
 	...list_opts,
 	nft_dry_run: false,
 	nft_runner: () => ({ rc: 1, output: 'simulated nft syntax failure' })
@@ -471,7 +474,7 @@ check(state_store.write({
 	access: { enabled: true, v4_count: 0, v6_count: 0, domain_count: 0 }
 }, state_file), 'seed static_guard lockdown state');
 let sg_reload_calls = 0;
-let rel_sg = lu.reload_access_control(null, {
+let rel_sg = am.reload_access_control(null, {
 	...list_opts,
 	nft_dry_run: false,
 	nft_runner: () => {
@@ -488,7 +491,7 @@ check(state_store.write({
 	fail_open: false,
 	access: { enabled: true, v4_count: 0, v6_count: 0, domain_count: 0 }
 }, state_file), 'seed static_guard waiting state');
-let rel_wait_sg = lu.reload_access_control(null, {
+let rel_wait_sg = am.reload_access_control(null, {
 	...list_opts,
 	nft_dry_run: false,
 	nft_runner: () => {
@@ -500,7 +503,7 @@ check(rel_wait_sg.ok === true && rel_wait_sg.hot_reloaded === false && sg_reload
 	'reload_access_control skips live nft reload during waiting state');
 
 // 10. get_access_status, find_rules_using_list, and supernet CIDR poisoning protection
-let acc_st = lu.get_access_status(null, list_opts);
+let acc_st = am.get_access_status(null, list_opts);
 check(acc_st.ok === true &&
 	acc_st.capabilities.dnsmasq_nftset === true &&
 	length(acc_st.rules) == 3 &&
@@ -508,15 +511,15 @@ check(acc_st.ok === true &&
 	acc_st.sources[2].id == 'ad_domains' &&
 	acc_st.sources[2].used_by_rules[0] == 'r_ads',
 	'get_access_status returns capabilities, ordered rules, and per-source used_by_rules');
-check(length(lu.find_rules_using_list(common.uci_get_all('nimbus', conf_dir, save_dir), 'cn_ipv4')) == 1,
+check(length(ac.find_rules_using_list(common.uci_get_all('nimbus', conf_dir, save_dir), 'cn_ipv4')) == 1,
 	'find_rules_using_list locates referencing access_rule');
 
 for (let poison in [ '1.0.0.0/1', '128.0.0.0/1', '198.0.0.0/8', '172.0.0.0/8', '32.0.0.0/3', '1::/1', '8000::/1', '2000::/3', 'f000::/4' ]) {
-	let pr = lu.parse_list_content(poison + '\n', { format: 'ip', family: 'auto', strict: true });
+	let pr = ac.parse_list_content(poison + '\n', { format: 'ip', family: 'auto', strict: true });
 	check(pr.ok === false && pr.v4_count == 0 && pr.v6_count == 0,
 		sprintf('parse_list_content rejects supernet/reserved-overlap CIDR %s', poison));
 }
-let masked_ok = lu.parse_list_content('1.0.1.99/24\n2400:3200::99/32\n', { format: 'ip', family: 'auto', strict: true });
+let masked_ok = ac.parse_list_content('1.0.1.99/24\n2400:3200::99/32\n', { format: 'ip', family: 'auto', strict: true });
 check(masked_ok.ok === true && masked_ok.v4[0] == '1.0.1.0/24' && masked_ok.v6[0] == '2400:3200::/32',
 	'parse_list_content masks host bits to canonical network prefixes');
 
@@ -678,7 +681,7 @@ let dom_uci_order_a =
 	"config access_rule 'r2'\n\toption name 'Parent Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'example.com'\n\toption policy 'bypass'\n\n" +
 	"config access_rule 'r_keep'\n\toption name 'Keep Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'keep.example.net'\n\toption policy 'bypass'\n";
 check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_order_a, 0644), 'seed dom_uci_order_a');
-check(lu.reload_access_control(null, dom_opts).ok === true, 'apply initial domain rule order (r1 above r2)');
+check(am.reload_access_control(null, dom_opts).ok === true, 'apply initial domain rule order (r1 above r2)');
 
 // Swap r2 above r1
 let dom_uci_order_b =
@@ -695,7 +698,7 @@ live_dom_elems = {
 	dom_r_keep_v4: '8.8.4.4'
 };
 last_applied_live_nft = '';
-let rel_reord = lu.reload_access_control(null, dom_opts);
+let rel_reord = am.reload_access_control(null, dom_opts);
 check(rel_reord.ok === true && rel_reord.hot_reloaded === true &&
 	index(last_applied_live_nft, '93.184.216.10') < 0 &&
 	index(last_applied_live_nft, '93.184.216.34') < 0 &&
@@ -716,7 +719,7 @@ let dom_uci_base_parent = replace(dom_uci_carved_blk,
 	"config access_rule 'r0_blk'\n\toption name 'Block Subdomain Ads'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n\n",
 	'');
 check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_base_parent, 0644), 'seed baseline r2 + r_keep');
-check(lu.reload_access_control(null, dom_opts).ok === true, 'apply baseline r2 + r_keep');
+check(am.reload_access_control(null, dom_opts).ok === true, 'apply baseline r2 + r_keep');
 
 // Now insert r0_blk (ads.example.com -> block) above r2 (example.com -> bypass):
 // Note: structural nftables script is 100% identical because domain block has no nftables set/rule, and r2.effective_domains is STILL ['example.com']!
@@ -726,7 +729,7 @@ live_dom_elems = {
 	dom_r_keep_v4: '8.8.4.4'
 };
 last_applied_live_nft = '';
-let rel_carved = lu.reload_access_control(null, dom_opts);
+let rel_carved = am.reload_access_control(null, dom_opts);
 check(rel_carved.ok === true && rel_carved.hot_reloaded === true &&
 	index(last_applied_live_nft, '93.184.216.34') < 0 &&
 	index(last_applied_live_nft, '8.8.4.4') >= 0,
@@ -792,7 +795,7 @@ check(state_store.write({
 	last_error: null
 }, state_file), 'seed state.json with active Fake-IP');
 
-let rel_fip_add = lu.reload_access_control(null, list_opts);
+let rel_fip_add = am.reload_access_control(null, list_opts);
 let st_fip_add = state_store.read(state_file);
 check(rel_fip_add.ok === true &&
 	length(filter(rel_fip_add.warnings || [], (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 1 &&
@@ -804,7 +807,7 @@ let fip_uci_no_dev = replace(fip_uci_with_dev,
 	"config lan_device 'dev_tv'\n\toption name 'Apple TV'\n\toption enabled '1'\n\toption ip '192.168.1.88'\n\toption policy 'bypass'\n",
 	'');
 check(common.atomic_write(conf_dir + '/nimbus', fip_uci_no_dev, 0644), 'remove bypass lan_device');
-let rel_fip_del = lu.reload_access_control(null, list_opts);
+let rel_fip_del = am.reload_access_control(null, list_opts);
 let st_fip_del = state_store.read(state_file);
 check(rel_fip_del.ok === true &&
 	length(filter(rel_fip_del.warnings || [], (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 0 &&
@@ -817,12 +820,12 @@ check(common.atomic_write(local_dir + '/unused_big.txt', '1.0.1.0/24\n1.0.2.0/23
 let cache_uci = uci_text +
 	"\nconfig list_source 'unused_big'\n\toption name 'Unused Big'\n\toption type 'local'\n\toption format 'ip'\n\toption enabled '1'\n\toption filename 'unused_big.txt'\n";
 check(common.atomic_write(conf_dir + '/nimbus', cache_uci, 0644), 'seed cache_uci with unreferenced unused_big');
-let m_first = lu.collect_access_model(null, list_opts);
+let m_first = am.collect_access_model(null, list_opts);
 let access_cache_file = work_dir + '/access_cache.json';
 check(fs.stat(access_cache_file) != null && (fs.stat(access_cache_file).mode & 0777) == 0600 &&
 	m_first.source_entries.custom_direct.trusted === true,
 	'collect_access_model writes 0600 access_cache.json and marks parsed active source_entries as trusted');
-let m_second = lu.collect_access_model(null, list_opts);
+let m_second = am.collect_access_model(null, list_opts);
 let unused_src_meta = filter(m_second.sources, (s) => s.id == 'unused_big')[0];
 let raw_acc_cache = common.read_json(access_cache_file);
 check(m_second.source_entries.unused_big.trusted === false &&
@@ -830,7 +833,7 @@ check(m_second.source_entries.unused_big.trusted === false &&
 	unused_src_meta?.v4_count == 3 &&
 	!exists(raw_acc_cache?.sources || {}, 'cn_ipv4_nonexistent'),
 	'subsequent collect_access_model lazily skips parsing unreferenced list_source while preserving cached v4_count');
-let st_fast = lu.get_access_status(null, list_opts);
+let st_fast = am.get_access_status(null, list_opts);
 check(st_fast.ok === true && filter(st_fast.sources, (s) => s.id == 'unused_big')[0]?.v4_count == 3,
 	'get_access_status(need_entries=false) serves cached source counts without re-parsing files');
 
@@ -853,7 +856,7 @@ let comment_and_abp_sample =
 	'::1 localhost ip6-localhost ip6-loopback\n' +
 	'0.0.0.0 alias1.example.io alias2.example.io # multi-alias hosts\n';
 
-let p_strict_dom = lu.parse_list_content(comment_and_abp_sample, { format: 'domain', strict: true });
+let p_strict_dom = ac.parse_list_content(comment_and_abp_sample, { format: 'domain', strict: true });
 check(p_strict_dom.ok === true &&
 	p_strict_dom.invalid_count == 0 &&
 	p_strict_dom.ignored_count == 9 &&
@@ -868,11 +871,11 @@ check(p_strict_dom.ok === true &&
 	!exists(p_strict_dom, 'all_invalid_lines'),
 	'strict domain parser strips // a // b, ignores unsafe Adblock modifiers ($badfilter/$dnstype/$dnsrewrite) & multi-alias localhost, and extracts multi-alias hosts');
 
-let p_bad_hosts_alias = lu.parse_list_content('0.0.0.0 good.example.com -bad_alias\n', { format: 'domain', strict: true });
+let p_bad_hosts_alias = ac.parse_list_content('0.0.0.0 good.example.com -bad_alias\n', { format: 'domain', strict: true });
 check(p_bad_hosts_alias.ok === false && p_bad_hosts_alias.invalid_count == 1 && p_bad_hosts_alias.domain_count == 0,
 	'strict domain parser rejects multi-alias hosts line when any non-placeholder alias is invalid');
 
-let p_host_cidr = lu.parse_list_content('223.5.5.5/32\n223.5.5.5\n2400:3200::1/128\n2400:3200::1\n1.0.1.0/24\n2400:3200::/32\n', {
+let p_host_cidr = ac.parse_list_content('223.5.5.5/32\n223.5.5.5\n2400:3200::1/128\n2400:3200::1\n1.0.1.0/24\n2400:3200::/32\n', {
 	format: 'ip',
 	family: 'auto',
 	strict: true
@@ -1022,34 +1025,34 @@ let dns_cache_opts = {
 	write_cache: true
 };
 fs.unlink(mock_dnsmasq);
-let miss_none = lu.try_get_cached_dnsmasq_nftset(dns_cache_opts);
-check(miss_none.hit === true && miss_none.nftset === false && lu.compute_dnsmasq_bin_sig(dns_cache_opts) === null,
+let miss_none = dns.try_get_cached_dnsmasq_nftset(dns_cache_opts);
+check(miss_none.hit === true && miss_none.nftset === false && dns.compute_dnsmasq_bin_sig(dns_cache_opts) === null,
 	'missing dnsmasq binary returns sig=null and nftset=false');
 
 check(common.atomic_write(mock_dnsmasq, '#!/bin/sh\necho "Dnsmasq version 2.90"\necho "Compile time options: IPv6 GNU-getopt no-DBus"\n', 0755),
 	'create mock minimal dnsmasq without nftset');
-check(lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === false,
+check(dns.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === false,
 	'installing minimal dnsmasq invalidates null dnsmasq_sig cache');
-check(lu.resolve_dnsmasq_nftset(dns_cache_opts) === false &&
-	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === true &&
-	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === false,
+check(dns.resolve_dnsmasq_nftset(dns_cache_opts) === false &&
+	dns.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === true &&
+	dns.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === false,
 	'resolve_dnsmasq_nftset probes minimal dnsmasq and caches nftset=false with binary stat sig');
 
 check(common.atomic_write(mock_dnsmasq, '#!/bin/sh\necho "Dnsmasq version 2.90 (full)"\necho "Compile time options: IPv6 GNU-getopt no-DBus nftset"\n', 0755),
 	'replace mock dnsmasq with dnsmasq-full supporting nftset');
-check(lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === false,
+check(dns.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === false,
 	'replacing dnsmasq with dnsmasq-full immediately invalidates cached dnsmasq_sig via fs.stat');
-check(lu.resolve_dnsmasq_nftset(dns_cache_opts) === true &&
-	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === true &&
-	lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === true,
+check(dns.resolve_dnsmasq_nftset(dns_cache_opts) === true &&
+	dns.try_get_cached_dnsmasq_nftset(dns_cache_opts).hit === true &&
+	dns.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === true,
 	'resolve_dnsmasq_nftset re-probes dnsmasq-full and caches nftset=true');
 
 fs.unlink(mock_dnsmasq);
-check(lu.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === false,
+check(dns.try_get_cached_dnsmasq_nftset(dns_cache_opts).nftset === false,
 	'removing dnsmasq-full immediately invalidates nftset=true back to false');
 
 // Verify collect_access_model(ip_sets_only=true) skips parsing cached active domain list files while preserving summary.domain_count
-let ip_only_model = lu.collect_access_model(null, { ...list_opts, ip_sets_only: true });
+let ip_only_model = am.collect_access_model(null, { ...list_opts, ip_sets_only: true });
 check(ip_only_model.source_entries.u_dom.trusted === false &&
 	length(ip_only_model.source_entries.u_dom.domains) == 0 &&
 	ip_only_model.summary.domain_count == 1,
@@ -1065,7 +1068,7 @@ check(state_store.write({
 	],
 	last_error: null
 }, state_file), 'seed state.json with stale upstream DNS ACL warning');
-let rel_clr_warn = lu.reload_access_control(null, {
+let rel_clr_warn = am.reload_access_control(null, {
 	...list_opts,
 	wan_dns_servers: [ '202.96.128.86' ]
 });
@@ -1200,7 +1203,7 @@ check(common.atomic_write(fam_conf + '/nimbus', fb_uci, 0644), 'add active domai
 check(common.atomic_write(fam_local + '/dom_keep.txt', 'keep.example.org\n', 0644), 'write dom_keep.txt');
 fs.unlink(fam_rules);
 fs.unlink(fam_list_sets);
-let fb_rl = lu.reload_access_control(null, {
+let fb_rl = am.reload_access_control(null, {
 	...fam_opts,
 	ip_sets_only: true,
 	nft_runner: (argv) => {
@@ -1309,13 +1312,13 @@ check(state_store.write({
 	warnings: [],
 	last_error: null
 }, fam_state), 'seed running state with v4-only fakeip');
-let live_full = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+let live_full = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
 check(live_full.ok === true &&
 	index(fs.readfile(fam_rules) || '', 'set src_both_auto_v4 {') >= 0 &&
 	index(fs.readfile(fam_rules) || '', 'set src_both_auto_v6 {') < 0,
 	'live nft apply_rules declares only src_both_auto_v4 under v4-only output proxy');
 check(common.atomic_write(fam_local + '/both.txt', '1.0.9.0/24\n2408:8000::/20\n', 0644), 'update both.txt');
-let live_hot = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+let live_hot = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
 let live_list_txt = fs.readfile(fam_list_sets) || '';
 check(live_hot.ok === true && live_hot.hot_reloaded === true &&
 	index(live_list_txt, 'flush set inet nimbus src_both_auto_v4') >= 0 &&
@@ -1325,9 +1328,9 @@ check(live_hot.ok === true && live_hot.hot_reloaded === true &&
 // Under short_circuit_bypass (no fakeip, no output proxy), live ip_sets_only sees 0 declared src_* sets and stays no-op without failing
 check(state_store.write({ state: 'running', effective: { fakeip: { ipv4: [], ipv6: [] } }, warnings: [], last_error: null }, fam_state),
 	'seed running state without fakeip for short_circuit_bypass live check');
-let live_sc_full = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
+let live_sc_full = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
 fs.unlink(fam_list_sets);
-let live_sc_hot = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
+let live_sc_hot = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, ip_sets_only: true });
 check(live_sc_full.ok === true && live_sc_hot.ok === true && live_sc_hot.hot_reloaded === false &&
 	fs.stat(fam_list_sets) == null,
 	'live nft ip_sets_only under short_circuit_bypass cleanly no-ops when zero src_* sets are declared');
@@ -1353,7 +1356,7 @@ check(state_store.write({
 	warnings: [],
 	last_error: null
 }, fam_state), 'seed live running state (topology=main, effective.proxy_local=true)');
-let pin_full_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true });
+let pin_full_1 = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true });
 let pin_rules_1 = fs.readfile(fam_rules) || '';
 check(pin_full_1.ok === true &&
 	index(pin_rules_1, 'set wan_v4 {') >= 0 &&
@@ -1363,7 +1366,7 @@ check(pin_full_1.ok === true &&
 	'reload_access_control full rebuild honors live state topology=main & proxy_local=true over unreloaded side network & proxy_local=0');
 check(common.atomic_write(fam_local + '/both.txt', '1.0.11.0/24\n2408:8000::/20\n', 0644), 'update both.txt for pinned ip_sets_only');
 fs.unlink(fam_list_sets);
-let pin_hot_1 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true, ip_sets_only: true });
+let pin_hot_1 = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true, ip_sets_only: true });
 let pin_list_1 = fs.readfile(fam_list_sets) || '';
 check(pin_hot_1.ok === true && pin_hot_1.hot_reloaded === true &&
 	index(pin_list_1, 'flush set inet nimbus src_both_auto_v4') >= 0 &&
@@ -1386,7 +1389,7 @@ check(state_store.write({
 	warnings: [],
 	last_error: null
 }, fam_state), 'seed live running state (topology=side, effective.proxy_local=false)');
-let pin_full_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true });
+let pin_full_2 = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true });
 let pin_rules_2 = fs.readfile(fam_rules) || '';
 check(pin_full_2.ok === true &&
 	index(pin_rules_2, 'set wan_v4 {') < 0 &&
@@ -1395,7 +1398,7 @@ check(pin_full_2.ok === true &&
 	index(pin_rules_2, 'set src_both_auto_v4 {') < 0,
 	'reload_access_control full rebuild honors live state topology=side & proxy_local=false over unreloaded main network & proxy_local=1');
 fs.unlink(fam_list_sets);
-let pin_hot_2 = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true, ip_sets_only: true });
+let pin_hot_2 = am.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin, skip_ubus: true, ip_sets_only: true });
 check(pin_hot_2.ok === true && pin_hot_2.hot_reloaded === false &&
 	fs.stat(fam_list_sets) == null,
 	'reload_access_control ip_sets_only honors live effective.proxy_local=false and stays no-op without ENOENT after UCI proxy_local=1');
@@ -1436,14 +1439,14 @@ let dd_opts = {
 	nft_dry_run: true,
 	skip_lock: true
 };
-let dd_res_no_byp = lu.reload_access_control(null, dd_opts);
+let dd_res_no_byp = am.reload_access_control(null, dd_opts);
 check(dd_res_no_byp.ok === true && index(fs.readfile(dd_rules_file) || '', '202.96.128.86 tcp dport 53') < 0,
 	'reload_access_control does NOT emit port-53 WAN DNS bypass when no domain bypass rules exist');
 
 let dd_uci_byp = dd_uci_blk +
 	"\nconfig access_rule 'r_byp'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'cn.example.com'\n\toption policy 'bypass'\n";
 check(common.atomic_write(fam_conf + '/nimbus', dd_uci_byp, 0644), 'write dd_uci_byp (with domain bypass)');
-let dd_res_with_byp = lu.reload_access_control(null, dd_opts);
+let dd_res_with_byp = am.reload_access_control(null, dd_opts);
 let st_with_byp = state_store.read(fam_state);
 check(dd_res_with_byp.ok === true &&
 	index(fs.readfile(dd_rules_file) || '', '202.96.128.86 tcp dport 53 return') >= 0 &&
@@ -1458,7 +1461,7 @@ let dd_uci_byp_disabled = replace(dd_uci_byp,
 	"config access_rule 'r_byp'\n\toption enabled '1'",
 	"config access_rule 'r_byp'\n\toption enabled '0'");
 check(common.atomic_write(fam_conf + '/nimbus', dd_uci_byp_disabled, 0644), 'disable last domain bypass rule');
-let dd_res_dis = lu.reload_access_control(null, dd_opts);
+let dd_res_dis = am.reload_access_control(null, dd_opts);
 let dd_rules_dis = fs.readfile(dd_rules_file) || '';
 let st_after_dis = state_store.read(fam_state);
 check(dd_res_dis.ok === true &&
@@ -1480,7 +1483,7 @@ check(state_store.write({
 	last_error: null
 }, fam_state), 'seed running state with prior acl_uses_direct_dns=true and acl_direct_dns=202.96.128.86');
 check(common.atomic_write(fam_conf + '/nimbus', dd_uci_blk, 0644), 'delete last domain bypass rule');
-let dd_res_del = lu.reload_access_control(null, dd_opts);
+let dd_res_del = am.reload_access_control(null, dd_opts);
 let dd_rules_del = fs.readfile(dd_rules_file) || '';
 let st_after_del = state_store.read(fam_state);
 check(dd_res_del.ok === true &&

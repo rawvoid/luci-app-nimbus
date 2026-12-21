@@ -8,8 +8,127 @@ import * as cb from 'config_builder';
 const DEFAULT_BIN_DIR = common.BIN_DIR;
 const DEFAULT_REPO = 'SagerNet/sing-box';
 const DEFAULT_WORK_DIR = '/tmp/nimbus-core-dl';
+const CORE_STABLE_NAME = 'sing-box-stable';
+const CORE_PRERELEASE_NAME = 'sing-box-prerelease';
+const SYSTEM_CORE_DIRS = [ '/usr/bin', '/usr/sbin', '/usr/local/bin', '/bin' ];
 
 const SPACE_RESERVE_BYTES = 3 * 1024 * 1024;
+
+function normalize_core_channel(val) {
+	return (lc(trim('' + (val ?? ''))) == 'prerelease') ? 'prerelease' : 'stable';
+}
+
+function is_path_in_dir(file_path, dir_path) {
+	if (type(file_path) != 'string' || type(dir_path) != 'string' || length(dir_path) == 0)
+		return false;
+	let prefix = (substr(dir_path, -1) == '/') ? dir_path : (dir_path + '/');
+	return (file_path == dir_path || substr(file_path, 0, length(prefix)) == prefix);
+}
+
+function resolve_core_dir(uci_cfg, opts) {
+	let options = opts || {};
+	let cand = options.bin_dir || uci_cfg?.core?.bin_dir || null;
+	if (type(cand) == 'string' && length(trim(cand)) > 0) {
+		let norm = common.normalize_abs_dir(cand);
+		if (norm)
+			return norm;
+	}
+	return common.BIN_DIR;
+}
+
+function resolve_slot_bin_path(channel, uci_cfg, opts) {
+	let ch = normalize_core_channel(channel);
+	let dir = resolve_core_dir(uci_cfg, opts);
+	let fname = (ch == 'prerelease') ? CORE_PRERELEASE_NAME : CORE_STABLE_NAME;
+	return dir + '/' + fname;
+}
+
+function same_bin_path(a, b) {
+	if (type(a) != 'string' || type(b) != 'string' || length(a) == 0 || length(b) == 0)
+		return false;
+	if (a == b)
+		return true;
+	let ra = fs.realpath(a);
+	let rb = fs.realpath(b);
+	return (ra != null && rb != null && ra == rb);
+}
+
+function resolve_managed_slot_channel(bin_path, uci_cfg, opts) {
+	let norm = common.normalize_abs_file(bin_path);
+	if (!norm)
+		return null;
+	for (let ch in [ 'stable', 'prerelease' ]) {
+		if (same_bin_path(norm, resolve_slot_bin_path(ch, uci_cfg, opts)))
+			return ch;
+	}
+	return null;
+}
+
+function discover_system_cores(uci_cfg, opts) {
+	let options = opts || {};
+	let dirs = [];
+	let seen_dirs = {};
+
+	function add_dir(raw_d) {
+		let nd = common.normalize_abs_dir(raw_d);
+		if (!nd || exists(seen_dirs, nd))
+			return;
+		seen_dirs[nd] = true;
+		push(dirs, nd);
+	}
+
+	if (type(options.system_core_dirs) == 'array') {
+		for (let d in options.system_core_dirs)
+			add_dir(d);
+	} else {
+		for (let d in SYSTEM_CORE_DIRS)
+			add_dir(d);
+		let env_path = options.env_path ?? getenv('PATH') ?? '';
+		if (type(env_path) == 'string' && length(env_path) > 0) {
+			for (let d in split(env_path, ':'))
+				add_dir(d);
+		}
+	}
+
+	let managed_dir = resolve_core_dir(uci_cfg, options);
+	let managed_dir_real = fs.realpath(managed_dir) || managed_dir;
+	let out = [];
+	let seen_paths = {};
+	let seen_inodes = {};
+
+	for (let d in dirs) {
+		let cand = d + '/sing-box';
+		let st = fs.stat(cand);
+		if (!st || st.type != 'file' || !fs.access(cand, 'x'))
+			continue;
+		let canon = fs.realpath(cand) || cand;
+		let norm_canon = common.normalize_abs_file(canon) || canon;
+		if (is_path_in_dir(norm_canon, managed_dir) || is_path_in_dir(norm_canon, managed_dir_real))
+			continue;
+		if (exists(seen_paths, norm_canon))
+			continue;
+		let dev_id = common.format_stat_dev(st);
+		let dev_key = (dev_id != null && st.inode != null) ? sprintf('%s:%d', dev_id, st.inode) : null;
+		if (dev_key && exists(seen_inodes, dev_key))
+			continue;
+		seen_paths[norm_canon] = true;
+		if (dev_key)
+			seen_inodes[dev_key] = true;
+		push(out, norm_canon);
+	}
+
+	return out;
+}
+
+function resolve_active_core_bin(uci_cfg, opts) {
+	let options = opts || {};
+	if (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
+		return common.normalize_abs_file(options.bin_path) || trim(options.bin_path);
+	let active = uci_cfg?.core?.active_bin;
+	if (type(active) != 'string' || length(trim(active)) == 0)
+		return null;
+	return common.normalize_abs_file(active);
+}
 
 const API_CONNECT_TIMEOUT = 6;
 const API_MAX_TIME = 12;
@@ -71,7 +190,7 @@ function has_explicit_bin_override(opts) {
 function resolve_channel_bin_path(channel, uci_cfg, opts) {
 	if (has_explicit_bin_override(opts))
 		return trim(opts.bin_path);
-	return common.resolve_slot_bin_path(channel, uci_cfg, opts);
+	return resolve_slot_bin_path(channel, uci_cfg, opts);
 }
 
 function read_openwrt_arch(opts) {
@@ -244,7 +363,7 @@ function apply_mirror_prefix(url, mirror_prefix) {
 
 function parse_release_info(release_input, arch_info, opts) {
 	let options = opts || {};
-	let channel = common.normalize_core_channel(options.channel);
+	let channel = normalize_core_channel(options.channel);
 	let mirror_prefix = options.mirror_prefix || '';
 
 	let arch = arch_info || detect_arch(options);
@@ -540,32 +659,32 @@ function get_core_info(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let c = uci_data?.core || {};
-	let active_bin = common.resolve_active_core_bin(uci_data, options);
+	let active_bin = resolve_active_core_bin(uci_data, options);
 	let active_st = active_bin ? fs.stat(active_bin) : null;
 	let active_missing = (active_bin != null && !(active_st != null && active_st.type == 'file' && fs.access(active_bin, 'x')));
 	let svc_active = is_service_active(options);
-	let bin_dir = common.resolve_core_dir(uci_data, options);
+	let bin_dir = resolve_core_dir(uci_data, options);
 	let arch = detect_arch(options);
 	let has_override = has_explicit_bin_override(options);
 
-	let stable_path = common.resolve_slot_bin_path('stable', uci_data, options);
-	let prerelease_path = common.resolve_slot_bin_path('prerelease', uci_data, options);
+	let stable_path = resolve_slot_bin_path('stable', uci_data, options);
+	let prerelease_path = resolve_slot_bin_path('prerelease', uci_data, options);
 
-	let stable_slot = probe_core_entry(stable_path, common.same_bin_path(stable_path, active_bin), {
+	let stable_slot = probe_core_entry(stable_path, same_bin_path(stable_path, active_bin), {
 		managed: true,
 		channel: 'stable',
 		service_active: svc_active
 	});
-	let prerelease_slot = probe_core_entry(prerelease_path, common.same_bin_path(prerelease_path, active_bin), {
+	let prerelease_slot = probe_core_entry(prerelease_path, same_bin_path(prerelease_path, active_bin), {
 		managed: true,
 		channel: 'prerelease',
 		service_active: svc_active
 	});
 
-	let sys_paths = common.discover_system_cores(uci_data, options);
+	let sys_paths = discover_system_cores(uci_data, options);
 	let system_cores = [];
 	for (let sp in sys_paths)
-		push(system_cores, probe_core_entry(sp, common.same_bin_path(sp, active_bin), { managed: false }));
+		push(system_cores, probe_core_entry(sp, same_bin_path(sp, active_bin), { managed: false }));
 
 	let disk = get_disk_info(
 		has_override ? trim(options.bin_path) : bin_dir,
@@ -718,7 +837,7 @@ function fetch_github_api_json(api_url, via_proxy, opts) {
 }
 
 function has_channel_release(rel_data, channel) {
-	let ch = common.normalize_core_channel(channel);
+	let ch = normalize_core_channel(channel);
 	if (type(rel_data) == 'array') {
 		for (let item in rel_data) {
 			if (type(item) != 'object' || item.draft === true)
@@ -1244,7 +1363,7 @@ function install_core(opts) {
 		if (isize == null)
 			return fail_install(common.ERR_VALIDATE_FAILED, 'invalid gzip archive (missing or zero ISIZE)');
 		let arc_size = fs.stat(candidate_archive_or_bin)?.size ?? 0;
-		let sp_ext = check_pre_extract_space(max(isize, arc_size), bin_path || common.resolve_core_dir(uci_data, options), space_opts);
+		let sp_ext = check_pre_extract_space(max(isize, arc_size), bin_path || resolve_core_dir(uci_data, options), space_opts);
 		if (!sp_ext.ok)
 			return fail_install(sp_ext.code, sp_ext.error);
 	}
@@ -1285,7 +1404,7 @@ function install_core(opts) {
 	if (!sp2.ok)
 		return fail_install(sp2.code, sp2.error);
 
-	let is_active_target = has_override || common.same_bin_path(bin_path, common.resolve_active_core_bin(uci_data, options));
+	let is_active_target = has_override || same_bin_path(bin_path, resolve_active_core_bin(uci_data, options));
 
 	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, task_opts);
 	let install_lock = null;
@@ -1329,16 +1448,20 @@ function install_core(opts) {
 
 		if (options.skip_lock === true || lock_fh) {
 			let final_st = fs.stat(bin_path);
-			let prev_core = state_store.read(state_path)?.core;
-			state_store.patch_core(state_path, {
-				managed: true,
-				channel: target_channel,
-				release_type: rel_type,
-				bin_path: bin_path,
-				version: ver.version,
-				bin_sha256: reload_attempted ? (prev_core?.bin_sha256 ?? null) : null,
-				bin_size: final_st?.size ?? null,
-				bin_mtime: final_st?.mtime ?? null
+			state_store.patch(state_path, (st) => {
+				let prev_core = (type(st.core) == 'object') ? st.core : {};
+				st.core = {
+					...prev_core,
+					managed: true,
+					channel: target_channel,
+					release_type: rel_type,
+					bin_path: bin_path,
+					version: ver.version,
+					bin_sha256: reload_attempted ? (prev_core.bin_sha256 ?? null) : null,
+					bin_size: final_st?.size ?? null,
+					bin_mtime: final_st?.mtime ?? null
+				};
+				return true;
 			});
 			if (lock_fh)
 				common.release_lock(lock_fh);
@@ -1370,16 +1493,16 @@ function precheck_switch_core(bin_path, opts) {
 	}
 
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let slot_ch = common.resolve_managed_slot_channel(norm, uci_data, options);
+	let slot_ch = resolve_managed_slot_channel(norm, uci_data, options);
 	let target_bin = null;
 	if (slot_ch) {
-		target_bin = common.resolve_slot_bin_path(slot_ch, uci_data, options);
-	} else if (has_explicit_bin_override(options) && common.same_bin_path(norm, trim(options.bin_path))) {
+		target_bin = resolve_slot_bin_path(slot_ch, uci_data, options);
+	} else if (has_explicit_bin_override(options) && same_bin_path(norm, trim(options.bin_path))) {
 		target_bin = norm;
 	} else {
-		let sys_paths = common.discover_system_cores(uci_data, options);
+		let sys_paths = discover_system_cores(uci_data, options);
 		for (let sp in sys_paths) {
-			if (common.same_bin_path(norm, sp)) {
+			if (same_bin_path(norm, sp)) {
 				target_bin = sp;
 				break;
 			}
@@ -1448,7 +1571,17 @@ function precheck_switch_core(bin_path, opts) {
 export {
 	DEFAULT_BIN_DIR,
 	DEFAULT_REPO,
+	CORE_STABLE_NAME,
+	CORE_PRERELEASE_NAME,
+	SYSTEM_CORE_DIRS,
 	SPACE_RESERVE_BYTES,
+	normalize_core_channel,
+	resolve_core_dir,
+	resolve_slot_bin_path,
+	same_bin_path,
+	resolve_managed_slot_channel,
+	discover_system_cores,
+	resolve_active_core_bin,
 	detect_arch,
 	map_arch_to_target,
 	parse_sha256sums,

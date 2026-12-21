@@ -17,18 +17,19 @@ if [ -r /lib/functions.sh ]; then
 	group_exists nimbus || group_add_next nimbus >/dev/null 2>&1 || true
 fi
 
-if command -v ucode >/dev/null 2>&1 && [ -f /usr/share/nimbus/common.uc ]; then
+if command -v ucode >/dev/null 2>&1 && [ -f /usr/share/nimbus/common.uc ] && [ -f /usr/share/nimbus/core_manager.uc ]; then
 	ucode -S -L /usr/share/nimbus -e '
 		import * as fs from "fs";
 		import * as uci from "uci";
 		import * as common from "common";
+		import * as cm from "core_manager";
 		let cfg = common.uci_get_all("nimbus");
 		if (!cfg?.core || length(trim("" + (cfg.core.active_bin || ""))) > 0)
 			exit(0);
-		let dir = common.resolve_core_dir(cfg);
-		if (fs.stat(dir + "/" + common.CORE_STABLE_NAME) || fs.stat(dir + "/" + common.CORE_PRERELEASE_NAME))
+		let dir = cm.resolve_core_dir(cfg);
+		if (fs.stat(dir + "/" + cm.CORE_STABLE_NAME) || fs.stat(dir + "/" + cm.CORE_PRERELEASE_NAME))
 			exit(0);
-		let found = common.discover_system_cores(cfg);
+		let found = cm.discover_system_cores(cfg);
 		if (length(found) == 0)
 			exit(0);
 		let cur = uci.cursor();

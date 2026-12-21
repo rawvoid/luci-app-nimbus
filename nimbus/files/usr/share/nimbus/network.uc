@@ -725,6 +725,154 @@ function resolve_context(uci_cfg, opts) {
 	};
 }
 
+function validate_upstream_dns_ip(raw_ip, own_ips, kernel_ipv6) {
+	if (type(raw_ip) != 'string')
+		return null;
+	let s = trim(raw_ip);
+	if (length(s) == 0 || index(s, '%') >= 0 || index(s, '/') >= 0 || match(s, /[ \t\r\n]/))
+		return null;
+
+	let bytes = iptoarr(s);
+	if (!bytes)
+		return null;
+
+	if (length(bytes) == 4) {
+		if (bytes[0] == 0 || bytes[0] == 127 || bytes[0] >= 224)
+			return null;
+		if (bytes[0] == 169 && bytes[1] == 254)
+			return null;
+		let canon = arrtoip(bytes);
+		if (own_ips && exists(own_ips, canon))
+			return null;
+		return { family: 4, ip: canon };
+	}
+
+	if (length(bytes) == 16) {
+		if (kernel_ipv6 === false)
+			return null;
+		let all_zero = true;
+		for (let i = 0; i < 15; i++) {
+			if (bytes[i] != 0) {
+				all_zero = false;
+				break;
+			}
+		}
+		if (all_zero && (bytes[15] == 0 || bytes[15] == 1))
+			return null;
+		if (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80)
+			return null;
+		if (bytes[0] == 0xff)
+			return null;
+		let canon = arrtoip(bytes);
+		if (own_ips && exists(own_ips, canon))
+			return null;
+		return { family: 6, ip: canon };
+	}
+
+	return null;
+}
+
+function resolve_wan_upstream_dns(uci_cfg, opts) {
+	let options = opts || {};
+	let kernel_ipv6 = common.has_kernel_ipv6(options);
+	let net_ctx = resolve_context(uci_cfg, options);
+	let topology = net_ctx.topology;
+	let lan_names = net_ctx.lan_aliases;
+	let wan_names = net_ctx.wan_interfaces;
+	let ubus_ifaces = net_ctx.ubus_ifaces || {};
+	let own_ips = collect_own_ips(ubus_ifaces, net_ctx.net_uci);
+	let lan_v4_tbl = common.build_cidr_table(net_ctx.lan_v4 || []);
+
+	let candidates = [];
+	let seen_cand = {};
+	function add_candidate(raw_ip, iface_name) {
+		let s = trim('' + (raw_ip ?? ''));
+		if (length(s) == 0 || exists(seen_cand, s))
+			return;
+		seen_cand[s] = true;
+		push(candidates, { ip: s, iface: iface_name || null });
+	}
+
+	if (type(options.wan_dns_servers) == 'array') {
+		for (let c in options.wan_dns_servers)
+			add_candidate(c, options.wan_dns_interface || 'wan');
+	} else {
+		let primary_ifaces = (topology == 'side') ? [ ...lan_names, ...wan_names ] : wan_names;
+		for (let pname in primary_ifaces) {
+			let uitem = ubus_ifaces[pname];
+			if (uitem?.up !== true)
+				continue;
+			if (type(uitem?.['dns-server']) == 'array') {
+				for (let ds in uitem['dns-server'])
+					add_candidate(ds, pname);
+			}
+		}
+		for (let ifname, uitem in ubus_ifaces) {
+			if (ifname == 'loopback' || index(primary_ifaces, ifname) >= 0)
+				continue;
+			if (topology != 'side' && index(lan_names, ifname) >= 0)
+				continue;
+			if (uitem?.up === true && type(uitem?.['dns-server']) == 'array') {
+				for (let ds in uitem['dns-server'])
+					add_candidate(ds, ifname);
+			}
+		}
+		let resolv_path = options.resolv_auto_path || '/tmp/resolv.conf.d/resolv.conf.auto';
+		let rtxt = fs.readfile(resolv_path);
+		if (type(rtxt) == 'string') {
+			let cur_iface = null;
+			for (let line in split(rtxt, '\n')) {
+				let tline = trim(line);
+				let mi = match(tline, /^#[ \t]*Interface[ \t]+([^ \t\r\n]+)/);
+				if (mi) {
+					cur_iface = mi[1];
+					continue;
+				}
+				let m = match(tline, /^nameserver[ \t]+([^ \t\r\n#;]+)/);
+				if (m) {
+					if (topology != 'side' && cur_iface && index(lan_names, cur_iface) >= 0)
+						continue;
+					if (cur_iface && exists(ubus_ifaces, cur_iface) && ubus_ifaces[cur_iface]?.up !== true)
+						continue;
+					add_candidate(m[1], cur_iface || 'resolv.conf.auto');
+				}
+			}
+		}
+	}
+
+	let safe_v4 = [];
+	let safe_v6 = [];
+	let iface_by_ip = {};
+	for (let cand in candidates) {
+		let v = validate_upstream_dns_ip(cand.ip, own_ips, kernel_ipv6);
+		if (!v)
+			continue;
+		if (!exists(iface_by_ip, v.ip) && cand.iface)
+			iface_by_ip[v.ip] = cand.iface;
+		if (v.family == 4)
+			common.push_unique(safe_v4, v.ip);
+		else
+			common.push_unique(safe_v6, v.ip);
+	}
+
+	let chosen = (length(safe_v4) > 0) ? safe_v4[0] : ((length(safe_v6) > 0) ? safe_v6[0] : null);
+	let chosen_iface = chosen ? (iface_by_ip[chosen] ?? null) : null;
+	let side_lan_risk = false;
+	if (topology == 'side' && chosen) {
+		let cb = iptoarr(chosen);
+		if (cb && length(cb) == 4 && common.cidr_overlaps_table(cb, 32, lan_v4_tbl))
+			side_lan_risk = true;
+	}
+
+	return {
+		server: chosen,
+		interface: chosen_iface,
+		candidates_v4: safe_v4,
+		candidates_v6: safe_v6,
+		side_lan_risk: side_lan_risk
+	};
+}
+
 export {
 	is_valid_uci_iface,
 	is_valid_ifname,
@@ -736,5 +884,7 @@ export {
 	resolve_lan_interfaces,
 	resolve_lan_devices,
 	collect_own_ips,
+	validate_upstream_dns_ip,
+	resolve_wan_upstream_dns,
 	resolve_context
 };

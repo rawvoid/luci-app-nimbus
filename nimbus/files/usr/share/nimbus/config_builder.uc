@@ -5,6 +5,7 @@ import * as common from 'common';
 import * as state_store from 'state_store';
 import * as cc from 'config_composer';
 import * as net from 'network';
+import * as ac from 'access_config';
 
 const VALID_LOG_LEVELS = [
 	'trace',
@@ -117,195 +118,6 @@ function is_ipv6_listen(addr) {
 
 function is_ipv4_loopback_reachable(addr) {
 	return (addr == '127.0.0.1' || addr == '0.0.0.0' || addr == '::');
-}
-
-function validate_upstream_ip(raw_ip, own_ips, kernel_ipv6) {
-	if (type(raw_ip) != 'string')
-		return null;
-	let s = trim(raw_ip);
-	if (length(s) == 0 || index(s, '%') >= 0 || index(s, '/') >= 0 || match(s, /[ \t\r\n]/))
-		return null;
-
-	let bytes = iptoarr(s);
-	if (!bytes)
-		return null;
-
-	if (length(bytes) == 4) {
-		if (bytes[0] == 0 || bytes[0] == 127 || bytes[0] >= 224)
-			return null;
-		if (bytes[0] == 169 && bytes[1] == 254)
-			return null;
-		let canon = arrtoip(bytes);
-		if (own_ips && exists(own_ips, canon))
-			return null;
-		return { family: 4, ip: canon };
-	}
-
-	if (length(bytes) == 16) {
-		if (kernel_ipv6 === false)
-			return null;
-		let all_zero = true;
-		for (let i = 0; i < 15; i++) {
-			if (bytes[i] != 0) {
-				all_zero = false;
-				break;
-			}
-		}
-		if (all_zero && (bytes[15] == 0 || bytes[15] == 1))
-			return null;
-		if (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80)
-			return null;
-		if (bytes[0] == 0xff)
-			return null;
-		let canon = arrtoip(bytes);
-		if (own_ips && exists(own_ips, canon))
-			return null;
-		return { family: 6, ip: canon };
-	}
-
-	return null;
-}
-
-function parse_v4_cidr(cidr) {
-	if (type(cidr) != 'string')
-		return null;
-	let parts = split(trim(cidr), '/');
-	if (length(parts) != 2 || !match(parts[1], /^[0-9]+$/))
-		return null;
-	let bytes = iptoarr(parts[0]);
-	let prefix = int(parts[1], 10);
-	if (!bytes || length(bytes) != 4 || common.isnan(prefix) || prefix < 0 || prefix > 32)
-		return null;
-	return { bytes: bytes, prefix: prefix };
-}
-
-function ip_in_v4_cidr(ip_bytes, net_bytes, prefix) {
-	if (!ip_bytes || !net_bytes || length(ip_bytes) != 4 || length(net_bytes) != 4)
-		return false;
-	let full = int(prefix / 8);
-	let rem = prefix % 8;
-	for (let i = 0; i < full; i++) {
-		if (ip_bytes[i] != net_bytes[i])
-			return false;
-	}
-	if (rem > 0) {
-		let mask = (0xff << (8 - rem)) & 0xff;
-		if ((ip_bytes[full] & mask) != (net_bytes[full] & mask))
-			return false;
-	}
-	return true;
-}
-
-function resolve_wan_upstream_dns(uci_cfg, opts) {
-	let options = opts || {};
-	let kernel_ipv6 = common.has_kernel_ipv6(options);
-	let net_ctx = net.resolve_context(uci_cfg, options);
-	let topology = net_ctx.topology;
-	let lan_names = net_ctx.lan_aliases;
-	let wan_names = net_ctx.wan_interfaces;
-	let ubus_ifaces = net_ctx.ubus_ifaces || {};
-	let own_ips = net.collect_own_ips(ubus_ifaces, net_ctx.net_uci);
-	let lan_v4_nets = [];
-	for (let c4 in (net_ctx.lan_v4 || [])) {
-		let p = parse_v4_cidr(c4);
-		if (p)
-			push(lan_v4_nets, p);
-	}
-
-	let candidates = [];
-	let seen_cand = {};
-	function add_candidate(raw_ip, iface_name) {
-		let s = trim('' + (raw_ip ?? ''));
-		if (length(s) == 0 || exists(seen_cand, s))
-			return;
-		seen_cand[s] = true;
-		push(candidates, { ip: s, iface: iface_name || null });
-	}
-
-	if (type(options.wan_dns_servers) == 'array') {
-		for (let c in options.wan_dns_servers)
-			add_candidate(c, options.wan_dns_interface || 'wan');
-	} else {
-		let primary_ifaces = (topology == 'side') ? [ ...lan_names, ...wan_names ] : wan_names;
-		for (let pname in primary_ifaces) {
-			let uitem = ubus_ifaces[pname];
-			if (uitem?.up !== true)
-				continue;
-			if (type(uitem?.['dns-server']) == 'array') {
-				for (let ds in uitem['dns-server'])
-					add_candidate(ds, pname);
-			}
-		}
-		for (let ifname, uitem in ubus_ifaces) {
-			if (ifname == 'loopback' || index(primary_ifaces, ifname) >= 0)
-				continue;
-			if (topology != 'side' && index(lan_names, ifname) >= 0)
-				continue;
-			if (uitem?.up === true && type(uitem?.['dns-server']) == 'array') {
-				for (let ds in uitem['dns-server'])
-					add_candidate(ds, ifname);
-			}
-		}
-		let resolv_path = options.resolv_auto_path || '/tmp/resolv.conf.d/resolv.conf.auto';
-		let rtxt = fs.readfile(resolv_path);
-		if (type(rtxt) == 'string') {
-			let cur_iface = null;
-			for (let line in split(rtxt, '\n')) {
-				let tline = trim(line);
-				let mi = match(tline, /^#[ \t]*Interface[ \t]+([^ \t\r\n]+)/);
-				if (mi) {
-					cur_iface = mi[1];
-					continue;
-				}
-				let m = match(tline, /^nameserver[ \t]+([^ \t\r\n#;]+)/);
-				if (m) {
-					if (topology != 'side' && cur_iface && index(lan_names, cur_iface) >= 0)
-						continue;
-					if (cur_iface && exists(ubus_ifaces, cur_iface) && ubus_ifaces[cur_iface]?.up !== true)
-						continue;
-					add_candidate(m[1], cur_iface || 'resolv.conf.auto');
-				}
-			}
-		}
-	}
-
-	let safe_v4 = [];
-	let safe_v6 = [];
-	let iface_by_ip = {};
-	for (let cand in candidates) {
-		let v = validate_upstream_ip(cand.ip, own_ips, kernel_ipv6);
-		if (!v)
-			continue;
-		if (!exists(iface_by_ip, v.ip) && cand.iface)
-			iface_by_ip[v.ip] = cand.iface;
-		if (v.family == 4)
-			common.push_unique(safe_v4, v.ip);
-		else
-			common.push_unique(safe_v6, v.ip);
-	}
-
-	let chosen = (length(safe_v4) > 0) ? safe_v4[0] : ((length(safe_v6) > 0) ? safe_v6[0] : null);
-	let chosen_iface = chosen ? (iface_by_ip[chosen] ?? null) : null;
-	let side_lan_risk = false;
-	if (topology == 'side' && chosen) {
-		let cb = iptoarr(chosen);
-		if (cb && length(cb) == 4) {
-			for (let net in lan_v4_nets) {
-				if (ip_in_v4_cidr(cb, net.bytes, net.prefix)) {
-					side_lan_risk = true;
-					break;
-				}
-			}
-		}
-	}
-
-	return {
-		server: chosen,
-		interface: chosen_iface,
-		candidates_v4: safe_v4,
-		candidates_v6: safe_v6,
-		side_lan_risk: side_lan_risk
-	};
 }
 
 function classify_core_release_type(version) {
@@ -717,7 +529,7 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 		return out;
 
 	let d = uci_cfg?.dns || {};
-	let acc = uci_cfg?.access || {};
+	let acc_cfg = ac.parse_access_config(uci_cfg);
 
 	let fip4 = (type(fakeip.ipv4) == 'array') ? fakeip.ipv4 : [];
 	let fip6 = (type(fakeip.ipv6) == 'array') ? fakeip.ipv6 : [];
@@ -725,22 +537,18 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 	if (!has_active_fakeip)
 		return out;
 
-	let acc_enabled = (acc.enabled != '0' && acc.enabled !== false);
-	let def_pol = lc(trim('' + (acc.default_policy || 'proxy')));
 	let has_port_rule = false;
-	if (acc_enabled && type(uci_cfg) == 'object') {
-		for (let k, sec in uci_cfg) {
-			if (type(sec) != 'object' || sec['.type'] != 'access_rule')
+	if (acc_cfg.enabled) {
+		for (let r in acc_cfg.rules) {
+			if (!r.enabled)
 				continue;
-			if (sec.enabled == '0' || sec.enabled === false)
-				continue;
-			if (sec.match_type == 'port' || sec.match_type == 'ip_port') {
+			if (r.match_type == 'port' || r.match_type == 'ip_port') {
 				has_port_rule = true;
 				break;
 			}
 		}
 	}
-	if (acc_enabled && (has_port_rule || def_pol != 'proxy')) {
+	if (acc_cfg.enabled && (has_port_rule || acc_cfg.default_policy != 'proxy')) {
 		push(out, state_store.make_warning(state_store.W_ACL_FAKEIP_CONFLICT, state_store.SCOPE_ACL,
 			'Fake-IP is enabled alongside kernel port rules or non-proxy default policy: Fake-IP connections always enter sing-box to resolve virtual IPs; kernel port/default rules apply to real-IP traffic'
 		));
@@ -748,16 +556,10 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 
 	let dns_mode = trim('' + (options.dns_mode ?? d.mode ?? 'none'));
 	if (dns_mode == 'dnsmasq_singbox') {
-		let raw_lm = lc(trim('' + (acc.lan_device_mode || 'default_proxy')));
-		let has_bypass_dev = (raw_lm == 'default_bypass');
-		if (!has_bypass_dev && type(uci_cfg) == 'object') {
-			for (let k, sec in uci_cfg) {
-				if (type(sec) != 'object' || sec['.type'] != 'lan_device')
-					continue;
-				if (sec.enabled == '0' || sec.enabled === false)
-					continue;
-				let pol = lc(trim('' + (sec.policy ?? 'bypass')));
-				if (pol == '' || pol == 'bypass') {
+		let has_bypass_dev = (acc_cfg.lan_device_mode == 'default_bypass');
+		if (!has_bypass_dev) {
+			for (let dev in acc_cfg.devices) {
+				if (dev.enabled && dev.policy == 'bypass') {
 					has_bypass_dev = true;
 					break;
 				}
@@ -1058,7 +860,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		}
 
 		if (length(local_servers) > 0) {
-			let wan_res = resolve_wan_upstream_dns(uci_cfg, options);
+			let wan_res = net.resolve_wan_upstream_dns(uci_cfg, options);
 			if (wan_res.server) {
 				local_dns_server = wan_res.server;
 				local_dns_interface = wan_res.interface;
@@ -1203,7 +1005,9 @@ function run_singbox_check(bin_path, config_path, check_dir) {
 function build_config(opts) {
 	let options = opts || {};
 	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let bin_path = common.resolve_active_core_bin(uci_cfg, options);
+	let bin_path = (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
+		? (common.normalize_abs_file(options.bin_path) || trim(options.bin_path))
+		: common.normalize_abs_file(uci_cfg?.core?.active_bin);
 	let validate_only = (options.validate_only === true);
 	let skip_check = (options.skip_check === true);
 
@@ -1383,7 +1187,6 @@ function build_config(opts) {
 export {
 	classify_core_release_type,
 	probe_core_version,
-	resolve_wan_upstream_dns,
 	extract_fakeip,
 	compute_fakeip_acl_warnings,
 	probe_apis,

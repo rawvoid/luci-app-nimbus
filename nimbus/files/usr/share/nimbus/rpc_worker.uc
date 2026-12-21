@@ -5,6 +5,9 @@ import * as common from 'common';
 import * as cb from 'config_builder';
 import * as cc from 'config_composer';
 import * as nft from 'nft_manager';
+import * as dns from 'dns_manager';
+import * as ac from 'access_config';
+import * as am from 'access_manager';
 import * as lu from 'list_updater';
 import * as pu from 'profile_updater';
 import * as cm from 'core_manager';
@@ -45,9 +48,9 @@ try {
 	if (op == 'status_probe') {
 		let cnt = a.need_nft ? nft.get_counters(a.nft_opts || {}) : null;
 		let ver = a.need_ver ? cb.probe_core_version(a.bin_path) : null;
-		let nftset = a.need_nftset ? lu.resolve_dnsmasq_nftset(a.dns_opts || {}) : null;
+		let nftset = a.need_nftset ? dns.resolve_dnsmasq_nftset(a.dns_opts || {}) : null;
 		let acc_m = (a.need_access_summary === true)
-			? lu.collect_access_model(null, { ...(a.access_opts || {}), need_entries: false })
+			? am.collect_access_model(null, { ...(a.access_opts || {}), need_entries: false })
 			: null;
 		let comp_sum = null;
 		if (a.need_composer === true) {
@@ -65,7 +68,7 @@ try {
 			composer_summary: comp_sum
 		};
 	} else if (op == 'access_status') {
-		res = lu.get_access_status(null, a.opts || {});
+		res = am.get_access_status(null, a.opts || {});
 	} else if (op == 'validate_local_list') {
 		let lst = fs.lstat(a.path);
 		if (!lst) {
@@ -79,7 +82,7 @@ try {
 			} else if (length(trim(raw)) == 0) {
 				res = { ok: true };
 			} else {
-				let vchk = lu.parse_list_content(raw, {
+				let vchk = ac.parse_list_content(raw, {
 					format: a.format,
 					family: a.family,
 					strict: true
@@ -118,7 +121,7 @@ try {
 
 			if (sv.changed) {
 				if (a.is_referenced === true) {
-					let rl = lu.reload_access_control(null, {
+					let rl = am.reload_access_control(null, {
 						...wopts,
 						skip_lock: true,
 						ip_sets_only: (sv.format == 'ip'),
@@ -132,7 +135,7 @@ try {
 						warnings = rl.warnings || [];
 					}
 				} else {
-					lu.collect_access_model(null, {
+					am.collect_access_model(null, {
 						...wopts,
 						need_entries: false,
 						write_cache: true,
@@ -320,7 +323,7 @@ try {
 	} else if (op == 'list_update') {
 		res = lu.update_lists(a.section_id, a.opts);
 	} else if (op == 'reload_access') {
-		res = lu.reload_access_control(null, a.opts);
+		res = am.reload_access_control(null, a.opts);
 	} else if (op == 'core_info') {
 		res = cm.get_core_info(null, a.opts);
 	} else if (op == 'core_check_update') {

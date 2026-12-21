@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
 import * as net from 'network';
+import * as ac from 'access_config';
 
 const DEFAULT_NFT_BIN = '/usr/sbin/nft';
 const NFT_TIMEOUT_MS = 10000;
@@ -123,49 +124,13 @@ function filter_mac_list(list) {
 	return out;
 }
 
-function normalize_lan_mode(raw) {
-	let m = lc(trim('' + (raw || 'default_proxy')));
-	return (m == 'default_bypass') ? 'default_bypass' : 'default_proxy';
-}
-
-function normalize_policy(raw, fallback) {
-	let p = lc(trim('' + (raw || fallback || 'proxy')));
-	if (p == 'bypass' || p == 'proxy' || p == 'block')
-		return p;
-	return fallback || 'proxy';
-}
-
-function normalize_proto(raw) {
-	let p = lc(trim('' + (raw || 'all')));
-	if (p == 'tcp' || p == 'udp' || p == 'tcp_udp' || p == 'all')
-		return p;
-	return 'all';
-}
-
-function normalize_family(raw) {
-	let f = lc(trim('' + (raw || 'auto')));
-	if (f == 'ipv4' || f == 'ipv6')
-		return f;
-	return 'auto';
-}
-
 function parse_device_rules(uci_cfg, opts) {
-	let options = opts || {};
-	let raw_entries = [];
-
-	if (type(options.lan_devices) == 'array') {
-		raw_entries = options.lan_devices;
-	} else {
-		for (let item in common.collect_ordered_sections(uci_cfg, 'lan_device'))
-			push(raw_entries, item.section);
-	}
-
+	let acc_cfg = ac.parse_access_config(uci_cfg, opts);
 	let rules = [];
-	for (let dev in raw_entries) {
-		if (type(dev) != 'object' || dev.enabled == '0' || dev.enabled === false)
+	for (let dev in acc_cfg.devices) {
+		if (!dev.enabled)
 			continue;
 
-		let pol = normalize_policy(dev.policy, 'bypass');
 		let macs = filter_mac_list(dev.mac);
 		let v4 = net.filter_ip_list(dev.ip, 4);
 		let v6 = net.filter_ip_list(dev.ip, 6);
@@ -173,7 +138,7 @@ function parse_device_rules(uci_cfg, opts) {
 			continue;
 
 		push(rules, {
-			policy: pol,
+			policy: dev.policy,
 			macs: macs,
 			v4: v4,
 			v6: v6
@@ -185,41 +150,25 @@ function parse_device_rules(uci_cfg, opts) {
 
 function parse_access_rules(uci_cfg, opts) {
 	let options = opts || {};
-	let acc = uci_cfg?.access || {};
-	let acc_enabled = (options.access_enabled != null)
-		? (options.access_enabled !== false && options.access_enabled != '0')
-		: (acc.enabled != '0' && acc.enabled !== false);
-
-	if (!acc_enabled)
+	let acc_cfg = ac.parse_access_config(uci_cfg, options);
+	if (!acc_cfg.enabled)
 		return [];
-
-	let raw_rules = [];
-	if (type(options.access_rules) == 'array') {
-		for (let i = 0; i < length(options.access_rules); i++) {
-			let r = options.access_rules[i];
-			if (type(r) == 'object')
-				push(raw_rules, { id: r.id || r['.name'] || sprintf('idx_%d', i), section: r });
-		}
-	} else {
-		raw_rules = common.collect_ordered_sections(uci_cfg, 'access_rule');
-	}
 
 	let source_map = (type(options.source_entries) == 'object') ? options.source_entries : {};
 	let compiled = [];
 
-	for (let item in raw_rules) {
-		let id = item.id;
-		let sec = item.section;
-		if (sec.enabled == '0' || sec.enabled === false)
+	for (let r in acc_cfg.rules) {
+		if (!r.enabled)
 			continue;
 
-		let mtype = lc(trim('' + (sec.match_type || '')));
-		let pol = normalize_policy(sec.policy, 'bypass');
-		let proto = normalize_proto(sec.proto);
+		let id = r.id;
+		let mtype = r.match_type;
+		let pol = r.policy;
+		let proto = r.proto;
 
 		if (mtype == 'ip') {
-			let v4 = net.filter_ip_list(sec.ips, 4);
-			let v6 = net.filter_ip_list(sec.ips, 6);
+			let v4 = net.filter_ip_list(r.ips, 4);
+			let v6 = net.filter_ip_list(r.ips, 6);
 			if (length(v4) == 0 && length(v6) == 0)
 				continue;
 			let sn = make_rule_set_names(id);
@@ -234,7 +183,7 @@ function parse_access_rules(uci_cfg, opts) {
 				set_v6: (length(v6) > 0) ? sn.v6 : null
 			});
 		} else if (mtype == 'port') {
-			let ports = parse_port_elements(sec.ports);
+			let ports = parse_port_elements(r.ports);
 			if (length(ports) == 0)
 				continue;
 			let p_proto = (proto == 'all') ? 'tcp_udp' : proto;
@@ -248,9 +197,9 @@ function parse_access_rules(uci_cfg, opts) {
 				set_ports: sn.ports
 			});
 		} else if (mtype == 'ip_port') {
-			let v4 = net.filter_ip_list(sec.ips, 4);
-			let v6 = net.filter_ip_list(sec.ips, 6);
-			let ports = parse_port_elements(sec.ports);
+			let v4 = net.filter_ip_list(r.ips, 4);
+			let v6 = net.filter_ip_list(r.ips, 6);
+			let ports = parse_port_elements(r.ports);
 			if ((length(v4) == 0 && length(v6) == 0) || length(ports) == 0)
 				continue;
 			let p_proto = (proto == 'all') ? 'tcp_udp' : proto;
@@ -268,10 +217,10 @@ function parse_access_rules(uci_cfg, opts) {
 				set_ports: sn.ports
 			});
 		} else if (mtype == 'domain') {
-			let d_parsed = common.parse_domain_list(sec.domains);
+			let d_parsed = common.parse_domain_list(r.domains);
 			let doms = d_parsed.ok ? d_parsed.domains : [];
 			if (length(doms) == 0) {
-				for (let tok in common.to_list(sec.domains, [])) {
+				for (let tok in common.to_list(r.domains, [])) {
 					let nd = common.normalize_domain_token(tok);
 					if (nd)
 						common.push_unique(doms, nd);
@@ -292,48 +241,34 @@ function parse_access_rules(uci_cfg, opts) {
 				set_v6: dn.v6
 			});
 		} else if (mtype == 'list') {
-			let list_id = trim('' + (sec.list_id || ''));
-			if (length(list_id) == 0)
-				continue;
-			let uci_src = uci_cfg?.[list_id];
-			let src_override = source_map[list_id];
-			if (!src_override && (type(uci_src) != 'object' || uci_src['.type'] != 'list_source'))
-				continue;
-			let src_enabled = src_override
-				? (src_override.enabled !== false && src_override.enabled != '0')
-				: (uci_src.enabled != '0' && uci_src.enabled !== false);
-			if (!src_enabled)
+			let sref = ac.resolve_list_source_ref(uci_cfg, r.list_id, source_map);
+			if (!sref)
 				continue;
 
-			let fmt = lc(trim('' + (src_override?.format ?? uci_src?.format ?? 'ip')));
-			if (fmt == 'domain') {
+			if (sref.format == 'domain') {
 				if (pol == 'block')
 					continue;
 				let dn = make_dom_set_names(id);
 				push(compiled, {
 					id: id,
 					match_type: 'domain_list',
-					list_id: list_id,
+					list_id: sref.id,
 					proto: 'all',
 					policy: pol,
 					set_v4: dn.v4,
 					set_v6: dn.v6
 				});
 			} else {
-				let raw_fam = (type(src_override?.family) == 'string' && length(trim(src_override.family)) > 0)
-					? src_override.family
-					: uci_src?.family;
-				let fam = normalize_family(raw_fam);
-				let sn = make_src_set_names(list_id);
+				let sn = make_src_set_names(sref.id);
 				push(compiled, {
 					id: id,
 					match_type: 'ip_list',
-					list_id: list_id,
-					family: fam,
+					list_id: sref.id,
+					family: sref.family,
 					proto: proto,
 					policy: pol,
-					set_v4: (fam != 'ipv6') ? sn.v4 : null,
-					set_v6: (fam != 'ipv4') ? sn.v6 : null
+					set_v4: (sref.family != 'ipv6') ? sn.v4 : null,
+					set_v6: (sref.family != 'ipv4') ? sn.v6 : null
 				});
 			}
 		}
@@ -344,48 +279,25 @@ function parse_access_rules(uci_cfg, opts) {
 
 function has_active_list_rules(uci_cfg, opts, want_fmt) {
 	let options = opts || {};
-	let acc = uci_cfg?.access || {};
-	let acc_enabled = (options.access_enabled != null)
-		? (options.access_enabled !== false && options.access_enabled != '0')
-		: (acc.enabled != '0' && acc.enabled !== false);
-	if (!acc_enabled)
+	let acc_cfg = ac.parse_access_config(uci_cfg, options);
+	if (!acc_cfg.enabled)
 		return false;
 
-	let raw_rules = [];
 	let explicit_rules = (type(options.access_rules) == 'array');
-	if (explicit_rules) {
-		for (let r in options.access_rules) {
-			if (type(r) == 'object')
-				push(raw_rules, r);
-		}
-	} else {
-		for (let item in common.collect_ordered_sections(uci_cfg, 'access_rule'))
-			push(raw_rules, item.section);
-	}
 
-	for (let sec in raw_rules) {
-		if (sec.enabled == '0' || sec.enabled === false)
+	for (let r in acc_cfg.rules) {
+		if (!r.enabled || r.match_type != 'list')
 			continue;
-		if (lc(trim('' + (sec.match_type || ''))) != 'list')
-			continue;
-		let list_id = trim('' + (sec.list_id || ''));
-		if (length(list_id) == 0)
+		if (length(r.list_id) == 0)
 			continue;
 
-		let uci_src = uci_cfg?.[list_id];
-		if (type(uci_src) == 'object' && uci_src['.type'] == 'list_source') {
-			if (uci_src.enabled == '0' || uci_src.enabled === false)
-				continue;
-			let fmt = lc(trim('' + (uci_src.format || 'ip')));
-			if (fmt != 'domain')
-				fmt = 'ip';
-			if (want_fmt != null && fmt != want_fmt)
+		let sref = ac.resolve_list_source_ref(uci_cfg, r.list_id, null);
+		if (sref) {
+			if (want_fmt != null && sref.format != want_fmt)
 				continue;
 			return true;
-		} else if (explicit_rules && uci_src == null) {
-			let fmt = lc(trim('' + (sec.format || 'ip')));
-			if (fmt != 'domain')
-				fmt = 'ip';
+		} else if (explicit_rules && uci_cfg?.[r.list_id] == null) {
+			let fmt = ac.normalize_list_format(r.section.format);
 			if (want_fmt != null && fmt != want_fmt)
 				continue;
 			return true;
@@ -619,8 +531,8 @@ function build_rules_plan(uci_cfg, opts) {
 	let hijack_dns_raw = options.hijack_lan_dns ?? d.hijack_lan_dns ?? '0';
 	let hijack_lan_dns = (hijack_dns_raw == '1' || hijack_dns_raw === 1 || hijack_dns_raw === true);
 
-	let lan_mode = normalize_lan_mode(options.lan_device_mode ?? acc.lan_device_mode ?? 'default_proxy');
-	let default_policy = normalize_policy(options.default_policy ?? acc.default_policy, 'proxy');
+	let lan_mode = ac.normalize_lan_mode(options.lan_device_mode ?? acc.lan_device_mode ?? 'default_proxy');
+	let default_policy = ac.normalize_policy(options.default_policy ?? acc.default_policy, 'proxy');
 
 	let outbound_mark_int = common.hex_u32_parse(
 		options.outbound_mark ?? ctx.effective_outbound_mark ?? p.outbound_mark ?? common.DEFAULT_OUTBOUND_MARK

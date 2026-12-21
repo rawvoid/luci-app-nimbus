@@ -6,7 +6,7 @@ import * as common from 'common';
 import * as state_store from 'state_store';
 import * as net from 'network';
 import * as nft from 'nft_manager';
-import * as cb from 'config_builder';
+import * as ac from 'access_config';
 
 const BACKUP_FIELDS = [
 	'noresolv',
@@ -364,37 +364,73 @@ function validate_dnsmasq_conf_file(conf_path, opts) {
 	return { ok: true };
 }
 
-function is_safe_direct_dns_ip(raw_ip, kernel_ipv6) {
-	if (type(raw_ip) != 'string')
+function compute_dnsmasq_bin_sig(opts) {
+	let bin_path = (type(opts?.dnsmasq_bin) == 'string' && length(opts.dnsmasq_bin) > 0)
+		? opts.dnsmasq_bin
+		: DEFAULT_DNSMASQ_BIN;
+	let st = fs.stat(bin_path);
+	if (!st || st.type != 'file' || !fs.access(bin_path, 'x'))
 		return null;
-	let s = trim(raw_ip);
-	if (length(s) == 0 || index(s, '/') >= 0 || index(s, '%') >= 0)
-		return null;
-	let b = iptoarr(s);
-	if (!b)
-		return null;
-	if (length(b) == 4) {
-		if (b[0] == 0 || b[0] == 127 || b[0] >= 224 || (b[0] == 169 && b[1] == 254))
-			return null;
-		return arrtoip(b);
+	return sprintf('%d:%d:%d', st.mtime, st.size, st.inode ?? 0);
+}
+
+function persist_dnsmasq_cache(sig, nftset_bool, opts) {
+	let options = opts || {};
+	let cache_path = ac.resolve_access_cache_path(options);
+	let cache_parent = fs.dirname(cache_path);
+	if (options.write_cache !== true && (!cache_parent || fs.stat(cache_parent)?.type != 'directory'))
+		return false;
+	let raw_cache = common.read_json(cache_path);
+	let base = (type(raw_cache) == 'object') ? raw_cache : {};
+	let want_bool = (nftset_bool === true);
+	if (exists(base, 'dnsmasq_sig') && base.dnsmasq_sig === sig && base.dnsmasq_nftset === want_bool)
+		return true;
+	return common.write_json_atomic(cache_path, {
+		...base,
+		dnsmasq_sig: sig,
+		dnsmasq_nftset: want_bool
+	}, 0600);
+}
+
+function try_get_cached_dnsmasq_nftset(opts) {
+	let options = opts || {};
+	if (type(options.dnsmasq_has_nftset) == 'bool')
+		return { hit: true, nftset: options.dnsmasq_has_nftset };
+
+	let cur_sig = compute_dnsmasq_bin_sig(options);
+	let raw_cache = common.read_json(ac.resolve_access_cache_path(options));
+
+	if (cur_sig == null) {
+		if (type(raw_cache) == 'object' && (!exists(raw_cache, 'dnsmasq_sig') || raw_cache.dnsmasq_sig !== null || raw_cache.dnsmasq_nftset !== false))
+			persist_dnsmasq_cache(null, false, options);
+		return { hit: true, nftset: false };
 	}
-	if (length(b) == 16) {
-		if (kernel_ipv6 === false)
-			return null;
-		let all_zero = true;
-		for (let i = 0; i < 15; i++) {
-			if (b[i] != 0) {
-				all_zero = false;
-				break;
-			}
-		}
-		if (all_zero && (b[15] == 0 || b[15] == 1))
-			return null;
-		if ((b[0] == 0xfe && (b[1] & 0xc0) == 0x80) || b[0] == 0xff)
-			return null;
-		return arrtoip(b);
+
+	if (type(raw_cache) != 'object' ||
+		!exists(raw_cache, 'dnsmasq_sig') ||
+		raw_cache.dnsmasq_sig !== cur_sig ||
+		type(raw_cache.dnsmasq_nftset) != 'bool') {
+		return { hit: false };
 	}
-	return null;
+
+	return { hit: true, nftset: raw_cache.dnsmasq_nftset };
+}
+
+function resolve_dnsmasq_nftset(opts) {
+	let options = opts || {};
+	if (type(options.dnsmasq_has_nftset) == 'bool')
+		return options.dnsmasq_has_nftset;
+	if (type(options.dnsmasq_version_output) == 'string')
+		return (probe_dnsmasq_capabilities(options).nftset === true);
+
+	let cached = try_get_cached_dnsmasq_nftset(options);
+	if (cached.hit)
+		return cached.nftset;
+
+	let sig = compute_dnsmasq_bin_sig(options);
+	let nftset = (sig != null) ? (probe_dnsmasq_capabilities(options).nftset === true) : false;
+	persist_dnsmasq_cache(sig, nftset, options);
+	return nftset;
 }
 
 function resolve_direct_dns_for_acl(uci_cfg, opts) {
@@ -402,19 +438,13 @@ function resolve_direct_dns_for_acl(uci_cfg, opts) {
 	let kernel_ipv6 = common.has_kernel_ipv6(options);
 
 	if (type(options.direct_dns_server) == 'string' && length(trim(options.direct_dns_server)) > 0) {
-		let ov = is_safe_direct_dns_ip(options.direct_dns_server, kernel_ipv6);
+		let ov = net.validate_upstream_dns_ip(options.direct_dns_server, null, kernel_ipv6);
 		if (ov)
-			return ov;
+			return ov.ip;
 	}
 
-	let wan = cb.resolve_wan_upstream_dns(uci_cfg, options);
-	if (wan?.server) {
-		let wip = is_safe_direct_dns_ip(wan.server, kernel_ipv6);
-		if (wip)
-			return wip;
-	}
-
-	return null;
+	let wan = net.resolve_wan_upstream_dns(uci_cfg, options);
+	return wan?.server || null;
 }
 
 function parent_domains(dom) {
@@ -481,13 +511,10 @@ function compile_acl_dns(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let d = uci_data?.dns || {};
-	let acc = uci_data?.access || {};
+	let acc_cfg = ac.parse_access_config(uci_data, options);
 
 	let warnings = [];
-	let acc_enabled = (options.access_enabled != null)
-		? (options.access_enabled !== false && options.access_enabled != '0')
-		: (acc.enabled != '0' && acc.enabled !== false);
-	if (!acc_enabled) {
+	if (!acc_cfg.enabled) {
 		return {
 			ok: true,
 			content: '',
@@ -503,58 +530,28 @@ function compile_acl_dns(uci_cfg, opts) {
 	let dns_mode = trim('' + (options.mode ?? d.mode ?? 'none'));
 	let source_map = (type(options.source_entries) == 'object') ? options.source_entries : {};
 
-	let raw_rules = [];
-	if (type(options.access_rules) == 'array') {
-		for (let i = 0; i < length(options.access_rules); i++) {
-			let r = options.access_rules[i];
-			if (type(r) == 'object')
-				push(raw_rules, { id: r.id || r['.name'] || sprintf('idx_%d', i), section: r });
-		}
-	} else {
-		raw_rules = common.collect_ordered_sections(uci_data, 'access_rule');
-	}
-
 	// Step 1: Extract raw domain rules in top-to-bottom priority order
 	let dom_rules = [];
-	for (let item in raw_rules) {
-		let id = item.id;
-		let sec = item.section;
-		if (sec.enabled == '0' || sec.enabled === false)
+	for (let r in acc_cfg.rules) {
+		if (!r.enabled)
 			continue;
 
-		let mtype = lc(trim('' + (sec.match_type || '')));
-		let pol = lc(trim('' + (sec.policy || 'bypass')));
-		if (pol != 'bypass' && pol != 'proxy' && pol != 'block')
-			pol = 'bypass';
-
 		let raw_doms = null;
-		if (mtype == 'domain') {
-			let dp = common.parse_domain_list(sec.domains);
+		if (r.match_type == 'domain') {
+			let dp = common.parse_domain_list(r.domains);
 			raw_doms = dp.ok ? dp.domains : [];
 			if (!dp.ok) {
-				for (let tok in common.split_tokens(sec.domains)) {
+				for (let tok in common.split_tokens(r.domains)) {
 					let nd = common.normalize_domain_token(tok);
 					if (nd)
 						push(raw_doms, nd);
 				}
 			}
-		} else if (mtype == 'list') {
-			let list_id = trim('' + (sec.list_id || ''));
-			if (length(list_id) == 0)
+		} else if (r.match_type == 'list') {
+			let sref = ac.resolve_list_source_ref(uci_data, r.list_id, source_map);
+			if (!sref || sref.format != 'domain')
 				continue;
-			let uci_src = uci_data?.[list_id];
-			let src_ov = source_map[list_id];
-			if (!src_ov && (type(uci_src) != 'object' || uci_src['.type'] != 'list_source'))
-				continue;
-			let src_on = src_ov
-				? (src_ov.enabled !== false && src_ov.enabled != '0')
-				: (uci_src.enabled != '0' && uci_src.enabled !== false);
-			if (!src_on)
-				continue;
-			let fmt = lc(trim('' + (src_ov?.format ?? uci_src?.format ?? 'ip')));
-			if (fmt != 'domain')
-				continue;
-			if (src_ov == null && options.source_entries == null) {
+			if (sref.override == null && options.source_entries == null) {
 				return {
 					ok: false,
 					code: common.ERR_INVALID_ARG,
@@ -562,7 +559,7 @@ function compile_acl_dns(uci_cfg, opts) {
 					warnings: []
 				};
 			}
-			raw_doms = (type(src_ov?.domains) == 'array') ? src_ov.domains : [];
+			raw_doms = (type(sref.override?.domains) == 'array') ? sref.override.domains : [];
 		} else {
 			continue;
 		}
@@ -594,8 +591,8 @@ function compile_acl_dns(uci_cfg, opts) {
 
 		if (length(pruned) > 0) {
 			push(dom_rules, {
-				id: id,
-				policy: pol,
+				id: r.id,
+				policy: r.policy,
 				domains: pruned,
 				effective_domains: []
 			});
@@ -1281,6 +1278,9 @@ export {
 	BACKUP_FIELDS,
 	parse_dnsmasq_nftset_support,
 	probe_dnsmasq_capabilities,
+	compute_dnsmasq_bin_sig,
+	try_get_cached_dnsmasq_nftset,
+	resolve_dnsmasq_nftset,
 	resolve_dnsmasq_confdir,
 	resolve_direct_dns_for_acl,
 	diff_dom_rule_sigs,

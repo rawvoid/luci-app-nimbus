@@ -40,12 +40,9 @@ const UPLOAD_BIN_PATH = '/tmp/nimbus-upload.bin';
 const LOG_FILE = '/var/log/nimbus.log';
 const CRONTABS_ROOT = '/etc/crontabs/root';
 const GROUP_FILE = '/etc/group';
-const SYSTEM_CORE_DIRS = [ '/usr/bin', '/usr/sbin', '/usr/local/bin', '/bin' ];
 
 // Bare filenames
 const CACHE_DB_NAME = 'cache.db';
-const CORE_STABLE_NAME = 'sing-box-stable';
-const CORE_PRERELEASE_NAME = 'sing-box-prerelease';
 const DNSMASQ_ACL_FILENAME = '99-nimbus-acl.conf';
 
 const MAX_DIRECT_TEXT_BYTES = 262144;
@@ -1445,10 +1442,6 @@ function read_pid_gid(pid_path) {
 	return null;
 }
 
-function normalize_core_channel(val) {
-	return (lc(trim('' + (val ?? ''))) == 'prerelease') ? 'prerelease' : 'stable';
-}
-
 function normalize_abs_dir(raw_path) {
 	if (type(raw_path) != 'string')
 		return null;
@@ -1471,118 +1464,6 @@ function normalize_abs_dir(raw_path) {
 
 function normalize_abs_file(raw_path) {
 	return normalize_abs_dir(raw_path);
-}
-
-function is_path_in_dir(file_path, dir_path) {
-	if (type(file_path) != 'string' || type(dir_path) != 'string' || length(dir_path) == 0)
-		return false;
-	let prefix = (substr(dir_path, -1) == '/') ? dir_path : (dir_path + '/');
-	return (file_path == dir_path || substr(file_path, 0, length(prefix)) == prefix);
-}
-
-function resolve_core_dir(uci_cfg, opts) {
-	let options = opts || {};
-	let cand = options.bin_dir || uci_cfg?.core?.bin_dir || null;
-	if (type(cand) == 'string' && length(trim(cand)) > 0) {
-		let norm = normalize_abs_dir(cand);
-		if (norm)
-			return norm;
-	}
-	return BIN_DIR;
-}
-
-function resolve_slot_bin_path(channel, uci_cfg, opts) {
-	let ch = normalize_core_channel(channel);
-	let dir = resolve_core_dir(uci_cfg, opts);
-	let fname = (ch == 'prerelease') ? CORE_PRERELEASE_NAME : CORE_STABLE_NAME;
-	return dir + '/' + fname;
-}
-
-function same_bin_path(a, b) {
-	if (type(a) != 'string' || type(b) != 'string' || length(a) == 0 || length(b) == 0)
-		return false;
-	if (a == b)
-		return true;
-	let ra = fs.realpath(a);
-	let rb = fs.realpath(b);
-	return (ra != null && rb != null && ra == rb);
-}
-
-function resolve_managed_slot_channel(bin_path, uci_cfg, opts) {
-	let norm = normalize_abs_file(bin_path);
-	if (!norm)
-		return null;
-	for (let ch in [ 'stable', 'prerelease' ]) {
-		if (same_bin_path(norm, resolve_slot_bin_path(ch, uci_cfg, opts)))
-			return ch;
-	}
-	return null;
-}
-
-function discover_system_cores(uci_cfg, opts) {
-	let options = opts || {};
-	let dirs = [];
-	let seen_dirs = {};
-
-	function add_dir(raw_d) {
-		let nd = normalize_abs_dir(raw_d);
-		if (!nd || exists(seen_dirs, nd))
-			return;
-		seen_dirs[nd] = true;
-		push(dirs, nd);
-	}
-
-	if (type(options.system_core_dirs) == 'array') {
-		for (let d in options.system_core_dirs)
-			add_dir(d);
-	} else {
-		for (let d in SYSTEM_CORE_DIRS)
-			add_dir(d);
-		let env_path = options.env_path ?? getenv('PATH') ?? '';
-		if (type(env_path) == 'string' && length(env_path) > 0) {
-			for (let d in split(env_path, ':'))
-				add_dir(d);
-		}
-	}
-
-	let managed_dir = resolve_core_dir(uci_cfg, options);
-	let managed_dir_real = fs.realpath(managed_dir) || managed_dir;
-	let out = [];
-	let seen_paths = {};
-	let seen_inodes = {};
-
-	for (let d in dirs) {
-		let cand = d + '/sing-box';
-		let st = fs.stat(cand);
-		if (!st || st.type != 'file' || !fs.access(cand, 'x'))
-			continue;
-		let canon = fs.realpath(cand) || cand;
-		let norm_canon = normalize_abs_file(canon) || canon;
-		if (is_path_in_dir(norm_canon, managed_dir) || is_path_in_dir(norm_canon, managed_dir_real))
-			continue;
-		if (exists(seen_paths, norm_canon))
-			continue;
-		let dev_id = format_stat_dev(st);
-		let dev_key = (dev_id != null && st.inode != null) ? sprintf('%s:%d', dev_id, st.inode) : null;
-		if (dev_key && exists(seen_inodes, dev_key))
-			continue;
-		seen_paths[norm_canon] = true;
-		if (dev_key)
-			seen_inodes[dev_key] = true;
-		push(out, norm_canon);
-	}
-
-	return out;
-}
-
-function resolve_active_core_bin(uci_cfg, opts) {
-	let options = opts || {};
-	if (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
-		return normalize_abs_file(options.bin_path) || trim(options.bin_path);
-	let active = uci_cfg?.core?.active_bin;
-	if (type(active) != 'string' || length(trim(active)) == 0)
-		return null;
-	return normalize_abs_file(active);
 }
 
 function has_kernel_ipv6(opts) {
@@ -1646,9 +1527,6 @@ export {
 	LOCAL_LISTS_DIR,
 	CACHE_LISTS_DIR,
 	BIN_DIR,
-	CORE_STABLE_NAME,
-	CORE_PRERELEASE_NAME,
-	SYSTEM_CORE_DIRS,
 	DNS_BACKUP_FILE,
 	CACHE_DB_NAME,
 	PERSIST_CACHE_FILE,
@@ -1731,6 +1609,7 @@ export {
 	run_cmd_capture,
 	http_download,
 	find_existing_dir,
+	format_stat_dev,
 	get_fs_free,
 	sha256_file,
 	is_valid_cron_expr,
@@ -1751,15 +1630,8 @@ export {
 	cidr_overlaps_table,
 	resolve_group_gid,
 	read_pid_gid,
-	normalize_core_channel,
 	normalize_abs_dir,
 	normalize_abs_file,
-	resolve_core_dir,
-	resolve_slot_bin_path,
-	same_bin_path,
-	resolve_managed_slot_channel,
-	discover_system_cores,
-	resolve_active_core_bin,
 	has_kernel_ipv6,
 	log_msg
 };

@@ -87,6 +87,23 @@ check(length(replaced) == 3 &&
 // 3. patch_core, patch_meta (merge before prune), and patch_access_reload
 let p_path = work_dir + '/patch_state.json';
 check(state_store.patch_core(p_path, { version: '1.0' }) === false, 'patch_core returns false when state.json missing');
+let missing_acc_path = work_dir + '/missing_acc_state.json';
+check(state_store.patch_access_reload(missing_acc_path, {
+	access: { enabled: true, v4_count: 1 },
+	acl_uses_direct_dns: false,
+	acl_direct_dns: null
+}) === false && fs.stat(missing_acc_path) == null, 'patch_access_reload returns false and does not create missing state.json');
+
+let no_core_path = work_dir + '/no_core_state.json';
+check(state_store.write({ state: 'stopped' }, no_core_path), 'seed no_core_state.json');
+check(state_store.patch_core(no_core_path, { version: '1.0' }, { require_core: true }) === false,
+	'patch_core with require_core returns false when state.core is missing');
+
+let no_state_path = work_dir + '/no_state_field.json';
+check(state_store.write({ core: { version: '1.0' } }, no_state_path), 'seed no_state_field.json');
+check(state_store.patch_core(no_state_path, { version: '1.1' }, { require_state: true }) === false,
+	'patch_core with require_state returns false when state.state is missing');
+
 check(state_store.write({
 	state: 'running',
 	core: { bin_path: '/usr/bin/sing-box', version: '1.0' },

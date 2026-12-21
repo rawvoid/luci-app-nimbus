@@ -10,6 +10,9 @@ import * as rctx from 'nimbus.runtime_ctx';
 import * as net from 'nimbus.network';
 import * as cb from 'nimbus.config_builder';
 import * as cc from 'nimbus.config_composer';
+import * as dns from 'nimbus.dns_manager';
+import * as ac from 'nimbus.access_config';
+import * as am from 'nimbus.access_manager';
 import * as lu from 'nimbus.list_updater';
 import * as pu from 'nimbus.profile_updater';
 import * as cm from 'nimbus.core_manager';
@@ -626,25 +629,18 @@ function parse_composer_arg(args, required) {
 function resolve_cached_nftset(cfg) {
 	if (type(cfg.dnsmasq_has_nftset) == 'bool')
 		return cfg.dnsmasq_has_nftset;
-	let cached = lu.try_get_cached_dnsmasq_nftset(build_worker_opts(cfg));
+	let cached = dns.try_get_cached_dnsmasq_nftset(build_worker_opts(cfg));
 	return cached.hit ? cached.nftset : null;
 }
 
 function format_access_summary(sa, nftset_bool, uci_cfg) {
 	let src = (type(sa) == 'object') ? sa : null;
-	let acc = uci_cfg?.access || {};
-	let uci_enabled = (acc.enabled != '0' && acc.enabled !== false);
-	let uci_pol = lc(trim('' + (acc.default_policy || 'proxy')));
-	if (uci_pol != 'proxy' && uci_pol != 'bypass' && uci_pol != 'block')
-		uci_pol = 'proxy';
-	let uci_dev_mode = (lc(trim('' + (acc.lan_device_mode || 'default_proxy'))) == 'default_bypass')
-		? 'default_bypass'
-		: 'default_proxy';
+	let acc_cfg = ac.parse_access_config(uci_cfg);
 
 	return {
-		enabled: (src != null && type(src.enabled) == 'bool') ? src.enabled : uci_enabled,
-		default_policy: src?.default_policy || uci_pol,
-		lan_device_mode: src?.lan_device_mode || uci_dev_mode,
+		enabled: (src != null && type(src.enabled) == 'bool') ? src.enabled : acc_cfg.enabled,
+		default_policy: src?.default_policy || acc_cfg.default_policy,
+		lan_device_mode: src?.lan_device_mode || acc_cfg.lan_device_mode,
 		rule_count: src?.rule_count ?? 0,
 		device_count: src?.device_count ?? 0,
 		source_count: src?.source_count ?? 0,
@@ -969,12 +965,12 @@ const methods = {
 			let st = state_store.read(cfg.state_file) || {};
 			let proc_info = read_process_status(cfg.pid_file);
 
-			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+			let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let st_bin = bin_path ? fs.stat(bin_path) : null;
 			let core_installed = (bin_path != null && st_bin != null && st_bin.type == 'file' && fs.access(bin_path, 'x'));
-			let slot_ch = bin_path ? common.resolve_managed_slot_channel(bin_path, uci_cfg, { bin_dir: cfg.bin_dir }) : null;
+			let slot_ch = bin_path ? cm.resolve_managed_slot_channel(bin_path, uci_cfg, { bin_dir: cfg.bin_dir }) : null;
 			let core_cache_valid = core_installed &&
-				(st?.core?.bin_path == null || common.same_bin_path(st.core.bin_path, bin_path)) &&
+				(st?.core?.bin_path == null || cm.same_bin_path(st.core.bin_path, bin_path)) &&
 				(st?.core?.bin_mtime == null || st.core.bin_mtime == st_bin?.mtime) &&
 				(st?.core?.bin_size == null || st.core.bin_size == st_bin?.size);
 			let core_ver = (core_installed && core_cache_valid) ? (st?.core?.version ?? null) : null;
@@ -1023,7 +1019,7 @@ const methods = {
 				type(st?.access) == 'object' && exists(st.access, 'rule_count')) {
 				pre_access = st.access;
 			} else {
-				let cached_acc = lu.try_get_cached_access_summary(uci_cfg, access_opts);
+				let cached_acc = am.try_get_cached_access_summary(uci_cfg, access_opts);
 				if (cached_acc.hit)
 					pre_access = cached_acc.summary;
 				else
@@ -1310,7 +1306,7 @@ const methods = {
 				return fail(common.ERR_NOT_FOUND, sprintf('profile file not found: %s', sec.filename));
 
 			let want_validate = (a.validate !== false);
-			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+			let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 			return dispatch_async_read(req, cfg, 'profile_preview', {
@@ -1413,7 +1409,7 @@ const methods = {
 				}
 				let used_by_active_composer = (length(enabled_in_active_comp) > 0);
 
-				let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+				let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 				let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 				function finish_save(checked_flag) {
@@ -1657,7 +1653,7 @@ const methods = {
 			};
 
 			if (cached_nftset != null) {
-				let cached = lu.try_get_cached_access_status(uci_cfg, cached_nftset, opts);
+				let cached = am.try_get_cached_access_status(uci_cfg, cached_nftset, opts);
 				if (cached.hit)
 					return cached.status;
 			}
@@ -2140,7 +2136,7 @@ const methods = {
 				let family = (fmt == 'domain') ? 'auto' : family_arg;
 
 				if (existing && fmt == 'domain') {
-					for (let r in lu.find_rules_using_list(uci_cfg, target_id)) {
+					for (let r in ac.find_rules_using_list(uci_cfg, target_id)) {
 						if (r.proto != 'all') {
 							return fail(common.ERR_CONFLICT,
 								sprintf('cannot set list_source "%s" format to domain while referenced by protocol-restricted rule "%s"', target_id, r.name || r.id));
@@ -2321,7 +2317,7 @@ const methods = {
 
 				let fmt = (lc(trim('' + (match_src.section.format || 'ip'))) == 'domain') ? 'domain' : 'ip';
 				let family = (fmt == 'domain') ? 'auto' : (match_src.section.family || 'auto');
-				let active_refs = filter(lu.find_rules_using_list(uci_cfg, match_src.id), (r) => r.enabled);
+				let active_refs = filter(ac.find_rules_using_list(uci_cfg, match_src.id), (r) => r.enabled);
 				let is_referenced = (match_src.section.enabled != '0' && match_src.section.enabled !== false &&
 					uci_cfg?.access?.enabled != '0' && uci_cfg?.access?.enabled !== false &&
 					length(active_refs) > 0);
@@ -2366,7 +2362,7 @@ const methods = {
 				if (type(sec) != 'object' || sec['.type'] != 'list_source')
 					return fail(common.ERR_NOT_FOUND, sprintf('list_source section "%s" not found', section_id));
 
-				let refs = lu.find_rules_using_list(uci_cfg, section_id);
+				let refs = ac.find_rules_using_list(uci_cfg, section_id);
 				if (length(refs) > 0) {
 					let names = [];
 					for (let r in refs)
@@ -2610,7 +2606,7 @@ const methods = {
 						if (!cur_uci?.core)
 							cur.set('nimbus', 'core', 'core');
 						if (!cur_uci?.core?.bin_dir)
-							cur.set('nimbus', 'core', 'bin_dir', common.resolve_core_dir(cur_uci, { bin_dir: cfg.bin_dir }));
+							cur.set('nimbus', 'core', 'bin_dir', cm.resolve_core_dir(cur_uci, { bin_dir: cfg.bin_dir }));
 						cur.set('nimbus', 'core', 'active_bin', res.bin_path);
 					}, 'failed to commit active_bin to UCI');
 					if (!uci_res.ok) {
@@ -2682,9 +2678,9 @@ const methods = {
 
 			return with_write_lock(cfg, () => {
 				let uci_cfg = read_uci(cfg);
-				let target_bin = common.resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: cfg.bin_dir });
-				let active_bin = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
-				let is_active = common.same_bin_path(target_bin, active_bin);
+				let target_bin = cm.resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: cfg.bin_dir });
+				let active_bin = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+				let is_active = cm.same_bin_path(target_bin, active_bin);
 				if (is_active && cm.is_service_active({ state_file: cfg.state_file, pid_file: cfg.pid_file }))
 					return fail(common.ERR_CONFLICT, 'cannot remove the active core binary while service is running; stop the service or switch to another core first');
 
@@ -2755,14 +2751,14 @@ const methods = {
 
 			return with_write_lock(cfg, (release_once) => {
 				let uci_cfg = read_uci(cfg);
-				let old_dir = common.resolve_core_dir(uci_cfg, {});
-				let old_active_bin = common.resolve_active_core_bin(uci_cfg, { bin_dir: old_dir });
+				let old_dir = cm.resolve_core_dir(uci_cfg, {});
+				let old_active_bin = cm.resolve_active_core_bin(uci_cfg, { bin_dir: old_dir });
 				let old_slot_ch = old_active_bin
-					? common.resolve_managed_slot_channel(old_active_bin, uci_cfg, { bin_dir: old_dir })
+					? cm.resolve_managed_slot_channel(old_active_bin, uci_cfg, { bin_dir: old_dir })
 					: null;
 				let dir_changed = (old_dir != bin_dir);
 				let remapped_bin = (dir_changed && old_slot_ch)
-					? common.resolve_slot_bin_path(old_slot_ch, null, { bin_dir: bin_dir })
+					? cm.resolve_slot_bin_path(old_slot_ch, null, { bin_dir: bin_dir })
 					: null;
 
 				if (!common.ensure_dir(bin_dir, 0755))
@@ -2870,7 +2866,7 @@ const methods = {
 			let p = uci_cfg?.proxy || {};
 			let d = uci_cfg?.dns || {};
 
-			let up_dns = cb.resolve_wan_upstream_dns(uci_cfg, {
+			let up_dns = net.resolve_wan_upstream_dns(uci_cfg, {
 				...build_net_opts(cfg),
 				resolv_auto_path: cfg.resolv_auto_path,
 				wan_dns_servers: cfg.wan_dns_servers
@@ -3084,7 +3080,7 @@ const methods = {
 			}
 
 			let want_validate = (a.validate !== false);
-			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+			let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 			return dispatch_async_read(req, cfg, 'composer_preview', {
@@ -3141,7 +3137,7 @@ const methods = {
 					return resolved;
 
 				let is_active = (uci_cfg?.global?.active_profile == section_id);
-				let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+				let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 				let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 				let final_name = (want_name != null) ? want_name : resolved.name;
 

@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
+import * as cm from 'core_manager';
 
 let passed = 0;
 
@@ -492,12 +493,12 @@ check(common.normalize_abs_file('/usr/bin/sing-box') == '/usr/bin/sing-box' &&
 	common.normalize_abs_file('') == null,
 	'normalize_abs_file validates and normalizes absolute file paths');
 
-check(common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }) == null &&
-	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin' } }) == null &&
-	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }, { channel: 'prerelease' }) == null &&
-	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/etc/nimbus/bin/sing-box-stable' } }, { channel: 'prerelease' }) == '/etc/nimbus/bin/sing-box-stable' &&
-	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/usr/bin/sing-box' } }) == '/usr/bin/sing-box' &&
-	common.resolve_active_core_bin({ core: { active_bin: '' } }, { bin_path: '/tmp/custom-sb' }) == '/tmp/custom-sb',
+check(cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }) == null &&
+	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin' } }) == null &&
+	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }, { channel: 'prerelease' }) == null &&
+	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/etc/nimbus/bin/sing-box-stable' } }, { channel: 'prerelease' }) == '/etc/nimbus/bin/sing-box-stable' &&
+	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/usr/bin/sing-box' } }) == '/usr/bin/sing-box' &&
+	cm.resolve_active_core_bin({ core: { active_bin: '' } }, { bin_path: '/tmp/custom-sb' }) == '/tmp/custom-sb',
 	'resolve_active_core_bin fails fast (returns null) when core.active_bin is empty, ignores options.channel, and honors explicit bin_path overrides');
 
 let disc_root = work_dir + '/core_disc';
@@ -538,19 +539,19 @@ check(fs.symlink(disc_real + '/sb-a', disc_sys1 + '/sing-box') === true &&
 	fs.symlink('/nonexistent/sing-box-broken', disc_sys_broken + '/sing-box') === true,
 	'create test symlinks and hardlink for discover_system_cores');
 
-check(common.same_bin_path(disc_sys1 + '/sing-box', disc_real + '/sb-a') === true &&
-	common.same_bin_path(disc_sys2 + '/sing-box', disc_sys2 + '/sing-box') === true &&
-	common.same_bin_path(disc_real + '/sb-a', disc_sys2 + '/sing-box') === false &&
-	common.same_bin_path('', disc_sys2 + '/sing-box') === false,
+check(cm.same_bin_path(disc_sys1 + '/sing-box', disc_real + '/sb-a') === true &&
+	cm.same_bin_path(disc_sys2 + '/sing-box', disc_sys2 + '/sing-box') === true &&
+	cm.same_bin_path(disc_real + '/sb-a', disc_sys2 + '/sing-box') === false &&
+	cm.same_bin_path('', disc_sys2 + '/sing-box') === false,
 	'same_bin_path matches identical paths and symlinks to the same binary');
 
 let disc_uci = { core: { bin_dir: disc_managed, active_bin: disc_managed + '/sing-box-stable' } };
-check(common.resolve_managed_slot_channel(disc_managed + '/sing-box-stable', disc_uci) == 'stable' &&
-	common.resolve_managed_slot_channel(disc_managed + '/sing-box-prerelease', disc_uci) == 'prerelease' &&
-	common.resolve_managed_slot_channel(disc_sys2 + '/sing-box', disc_uci) == null,
+check(cm.resolve_managed_slot_channel(disc_managed + '/sing-box-stable', disc_uci) == 'stable' &&
+	cm.resolve_managed_slot_channel(disc_managed + '/sing-box-prerelease', disc_uci) == 'prerelease' &&
+	cm.resolve_managed_slot_channel(disc_sys2 + '/sing-box', disc_uci) == null,
 	'resolve_managed_slot_channel distinguishes managed slots from system paths');
 
-let discovered = common.discover_system_cores(disc_uci, {
+let discovered = cm.discover_system_cores(disc_uci, {
 	system_core_dirs: [ disc_sys1, disc_sys1_dup, disc_sys2, disc_sys2_hlink, disc_sys3, disc_sys_mlink, disc_sys_broken, disc_managed ]
 });
 let canon_a = fs.realpath(disc_real + '/sb-a');

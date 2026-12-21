@@ -130,6 +130,8 @@ define Package/nimbus/install
 	$(INSTALL_DATA) ./files/usr/share/nimbus/nft_manager.uc $(1)/usr/share/nimbus/nft_manager.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/route_manager.uc $(1)/usr/share/nimbus/route_manager.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/dns_manager.uc $(1)/usr/share/nimbus/dns_manager.uc
+	$(INSTALL_DATA) ./files/usr/share/nimbus/access_config.uc $(1)/usr/share/nimbus/access_config.uc
+	$(INSTALL_DATA) ./files/usr/share/nimbus/access_manager.uc $(1)/usr/share/nimbus/access_manager.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/list_updater.uc $(1)/usr/share/nimbus/list_updater.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/profile_updater.uc $(1)/usr/share/nimbus/profile_updater.uc
 	$(INSTALL_DATA) ./files/usr/share/nimbus/core_manager.uc $(1)/usr/share/nimbus/core_manager.uc

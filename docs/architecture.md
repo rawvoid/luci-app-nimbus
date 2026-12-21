@@ -26,8 +26,9 @@
 |  +-----------------------------------------------------------------+  |
 |  | /usr/share/nimbus/*.uc  (受 /var/run/nimbus/nimbus.lock 串行保护) |  |
 |  |  config_composer | config_builder | nft_manager | route_manager |  |
-|  |  dns_manager     | core_manager   | list_updater|profile_updater|  |
-|  |  supervisor      | rpc_worker     | network     | common        |  |
+|  |  dns_manager     | access_config  |access_manager| list_updater |  |
+|  |  profile_updater | core_manager   | runtime_ctx | state_store    |  |
+|  |  supervisor      | rpc_worker     | network     | common         |  |
 |  +--------+---------------+---------------+---------------+--------+  |
 +-----------|---------------|---------------|---------------|-----------+
             |               |               |               |

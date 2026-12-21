@@ -11,8 +11,11 @@ import * as cb from 'config_builder';
 import * as nft from 'nft_manager';
 import * as route from 'route_manager';
 import * as dns from 'dns_manager';
+import * as ac from 'access_config';
+import * as am from 'access_manager';
 import * as lu from 'list_updater';
 import * as pu from 'profile_updater';
+import * as cm from 'core_manager';
 
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_RETRY_WINDOW_SEC = 60;
@@ -160,7 +163,7 @@ function cmd_persist_cache(paths) {
 }
 
 function resolve_core_bin(paths, uci_cfg) {
-	return common.resolve_active_core_bin(uci_cfg, { bin_path: paths.bin_path, bin_dir: paths.bin_dir });
+	return cm.resolve_active_core_bin(uci_cfg, { bin_path: paths.bin_path, bin_dir: paths.bin_dir });
 }
 
 function compute_core_stamp(core_bin, version_str, bin_sha256, gomemlimit) {
@@ -206,18 +209,12 @@ function maybe_restore_dns(paths) {
 }
 
 function default_access_summary(uci_cfg, prev_access) {
-	let acc = uci_cfg?.access || {};
-	let def_pol = lc(trim('' + (acc.default_policy || 'proxy')));
-	if (def_pol != 'proxy' && def_pol != 'bypass' && def_pol != 'block')
-		def_pol = 'proxy';
-	let lmode = (lc(trim('' + (acc.lan_device_mode || 'default_proxy'))) == 'default_bypass')
-		? 'default_bypass'
-		: 'default_proxy';
+	let acc_cfg = ac.parse_access_config(uci_cfg);
 
 	return {
-		enabled: (acc.enabled != '0' && acc.enabled !== false),
-		default_policy: def_pol,
-		lan_device_mode: lmode,
+		enabled: acc_cfg.enabled,
+		default_policy: acc_cfg.default_policy,
+		lan_device_mode: acc_cfg.lan_device_mode,
 		rule_count: prev_access?.rule_count ?? 0,
 		device_count: prev_access?.device_count ?? 0,
 		source_count: prev_access?.source_count ?? 0,
@@ -274,8 +271,8 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 	let active_kind = active_target.ok ? active_target.kind : (bctx.active_kind ?? null);
 	let cbin = exists(bctx, 'core_bin')
 		? bctx.core_bin
-		: common.resolve_active_core_bin(uci_cfg, { bin_path: paths?.bin_path, bin_dir: paths?.bin_dir });
-	let slot_ch = cbin ? common.resolve_managed_slot_channel(cbin, uci_cfg, { bin_dir: paths?.bin_dir }) : null;
+		: cm.resolve_active_core_bin(uci_cfg, { bin_path: paths?.bin_path, bin_dir: paths?.bin_dir });
+	let slot_ch = cbin ? cm.resolve_managed_slot_channel(cbin, uci_cfg, { bin_dir: paths?.bin_dir }) : null;
 
 	let payload = {
 		state: state_name,
@@ -404,7 +401,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 	let next_apis = (is_waiting && type(bctx?.apis) == 'object') ? bctx.apis : old_state?.apis;
 	let st_core_bin = (is_waiting && extra.core_bin) ? fs.stat(extra.core_bin) : null;
 	let wait_slot_ch = (is_waiting && extra.core_bin)
-		? common.resolve_managed_slot_channel(extra.core_bin, uci_cfg, { bin_dir: paths?.bin_dir })
+		? cm.resolve_managed_slot_channel(extra.core_bin, uci_cfg, { bin_dir: paths?.bin_dir })
 		: null;
 	let next_core = (is_waiting && extra.core_bin)
 		? {
@@ -709,7 +706,7 @@ function cmd_prepare_start(paths, mode) {
 		// Re-check once before applying standby guard (in case WAN DNS arrived during sing-box check)
 		net_ctx = resolve_runtime_network(uci_cfg, paths, null);
 		build_opts.net_ctx = net_ctx;
-		let recheck_pre = cb.resolve_wan_upstream_dns(uci_cfg, build_opts);
+		let recheck_pre = net.resolve_wan_upstream_dns(uci_cfg, build_opts);
 		if (recheck_pre.server) {
 			bres = cb.build_config(build_opts);
 		} else {
@@ -719,7 +716,7 @@ function cmd_prepare_start(paths, mode) {
 			// concurrent hotplug ifup that timed out on nimbus.lock cannot cause a lost wakeup.
 			net_ctx = resolve_runtime_network(uci_cfg, paths, null);
 			build_opts.net_ctx = net_ctx;
-			let recheck_post = cb.resolve_wan_upstream_dns(uci_cfg, build_opts);
+			let recheck_post = net.resolve_wan_upstream_dns(uci_cfg, build_opts);
 			if (recheck_post.server) {
 				old_state = state_store.read(paths.state_file) || old_state;
 				bres = cb.build_config(build_opts);
@@ -773,7 +770,7 @@ function cmd_prepare_start(paths, mode) {
 		net_ctx: net_ctx
 	}));
 
-	let acc_model = lu.collect_access_model(uci_cfg, {
+	let acc_model = am.collect_access_model(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		local_dir: paths.local_lists_dir,
@@ -1052,7 +1049,7 @@ function cmd_hotplug(paths, hotplug_action) {
 
 	if (st.state == 'waiting') {
 		if (uci_cfg?.global?.enabled == '1' && hotplug_action != 'ifdown') {
-			let wan_res = cb.resolve_wan_upstream_dns(uci_cfg, {
+			let wan_res = net.resolve_wan_upstream_dns(uci_cfg, {
 				uci_confdir: paths.uci_confdir,
 				uci_savedir: paths.uci_savedir,
 				net_ctx: get_detected_ctx(),
@@ -1182,7 +1179,7 @@ function cmd_hotplug(paths, hotplug_action) {
 		let sb_uses_wan = (st?.effective?.local_dns_source == 'wan');
 		let acl_uses_wan = (st?.effective?.acl_uses_direct_dns === true);
 		if (sb_uses_wan || acl_uses_wan) {
-			let wan_res = cb.resolve_wan_upstream_dns(uci_cfg, {
+			let wan_res = net.resolve_wan_upstream_dns(uci_cfg, {
 				uci_confdir: paths.uci_confdir,
 				uci_savedir: paths.uci_savedir,
 				net_ctx: live_net_ctx,
@@ -1199,7 +1196,7 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	if (need_acl_reload && !need_full_reload) {
-		lu.reload_access_control(uci_cfg, {
+		am.reload_access_control(uci_cfg, {
 			skip_lock: true,
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,

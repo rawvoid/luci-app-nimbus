@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
+import * as net from 'network';
 import * as cb from 'config_builder';
 
 let passed = 0;
@@ -900,7 +901,7 @@ check(no_v6_kernel_dns.ok === true && no_v6_kernel_dns.context.waiting_upstream 
 // 13b. Review hardening: resolv.conf.auto down-interface skip, IPv6 link-local/multicast filtering, side-router LAN priority, and multi-local rewrite
 let down_resolv_file = work_dir + '/down_resolv.auto';
 common.atomic_write(down_resolv_file, '# Interface wan\nnameserver 202.96.128.86\n', 0644);
-let down_res = cb.resolve_wan_upstream_dns(make_uci(), {
+let down_res = net.resolve_wan_upstream_dns(make_uci(), {
 	ubus_dump: { interface: [ { interface: 'wan', up: false, 'dns-server': [ '202.96.128.86' ] } ] },
 	resolv_auto_path: down_resolv_file,
 	skip_network_uci: true
@@ -908,7 +909,7 @@ let down_res = cb.resolve_wan_upstream_dns(make_uci(), {
 check(down_res.server == null,
 	'resolve_wan_upstream_dns ignores resolv.conf.auto entries belonging to a down ubus interface');
 
-let v6_filter = cb.resolve_wan_upstream_dns(make_uci(), {
+let v6_filter = net.resolve_wan_upstream_dns(make_uci(), {
 	wan_dns_servers: [ 'fe80::1', 'fe80::1%eth0', 'ff02::1', '2400:3200:baba::1' ],
 	kernel_ipv6: true,
 	skip_ubus: true,
@@ -917,7 +918,7 @@ let v6_filter = cb.resolve_wan_upstream_dns(make_uci(), {
 check(v6_filter.server == '2400:3200:baba::1',
 	'resolve_wan_upstream_dns rejects IPv6 link-local/scoped/multicast addresses and picks global unicast IPv6');
 
-let side_prio = cb.resolve_wan_upstream_dns(make_uci(), {
+let side_prio = net.resolve_wan_upstream_dns(make_uci(), {
 	ubus_dump: {
 		interface: [
 			{ interface: 'wan', up: true, 'dns-server': [ '8.8.4.4' ] },
@@ -937,7 +938,7 @@ let side_prio = cb.resolve_wan_upstream_dns(make_uci(), {
 check(side_prio.server == '192.168.10.1' && side_prio.interface == 'lan' && side_prio.side_lan_risk === true,
 	'auto-detected side topology prioritizes lan interface DNS over wan interface DNS');
 
-let multi_wan_dns = cb.resolve_wan_upstream_dns(make_uci(), {
+let multi_wan_dns = net.resolve_wan_upstream_dns(make_uci(), {
 	ubus_dump: {
 		interface: [
 			{
@@ -969,7 +970,7 @@ let multi_wan_dns = cb.resolve_wan_upstream_dns(make_uci(), {
 check(multi_wan_dns.server == '119.29.29.29' && multi_wan_dns.interface == 'wwan',
 	'resolve_wan_upstream_dns auto-discovers custom WAN names and prefers lower-metric default route DNS');
 
-let pd_own = cb.resolve_wan_upstream_dns(make_uci(), {
+let pd_own = net.resolve_wan_upstream_dns(make_uci(), {
 	kernel_ipv6: true,
 	ubus_dump: {
 		interface: [

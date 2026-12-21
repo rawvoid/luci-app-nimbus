@@ -883,7 +883,7 @@ function normalize_composer(raw) {
 	};
 }
 
-function load_composer_file(path) {
+function load_composer_file(path, opts) {
 	if (type(path) != 'string' || length(trim(path)) == 0)
 		return { ok: false, exists: false, code: common.ERR_INVALID_ARG, error: 'composer file path is required' };
 	let st = fs.lstat(path);
@@ -891,13 +891,24 @@ function load_composer_file(path) {
 		return { ok: false, exists: false, code: common.ERR_NOT_FOUND, error: sprintf('composer configuration file not found: %s', path) };
 	if (st.type != 'file')
 		return { ok: false, exists: true, non_regular: true, code: common.ERR_INVALID_ARG, error: 'composer path must be a regular file' };
-	let raw = common.read_json(path);
+	let text = fs.readfile(path);
+	let raw = null;
+	if (type(text) == 'string') {
+		try {
+			raw = json(text);
+		} catch (e) {
+			raw = null;
+		}
+	}
 	if (raw == null)
 		return { ok: false, exists: true, invalid: true, code: common.ERR_VALIDATE_FAILED, error: sprintf('failed to parse composer configuration: %s', path) };
 	let norm = normalize_composer(raw);
 	if (!norm.ok)
 		return { ok: false, exists: true, invalid: true, code: norm.code, error: norm.error };
-	return { ok: true, exists: true, composer: norm.composer, mtime: st.mtime, size: st.size };
+	let out = { ok: true, exists: true, composer: norm.composer, mtime: st.mtime, size: st.size };
+	if (opts?.include_raw === true)
+		out.raw = text;
+	return out;
 }
 
 function read_composer(path) {

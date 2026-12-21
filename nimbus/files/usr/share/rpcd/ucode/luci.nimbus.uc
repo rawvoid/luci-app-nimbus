@@ -1580,8 +1580,10 @@ const methods = {
 				let enabled_in_active_comp = [];
 				if (active_target.ok && active_target.kind == 'composer') {
 					let lf = cc.load_composer_file(active_target.path);
-					if (lf.exists && !lf.ok)
+					if (lf.exists && !lf.ok) {
+						cleanup_upload(input.from_upload, cfg.upload_profile_path);
 						return fail(lf.code, lf.error);
+					}
 					if (lf.ok) {
 						active_comp = lf.composer;
 						for (let pid in matching_ids) {
@@ -3209,10 +3211,10 @@ const methods = {
 					let src_res = cc.resolve_composer_path(uci_cfg, src_id, cfg.composers_dir);
 					if (!src_res.ok)
 						return src_res;
-					let loaded = cc.read_composer(src_res.path);
-					if (!loaded)
-						return fail(common.ERR_NOT_FOUND, sprintf('source composer file not found or invalid: %s', src_res.section.filename));
-					initial_comp = cc.deep_clone(loaded);
+					let lf = cc.load_composer_file(src_res.path);
+					if (!lf.ok)
+						return fail(lf.code, lf.error);
+					initial_comp = cc.deep_clone(lf.composer);
 				} else if (init_mode == 'import_profile') {
 					let pid = (type(a.import_profile_id) == 'string') ? trim(a.import_profile_id) : '';
 					if (!is_valid_section_id(pid))

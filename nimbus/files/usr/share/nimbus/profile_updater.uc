@@ -228,7 +228,7 @@ function update_profiles(section_id, opts) {
 	});
 	let active_composer = null;
 	let active_composer_path = null;
-	let active_composer_hash = null;
+	let active_composer_raw = null;
 	if (active_target.ok && active_target.kind == 'composer') {
 		active_composer_path = options.composer_file || active_target.path;
 		if (options.composer != null) {
@@ -237,11 +237,11 @@ function update_profiles(section_id, opts) {
 				return { ok: false, code: norm.code, error: norm.error, reloaded: false, results: [] };
 			active_composer = norm.composer;
 		} else {
-			active_composer_hash = common.sha256_file(active_composer_path);
-			let lf = cc.load_composer_file(active_composer_path);
+			let lf = cc.load_composer_file(active_composer_path, { include_raw: true });
 			if (lf.exists && !lf.ok)
 				return { ok: false, code: lf.code, error: lf.error, reloaded: false, results: [] };
 			active_composer = lf.ok ? lf.composer : null;
+			active_composer_raw = lf.ok ? lf.raw : null;
 		}
 	}
 
@@ -400,21 +400,22 @@ function update_profiles(section_id, opts) {
 	let fresh_composer_path = (fresh_active.ok && fresh_active.kind == 'composer')
 		? (options.composer_file || fresh_active.path)
 		: null;
-	let fresh_composer_hash = (fresh_composer_path != null && options.composer == null)
-		? common.sha256_file(fresh_composer_path)
-		: null;
-	let fresh_comp_changed = (fresh_composer_path != active_composer_path || fresh_composer_hash != active_composer_hash);
+	let fresh_comp_changed = (fresh_composer_path != active_composer_path);
 	let fresh_active_comp = null;
 	let fresh_comp_err = null;
 	if (fresh_active.ok && fresh_active.kind == 'composer') {
-		if (options.composer != null || !fresh_comp_changed) {
+		if (options.composer != null) {
 			fresh_active_comp = active_composer;
 		} else {
-			let flf = cc.load_composer_file(fresh_composer_path);
-			if (flf.exists && !flf.ok)
+			let flf = cc.load_composer_file(fresh_composer_path, { include_raw: true });
+			if (flf.exists && !flf.ok) {
 				fresh_comp_err = flf.error;
-			else if (flf.ok)
-				fresh_active_comp = flf.composer;
+			} else {
+				let fresh_raw = flf.ok ? flf.raw : null;
+				if (fresh_raw !== active_composer_raw)
+					fresh_comp_changed = true;
+				fresh_active_comp = flf.ok ? flf.composer : null;
+			}
 		}
 	}
 

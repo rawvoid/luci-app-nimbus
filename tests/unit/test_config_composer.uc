@@ -1294,6 +1294,74 @@ check(fwd_res.ok === true &&
 	fwd_map['Relay-US #2']?.detour == 'HK-01 #2',
 	'forward detour reference in colliding sub_b resolves to HK-01 #2 instead of falsely reusing sub_a Relay-US');
 
+// Regression: same-bucket forward detour with cross-subscription collisions (scenarios A1, A2, B)
+let pd_sub_a = [
+	{ type: 'shadowsocks', tag: 'HK', server: '198.51.100.1', server_port: 8388, method: 'aes-128-gcm', password: 'pa' },
+	{ type: 'vless', tag: 'US', server: '198.51.100.9', server_port: 443, uuid: '11111111-1111-1111-1111-111111111111', detour: 'HK' }
+];
+let pd_sub_b = [
+	{ type: 'shadowsocks', tag: 'HK', server: '198.51.100.2', server_port: 8388, method: 'aes-128-gcm', password: 'pb' },
+	{ type: 'vless', tag: 'US', server: '198.51.100.9', server_port: 443, uuid: '11111111-1111-1111-1111-111111111111', detour: 'HK' }
+];
+let pd_out_map = (res) => {
+	let m = {};
+	for (let o in (res.config?.outbounds || []))
+		m[o.tag] = o;
+	return m;
+};
+
+// A1: [ A-All, B-US, B-HK ] — sub_b US must NOT reuse sub_a US
+let pd_a1_comp = cc.create_empty_composer();
+pd_a1_comp.node_sets = [
+	{ id: 'ns_a_all', enabled: true, name: 'A All', profile_id: 'sub_a', tag_prefix: '', include_regex: '', exclude_regex: '' },
+	{ id: 'ns_b_us', enabled: true, name: 'B US', profile_id: 'sub_b', tag_prefix: '', include_regex: '^US$', exclude_regex: '' },
+	{ id: 'ns_b_hk', enabled: true, name: 'B HK', profile_id: 'sub_b', tag_prefix: '', include_regex: '^HK$', exclude_regex: '' }
+];
+let pd_a1 = cc.compose(uci_comp, { composer: pd_a1_comp, override_profile_docs: { sub_a: pd_sub_a, sub_b: pd_sub_b } });
+let pd_a1_m = pd_out_map(pd_a1);
+check(pd_a1.ok === true &&
+	pd_a1.summary.extracted_nodes == 4 &&
+	pd_a1_m['HK']?.server == '198.51.100.1' &&
+	pd_a1_m['US']?.detour == 'HK' &&
+	pd_a1_m['HK #2']?.server == '198.51.100.2' &&
+	pd_a1_m['US #2']?.detour == 'HK #2',
+	'same-bucket forward detour A1 keeps sub_a and sub_b detour chains isolated');
+
+// A2: [ B-US, A-All, B-HK ] — sub_a US must NOT be hijacked to sub_b HK
+let pd_a2_comp = cc.create_empty_composer();
+pd_a2_comp.node_sets = [
+	{ id: 'ns_b_us', enabled: true, name: 'B US', profile_id: 'sub_b', tag_prefix: '', include_regex: '^US$', exclude_regex: '' },
+	{ id: 'ns_a_all', enabled: true, name: 'A All', profile_id: 'sub_a', tag_prefix: '', include_regex: '', exclude_regex: '' },
+	{ id: 'ns_b_hk', enabled: true, name: 'B HK', profile_id: 'sub_b', tag_prefix: '', include_regex: '^HK$', exclude_regex: '' }
+];
+let pd_a2 = cc.compose(uci_comp, { composer: pd_a2_comp, override_profile_docs: { sub_a: pd_sub_a, sub_b: pd_sub_b } });
+let pd_a2_m = pd_out_map(pd_a2);
+check(pd_a2.ok === true &&
+	pd_a2.summary.extracted_nodes == 4 &&
+	pd_a2_m['HK']?.server == '198.51.100.2' &&
+	pd_a2_m['US']?.detour == 'HK' &&
+	pd_a2_m['HK #2']?.server == '198.51.100.1' &&
+	pd_a2_m['US #2']?.detour == 'HK #2',
+	'same-bucket forward detour A2 prevents cross-subscription detour hijacking');
+
+// B: [ A-HK, B-US, B-HK, B-All ] — later B-All must NOT emit bogus US #2
+let pd_b_comp = cc.create_empty_composer();
+pd_b_comp.node_sets = [
+	{ id: 'ns_a_hk', enabled: true, name: 'A HK', profile_id: 'sub_a', tag_prefix: '', include_regex: '^HK$', exclude_regex: '' },
+	{ id: 'ns_b_us', enabled: true, name: 'B US', profile_id: 'sub_b', tag_prefix: '', include_regex: '^US$', exclude_regex: '' },
+	{ id: 'ns_b_hk', enabled: true, name: 'B HK', profile_id: 'sub_b', tag_prefix: '', include_regex: '^HK$', exclude_regex: '' },
+	{ id: 'ns_b_all', enabled: true, name: 'B All', profile_id: 'sub_b', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
+let pd_b = cc.compose(uci_comp, { composer: pd_b_comp, override_profile_docs: { sub_a: pd_sub_a, sub_b: pd_sub_b } });
+let pd_b_m = pd_out_map(pd_b);
+check(pd_b.ok === true &&
+	pd_b.summary.extracted_nodes == 3 &&
+	pd_b_m['HK']?.server == '198.51.100.1' &&
+	pd_b_m['HK #2']?.server == '198.51.100.2' &&
+	pd_b_m['US']?.detour == 'HK #2' &&
+	!exists(pd_b_m, 'US #2'),
+	'same-bucket forward detour B avoids bogus US #2 duplicate when later full set matches');
+
 let dup_inside_doc = [
 	{ type: 'shadowsocks', tag: 'Same-Node', server: '198.51.100.5', server_port: 8388, method: 'aes-128-gcm', password: 'p5' },
 	{ type: 'shadowsocks', tag: 'Same-Node', server: '198.51.100.5', server_port: 8388, method: 'aes-128-gcm', password: 'p5' }

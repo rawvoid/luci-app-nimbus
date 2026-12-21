@@ -933,7 +933,7 @@ function tag_entry_matches_fp(entry, fp) {
 	return (type(entry) == 'object' && entry.reserved === false && entry.fp === fp);
 }
 
-function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
+function extract_source_nodes(doc, source_cfg, existing_tags_map) {
 	let raw_arr = null;
 	if (type(doc) == 'array')
 		raw_arr = doc;
@@ -943,7 +943,6 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 		return fail(common.ERR_VALIDATE_FAILED, 'source document must be a JSON array of outbounds or an object with outbounds array');
 
 	let src = (type(source_cfg) == 'object') ? source_cfg : {};
-	let options = opts || {};
 	let tag_prefix = (type(src.tag_prefix) == 'string') ? src.tag_prefix : '';
 	let exclude_types = (type(src.exclude_types) == 'array') ? src.exclude_types : DEFAULT_EXCLUDE_TYPES;
 	let strip_fields = (type(src.strip_fields) == 'array') ? src.strip_fields : DEFAULT_STRIP_FIELDS;
@@ -958,15 +957,14 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 		return re_exc;
 
 	let tags_map = (type(existing_tags_map) == 'object') ? existing_tags_map : {};
-	let profile_tag_map = (type(options.profile_tag_map) == 'object') ? options.profile_tag_map : null;
-	let peer_orig_tags = (type(options.peer_orig_tags) == 'object') ? options.peer_orig_tags : null;
 	let tag_map = {};
 	let staged = [];
 	let staged_orig_set = {};
 	let total_raw = length(raw_arr);
 	let filtered_out = 0;
 
-	for (let item in raw_arr) {
+	for (let raw_i = 0; raw_i < total_raw; raw_i++) {
+		let item = raw_arr[raw_i];
 		if (type(item) != 'object' ||
 			type(item.type) != 'string' || length(trim(item.type)) == 0 ||
 			type(item.tag) != 'string' || length(trim(item.tag)) == 0) {
@@ -1000,6 +998,7 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 		delete node.tag;
 		staged_orig_set[original_tag] = true;
 		push(staged, {
+			raw_idx: raw_i,
 			original_tag: original_tag,
 			base_tag: tag_prefix + original_tag,
 			raw_detour: (type(node.detour) == 'string') ? node.detour : null,
@@ -1043,23 +1042,14 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 
 	let results = [];
 	let warnings = [];
-	let pending_detours = [];
 
 	for (let idx in proc_order) {
 		let entry = staged[idx];
 		let node = entry.node;
-		let peer_pending = false;
+		let warn_msg = null;
 
-		if (entry.raw_detour != null) {
-			if (exists(tag_map, entry.raw_detour)) {
-				node.detour = tag_map[entry.raw_detour];
-			} else if (profile_tag_map && exists(profile_tag_map, entry.raw_detour)) {
-				node.detour = profile_tag_map[entry.raw_detour];
-			} else if (peer_orig_tags && exists(peer_orig_tags, entry.raw_detour)) {
-				node.detour = tag_prefix + entry.raw_detour;
-				peer_pending = true;
-			}
-		}
+		if (entry.raw_detour != null && exists(tag_map, entry.raw_detour))
+			node.detour = tag_map[entry.raw_detour];
 
 		let fp = canonical_json(node);
 		let base_tag = entry.base_tag;
@@ -1082,7 +1072,8 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 				}
 				if (!reused) {
 					final_tag = sprintf('%s #%d', base_tag, seq);
-					push(warnings, sprintf('duplicate outbound tag "%s" renamed to "%s"', base_tag, final_tag));
+					warn_msg = sprintf('duplicate outbound tag "%s" renamed to "%s"', base_tag, final_tag);
+					push(warnings, warn_msg);
 				}
 			}
 		}
@@ -1092,16 +1083,13 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 
 		if (!exists(tag_map, entry.original_tag))
 			tag_map[entry.original_tag] = final_tag;
-		if (profile_tag_map && !exists(profile_tag_map, entry.original_tag))
-			profile_tag_map[entry.original_tag] = final_tag;
 
 		node.tag = final_tag;
-		if (!reused && peer_pending)
-			push(pending_detours, { node: node, raw_detour: entry.raw_detour });
-
 		results[idx] = {
+			raw_idx: entry.raw_idx,
 			reused: reused,
 			node: node,
+			warning: warn_msg,
 			meta: {
 				original_tag: entry.original_tag,
 				tag: final_tag,
@@ -1114,6 +1102,7 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 
 	let nodes = [];
 	let meta_nodes = [];
+	let item_results = [];
 	let seen_meta_tags = {};
 	for (let i = 0; i < length(staged); i++) {
 		let r = results[i];
@@ -1125,13 +1114,14 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map, opts) {
 			seen_meta_tags[r.meta.tag] = true;
 			push(meta_nodes, r.meta);
 		}
+		push(item_results, { raw_idx: r.raw_idx, meta: r.meta, warning: r.warning });
 	}
 
 	return {
 		ok: true,
 		nodes: nodes,
 		meta_nodes: meta_nodes,
-		pending_detours: pending_detours,
+		item_results: item_results,
 		total_raw: total_raw,
 		filtered_out: filtered_out,
 		warnings: warnings
@@ -1307,32 +1297,6 @@ function get_nested_bucket(root, k1, k2, k3) {
 	return root[k1][k2][k3];
 }
 
-function collect_matching_orig_tags(doc, ns, dest) {
-	let raw_arr = (type(doc) == 'array')
-		? doc
-		: ((type(doc) == 'object' && type(doc.outbounds) == 'array') ? doc.outbounds : null);
-	if (!raw_arr)
-		return;
-	let exclude_types = (type(ns.exclude_types) == 'array') ? ns.exclude_types : DEFAULT_EXCLUDE_TYPES;
-	let re_inc = compile_regex(ns.include_regex ?? '', 'node_set.include_regex');
-	let re_exc = compile_regex(ns.exclude_regex ?? '', 'node_set.exclude_regex');
-	if (is_regex_err(re_inc) || is_regex_err(re_exc))
-		return;
-	for (let item in raw_arr) {
-		if (type(item) != 'object' ||
-			type(item.type) != 'string' || length(trim(item.type)) == 0 ||
-			type(item.tag) != 'string' || length(trim(item.tag)) == 0)
-			continue;
-		if (index(exclude_types, item.type) >= 0)
-			continue;
-		if (re_inc && !match(item.tag, re_inc))
-			continue;
-		if (re_exc && match(item.tag, re_exc))
-			continue;
-		dest[item.tag] = true;
-	}
-}
-
 function extract_composer_node_sets(uci_cfg, comp, options) {
 	let existing_tags_map = {};
 	for (let g in comp.outbound_groups) {
@@ -1351,9 +1315,6 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 
 	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
 	let doc_cache = {};
-	let profile_tag_maps = {};
-	let peer_orig_maps = {};
-	let bucket_counts = {};
 	let warnings = [];
 	let per_set_warnings = {};
 	let enabled_set_ids = [];
@@ -1361,31 +1322,27 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 	let per_set_nodes = {};
 	let per_set_counts = {};
 	let all_extracted_nodes = [];
-	let pending_detours = [];
+	let buckets = {};
 
-	// Pre-populate peer_orig_tags only for (profile_id, tag_prefix, transform) buckets with >= 2 enabled sets
+	let bucket_key = (ns) => {
+		let pid = ns.profile_id;
+		let pfx = ns.tag_prefix || '';
+		let tf = canonical_json({ s: ns.strip_fields || DEFAULT_STRIP_FIELDS, o: ns.node_override || {} });
+		return get_nested_bucket(buckets, pid, pfx, tf);
+	};
+
+	// Group enabled sets sharing (profile_id, tag_prefix, transform) so intra-profile detour targets
+	// settle their final tags and fingerprints before any dependent node is registered globally.
 	for (let ns in comp.node_sets) {
 		node_set_lookup[ns.id] = ns;
 		if (ns.enabled !== true || !exists(profile_lookup, ns.profile_id))
 			continue;
-		let pid = ns.profile_id;
-		let pfx = ns.tag_prefix || '';
-		let tf = canonical_json({ s: ns.strip_fields || DEFAULT_STRIP_FIELDS, o: ns.node_override || {} });
-		let bc = get_nested_bucket(bucket_counts, pid, pfx, tf);
-		bc.count = (bc.count || 0) + 1;
-	}
-	for (let ns in comp.node_sets) {
-		if (ns.enabled !== true || !exists(profile_lookup, ns.profile_id))
-			continue;
-		let pid = ns.profile_id;
-		let pfx = ns.tag_prefix || '';
-		let tf = canonical_json({ s: ns.strip_fields || DEFAULT_STRIP_FIELDS, o: ns.node_override || {} });
-		if ((bucket_counts[pid]?.[pfx]?.[tf]?.count || 0) < 2)
-			continue;
-		if (!exists(doc_cache, pid))
-			doc_cache[pid] = load_source_doc(pid, profile_lookup[pid], options, profiles_dir);
-		if (doc_cache[pid] != null)
-			collect_matching_orig_tags(doc_cache[pid], ns, get_nested_bucket(peer_orig_maps, pid, pfx, tf));
+		let b = bucket_key(ns);
+		if (!b.sets) {
+			b.sets = [];
+			b.done = false;
+		}
+		push(b.sets, ns);
 	}
 
 	for (let ns in comp.node_sets) {
@@ -1393,7 +1350,8 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 			continue;
 
 		push(enabled_set_ids, ns.id);
-		per_set_warnings[ns.id] = [];
+		if (!exists(per_set_warnings, ns.id))
+			per_set_warnings[ns.id] = [];
 
 		let pid = ns.profile_id;
 		let sec = profile_lookup[pid];
@@ -1418,41 +1376,106 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 			continue;
 		}
 
-		let pfx = ns.tag_prefix || '';
-		let tf = canonical_json({ s: ns.strip_fields || DEFAULT_STRIP_FIELDS, o: ns.node_override || {} });
-		let ptm = get_nested_bucket(profile_tag_maps, pid, pfx, tf);
-		let peer_orig = peer_orig_maps[pid]?.[pfx]?.[tf] || null;
+		let b = bucket_key(ns);
+		if (length(b.sets) < 2) {
+			let ext = extract_source_nodes(doc, ns, existing_tags_map);
+			if (!ext.ok)
+				return fail(ext.code, ext.error, { warnings: warnings });
 
-		let ext = extract_source_nodes(doc, ns, existing_tags_map, {
-			profile_tag_map: ptm,
-			peer_orig_tags: peer_orig
-		});
-		if (!ext.ok)
-			return fail(ext.code, ext.error, { warnings: warnings });
+			for (let w in ext.warnings) {
+				push(warnings, w);
+				push(per_set_warnings[ns.id], w);
+			}
+			per_set_nodes[ns.id] = ext.meta_nodes;
+			per_set_counts[ns.id] = length(ext.meta_nodes);
+			for (let n in ext.nodes)
+				push(all_extracted_nodes, n);
+		} else if (!b.done) {
+			b.done = true;
+			let raw_arr = (type(doc) == 'array')
+				? doc
+				: ((type(doc) == 'object' && type(doc.outbounds) == 'array') ? doc.outbounds : null);
+			if (!raw_arr)
+				return fail(common.ERR_VALIDATE_FAILED, 'source document must be a JSON array of outbounds or an object with outbounds array', { warnings: warnings });
 
-		for (let w in ext.warnings) {
-			push(warnings, w);
-			push(per_set_warnings[ns.id], w);
+			let compiled = [];
+			for (let bns in b.sets) {
+				let re_inc = compile_regex(bns.include_regex ?? '', 'node_set.include_regex');
+				if (is_regex_err(re_inc))
+					return fail(re_inc.code, re_inc.error, { warnings: warnings });
+				let re_exc = compile_regex(bns.exclude_regex ?? '', 'node_set.exclude_regex');
+				if (is_regex_err(re_exc))
+					return fail(re_exc.code, re_exc.error, { warnings: warnings });
+				if (!exists(per_set_warnings, bns.id))
+					per_set_warnings[bns.id] = [];
+				per_set_nodes[bns.id] = [];
+				push(compiled, {
+					ns: bns,
+					exclude_types: (type(bns.exclude_types) == 'array') ? bns.exclude_types : DEFAULT_EXCLUDE_TYPES,
+					re_inc: re_inc,
+					re_exc: re_exc
+				});
+			}
+
+			let union_items = [];
+			let union_matches = [];
+			for (let item in raw_arr) {
+				if (type(item) != 'object' ||
+					type(item.type) != 'string' || length(trim(item.type)) == 0 ||
+					type(item.tag) != 'string' || length(trim(item.tag)) == 0)
+					continue;
+				let matched_ids = [];
+				for (let c in compiled) {
+					if (index(c.exclude_types, item.type) >= 0)
+						continue;
+					if (c.re_inc && !match(item.tag, c.re_inc))
+						continue;
+					if (c.re_exc && match(item.tag, c.re_exc))
+						continue;
+					push(matched_ids, c.ns.id);
+				}
+				if (length(matched_ids) > 0) {
+					push(union_items, item);
+					push(union_matches, matched_ids);
+				}
+			}
+
+			let ext = extract_source_nodes(union_items, {
+				tag_prefix: ns.tag_prefix || '',
+				exclude_types: [],
+				strip_fields: ns.strip_fields || DEFAULT_STRIP_FIELDS,
+				node_override: ns.node_override || {}
+			}, existing_tags_map);
+			if (!ext.ok)
+				return fail(ext.code, ext.error, { warnings: warnings });
+
+			let seen_per_set = {};
+			for (let ir in ext.item_results) {
+				let mids = union_matches[ir.raw_idx];
+				if (ir.warning != null) {
+					push(warnings, ir.warning);
+					push(per_set_warnings[mids[0]], ir.warning);
+				}
+				for (let mid in mids) {
+					if (!exists(seen_per_set, mid))
+						seen_per_set[mid] = {};
+					if (!exists(seen_per_set[mid], ir.meta.tag)) {
+						seen_per_set[mid][ir.meta.tag] = true;
+						push(per_set_nodes[mid], ir.meta);
+					}
+				}
+			}
+			for (let bns in b.sets)
+				per_set_counts[bns.id] = length(per_set_nodes[bns.id]);
+			for (let n in ext.nodes)
+				push(all_extracted_nodes, n);
 		}
 
-		for (let pd in (ext.pending_detours || []))
-			push(pending_detours, { node: pd.node, raw_detour: pd.raw_detour, ptm: ptm });
-
-		per_set_nodes[ns.id] = ext.meta_nodes;
-		per_set_counts[ns.id] = length(ext.meta_nodes);
-		if (length(ext.meta_nodes) == 0) {
+		if (per_set_counts[ns.id] == 0) {
 			let msg = sprintf('node set "%s" matched 0 nodes from profile "%s"', ns.name || ns.id, pid);
 			push(warnings, msg);
 			push(per_set_warnings[ns.id], msg);
 		}
-		for (let n in ext.nodes)
-			push(all_extracted_nodes, n);
-	}
-
-	// Finalize cross-set peer detours if the target node was renamed on collision
-	for (let pd in pending_detours) {
-		if (exists(pd.ptm, pd.raw_detour) && pd.ptm[pd.raw_detour] != pd.node.detour)
-			pd.node.detour = pd.ptm[pd.raw_detour];
 	}
 
 	return {

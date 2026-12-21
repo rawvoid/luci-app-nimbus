@@ -942,6 +942,12 @@ function renderWorkspace(opts) {
 		return used;
 	}
 
+	var RULE_NON_MATCH_KEYS = [
+		'invert', 'rcode', 'answer', 'ns', 'extra',
+		'method', 'no_drop', 'disable_cache', 'rewrite_ttl',
+		'client_subnet', 'strategy', 'override_address', 'override_port'
+	];
+
 	function hasEmptyRuleCondition(cfg) {
 		if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg))
 			return true;
@@ -950,7 +956,9 @@ function renderWorkspace(opts) {
 				return hasEmptyRuleCondition(sub);
 			});
 		}
-		return Object.keys(cfg).length === 0;
+		return !Object.keys(cfg).some(function(k) {
+			return RULE_NON_MATCH_KEYS.indexOf(k) < 0;
+		});
 	}
 
 	function renderRuleMatchSummary(rule) {
@@ -1139,15 +1147,23 @@ function renderWorkspace(opts) {
 
 	function buildNodesProbePayload(srcDraft) {
 		var d = srcDraft || draft;
-		return {
+		var payload = {
 			schema_version: 1,
 			node_sets: d.node_sets,
 			outbound_groups: d.outbound_groups,
 			outbounds: d.outbounds
 		};
+		if (d.override && Array.isArray(d.override.endpoints) && d.override.endpoints.length > 0)
+			payload.override = { endpoints: d.override.endpoints };
+		return payload;
 	}
 
 	function getNodeCountKey() {
+		var epTags = (draft.override && Array.isArray(draft.override.endpoints))
+			? draft.override.endpoints.map(function(ep) {
+				return (ep && typeof ep === 'object' && typeof ep.tag === 'string') ? ep.tag : '';
+			})
+			: [];
 		return JSON.stringify({
 			ns: draft.node_sets,
 			grp: draft.outbound_groups.map(function(g) {
@@ -1156,6 +1172,7 @@ function renderWorkspace(opts) {
 			out: draft.outbounds.map(function(o) {
 				return [ o.id, o.enabled !== false, o.type, o.tag ];
 			}),
+			ep: epTags,
 			prof: profiles.map(function(p) {
 				return [ p.id, Boolean(p.exists), p.filename || '', p.mtime || 0, p.size_bytes || 0 ];
 			})
@@ -3243,8 +3260,8 @@ function renderWorkspace(opts) {
 					return;
 				}
 				var act = actionCombo.getValue();
-				if (!isLogical && Object.keys(merged.value).length === 0 &&
-					[ 'route', 'bypass', 'reject', 'predefined', 'evaluate', 'respond' ].indexOf(act) >= 0) {
+				if ((!act || [ 'route', 'bypass', 'reject', 'predefined', 'evaluate', 'respond' ].indexOf(act) >= 0) &&
+					hasEmptyRuleCondition(merged.value)) {
 					showModalError(_('Add at least one match condition for this action. Use Final routing for catch-all traffic.'));
 					return;
 				}

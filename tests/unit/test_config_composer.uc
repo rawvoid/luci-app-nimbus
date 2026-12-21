@@ -1362,6 +1362,28 @@ check(pd_b.ok === true &&
 	!exists(pd_b_m, 'US #2'),
 	'same-bucket forward detour B avoids bogus US #2 duplicate when later full set matches');
 
+// Regression: override.endpoints[].tag is reserved against colliding subscription node tags
+let ep_comp = cc.create_empty_composer();
+ep_comp.node_sets = [
+	{ id: 'ns_ep', enabled: true, name: 'EP Sub', profile_id: 'sub_a', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
+ep_comp.override = {
+	endpoints: [
+		{ type: 'wireguard', tag: 'wg0', address: [ '10.0.0.2/32' ], private_key: 'test' }
+	]
+};
+let ep_res = cc.compose(uci_comp, {
+	composer: ep_comp,
+	override_profile_docs: {
+		sub_a: [ { type: 'shadowsocks', tag: 'wg0', server: '198.51.100.7', server_port: 8388, method: 'aes-128-gcm', password: 'pw' } ]
+	}
+});
+let ep_tags = [];
+for (let o in (ep_res.config?.outbounds || []))
+	push(ep_tags, o.tag);
+check(ep_res.ok === true && index(ep_tags, 'wg0 #2') >= 0 && index(ep_tags, 'wg0') < 0,
+	'override.endpoints tag wg0 is reserved so colliding subscription node is renamed to wg0 #2');
+
 let dup_inside_doc = [
 	{ type: 'shadowsocks', tag: 'Same-Node', server: '198.51.100.5', server_port: 8388, method: 'aes-128-gcm', password: 'p5' },
 	{ type: 'shadowsocks', tag: 'Same-Node', server: '198.51.100.5', server_port: 8388, method: 'aes-128-gcm', password: 'p5' }

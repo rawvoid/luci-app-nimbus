@@ -347,7 +347,9 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 		active_profile: g.active_profile || '',
 		active_kind: active_kind,
 		active_name: active_target.ok ? active_target.name : '',
-		composer: (active_kind == 'composer') ? (bctx.composer ?? prev?.composer ?? null) : null,
+		composer: (active_kind == 'composer')
+			? (bctx.composer ?? ((prev?.active_profile == (g.active_profile || '')) ? (prev?.composer ?? null) : null))
+			: null,
 		config_hash: config_hash || null,
 		core: {
 			bin_path: cbin,
@@ -493,7 +495,9 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		active_profile: uci_cfg?.global?.active_profile || '',
 		active_kind: active_kind,
 		active_name: active_target.ok ? active_target.name : '',
-		composer: (active_kind == 'composer') ? (bctx?.composer ?? old_state?.composer ?? null) : null,
+		composer: (active_kind == 'composer')
+			? (bctx?.composer ?? ((old_state?.active_profile == (uci_cfg?.global?.active_profile || '')) ? (old_state?.composer ?? null) : null))
+			: null,
 		core: next_core,
 		effective: next_effective,
 		apis: next_apis,
@@ -1030,7 +1034,9 @@ function cmd_stop(paths) {
 			active_profile: uci_cfg?.global?.active_profile || '',
 			active_kind: active_kind,
 			active_name: active_target.ok ? active_target.name : '',
-			composer: (active_kind == 'composer') ? (old_state?.composer ?? null) : null,
+			composer: (active_kind == 'composer' && old_state?.active_profile == (uci_cfg?.global?.active_profile || ''))
+				? (old_state?.composer ?? null)
+				: null,
 			effective: stopped_effective,
 			access: default_access_summary(uci_cfg, old_state.access),
 			dom_rule_sigs: {},

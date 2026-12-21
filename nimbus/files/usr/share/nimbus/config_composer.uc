@@ -1307,6 +1307,12 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 		if (o.enabled)
 			existing_tags_map[o.tag] = { reserved: true };
 	}
+	if (type(comp.override?.endpoints) == 'array') {
+		for (let ep in comp.override.endpoints) {
+			if (type(ep) == 'object' && type(ep.tag) == 'string' && length(trim(ep.tag)) > 0)
+				existing_tags_map[ep.tag] = { reserved: true };
+		}
+	}
 
 	let ordered_profiles = get_ordered_profiles(uci_cfg);
 	let profile_lookup = {};

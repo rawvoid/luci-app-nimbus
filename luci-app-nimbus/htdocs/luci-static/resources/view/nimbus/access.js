@@ -198,7 +198,6 @@ return view.extend({
 					return;
 				}
 				statusData = res;
-				policyDraft = {};
 				renderAll();
 			}).catch(function(err) {
 				nimbusApi.notifyError(err);

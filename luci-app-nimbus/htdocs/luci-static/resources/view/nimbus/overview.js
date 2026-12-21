@@ -12,7 +12,7 @@ function renderStateBadge(state) {
 	case 'preparing':
 		return E('span', { 'class': 'label notice' }, _('Preparing'));
 	case 'waiting':
-		return E('span', { 'class': 'label notice' }, _('Waiting for Upstream DNS'));
+		return E('span', { 'class': 'label notice' }, _('Waiting DNS'));
 	case 'lockdown':
 		return E('span', { 'class': 'label warning' }, _('Lockdown'));
 	default:
@@ -96,7 +96,7 @@ function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 					secretInput,
 					E('button', {
 						'type': 'button',
-						'class': 'btn cbi-button',
+						'class': 'btn cbi-button cbi-button-neutral',
 						'click': function(ev) {
 							masked = !masked;
 							secretInput.type = masked ? 'password' : 'text';
@@ -128,7 +128,7 @@ function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 		E('div', { 'class': 'right' }, [
 			E('button', {
 				'type': 'button',
-				'class': 'btn cbi-button',
+				'class': 'btn cbi-button cbi-button-neutral',
 				'click': ui.hideModal
 			}, _('Close'))
 		])
@@ -697,7 +697,7 @@ return view.extend({
 			if (apiInfo.loopback_only)
 				flags.push(E('span', { 'class': 'label notice' }, _('Loopback Only')));
 			if (apiInfo.no_secret)
-				flags.push(E('span', { 'class': 'label notice' }, _('No Secret Configured')));
+				flags.push(E('span', { 'class': 'label notice' }, _('No Secret')));
 			if (apiInfo.has_secret)
 				flags.push(E('span', { 'class': 'label success' }, _('Secret Protected')));
 

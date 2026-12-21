@@ -221,15 +221,21 @@ function renderCountPill(text, opts) {
 	return E('span', spanAttrs, label);
 }
 
-function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, rows) {
-	var textarea = E('textarea', {
+function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, rows, textareaId, snippetSelectId) {
+	var taAttrs = {
 		'class': 'cbi-input-textarea',
 		'rows': String(rows || 10),
 		'spellcheck': 'false',
 		'style': 'width:100%;font-family:monospace;resize:vertical;'
-	}, snippets.prettyJson(initialObj));
+	};
+	if (textareaId)
+		taAttrs['id'] = textareaId;
+	var textarea = E('textarea', taAttrs, snippets.prettyJson(initialObj));
 
-	var snipSelect = E('select', { 'class': 'cbi-input-select' }, [
+	var snipAttrs = { 'class': 'cbi-input-select' };
+	if (snippetSelectId)
+		snipAttrs['id'] = snippetSelectId;
+	var snipSelect = E('select', snipAttrs, [
 		E('option', { 'value': '' }, _('-- Select Snippet --'))
 	].concat((snippetList || []).map(function(s) {
 		return E('option', { 'value': s.id }, s.label);
@@ -258,7 +264,7 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 
 	var formatBtn = E('button', {
 		'type': 'button',
-		'class': 'btn cbi-button',
+		'class': 'btn cbi-button cbi-button-neutral',
 		'click': function() {
 			var parsed = snippets.parseJsonObject(textarea.value);
 			if (!parsed.ok) {
@@ -272,18 +278,22 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 		}
 	}, _('Format JSON'));
 
+	var quickFillRow = E('div', { 'class': 'cbi-value' }, [
+		E('label', { 'class': 'cbi-value-title', 'for': snippetSelectId || null }, _('Quick Fill')),
+		E('div', { 'class': 'cbi-value-field' }, E('div', {}, E('div', { 'class': 'control-group' }, [
+			snipSelect,
+			applyBtn
+		])))
+	]);
+
 	var wrapper = [
 		textarea,
-		E('br'),
-		E('div', { 'class': 'control-group' }, [
-			snipSelect,
-			applyBtn,
-			formatBtn
-		])
+		E('div', {}, formatBtn)
 	];
 
 	return {
 		el: wrapper,
+		quickFillRow: quickFillRow,
 		textarea: textarea,
 		parse: function() {
 			return snippets.parseJsonObject(textarea.value);
@@ -373,7 +383,7 @@ function showComposerPreviewModal(title, previewArgs) {
 		E('div', { 'class': 'right' }, [
 			copyBtn,
 			' ',
-			E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Close'))
 		])
 	], 'cbi-modal');
 
@@ -389,9 +399,13 @@ function showComposerPreviewModal(title, previewArgs) {
 
 		var statusBadge;
 		if (res.checked) {
-			statusBadge = res.check_ok
-				? E('span', { 'class': 'label success' }, _('sing-box check: Passed'))
-				: E('span', { 'class': 'label warning' }, _('sing-box check: Failed'));
+			statusBadge = [
+				E('span', {}, _('sing-box check:')),
+				' ',
+				res.check_ok
+					? E('span', { 'class': 'label success' }, _('Passed'))
+					: E('span', { 'class': 'label warning' }, _('Failed'))
+			];
 		} else {
 			statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
 		}
@@ -442,11 +456,10 @@ function showComposerPreviewModal(title, previewArgs) {
 		]);
 
 		var blocks = [
-			E('p', {}, [
-				statusBadge,
+			E('p', {}, (Array.isArray(statusBadge) ? statusBadge : [ statusBadge ]).concat([
 				' ',
 				summaryLine
-			])
+			]))
 		];
 
 		if (res.checked && !res.check_ok && res.check_error) {
@@ -505,12 +518,16 @@ function renderWorkspace(opts) {
 	var busy = false;
 	var destroyed = false;
 	var unloadAttached = false;
-	var activeTab = 'outbounds';
+	var VALID_TABS = [ 'outbounds', 'inbounds', 'dns', 'route', 'rule_sets', 'override' ];
+	var activeTab = (options.initialTab && VALID_TABS.indexOf(options.initialTab) >= 0) ? options.initialTab : 'outbounds';
+	if (typeof options.onTabChange === 'function')
+		options.onTabChange(activeTab);
 
 	var overrideText = snippets.prettyJson(draft.override);
 	var overrideError = null;
 
 	var nameInput = E('input', {
+		'id': 'nimbus-composer-name',
 		'type': 'text',
 		'class': 'cbi-input-text',
 		'value': composerName,
@@ -519,7 +536,7 @@ function renderWorkspace(opts) {
 	var filenameCode = E('code', {}, composerFilename || '-');
 	var headerMetaEl = E('div', { 'class': 'cbi-section-node' }, [
 		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Configuration Name')),
+			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-composer-name' }, _('Configuration Name')),
 			E('div', { 'class': 'cbi-value-field' }, [
 				nameInput,
 				E('div', { 'class': 'cbi-value-description' }, [
@@ -530,7 +547,7 @@ function renderWorkspace(opts) {
 			])
 		])
 	]);
-	var headerDescrEl = E('div', { 'class': 'cbi-section-descr' });
+	var headerDescrEl = E('p', {});
 	var headerActionsEl = E('div', { 'class': 'cbi-section-create' });
 	var headerErrBox = nimbusApi.createErrBox();
 
@@ -1658,7 +1675,7 @@ function renderWorkspace(opts) {
 			E('div', { 'class': 'right' }, [
 				E('button', {
 					'type': 'button',
-					'class': 'btn cbi-button',
+					'class': 'btn cbi-button cbi-button-neutral',
 					'click': function() {
 						cancelled = true;
 						ui.hideModal();
@@ -1676,11 +1693,11 @@ function renderWorkspace(opts) {
 		var stats = computeStats();
 		var statusBadge;
 		if (dirty)
-			statusBadge = E('span', { 'class': 'label notice' }, _('Unsaved Changes'));
+			statusBadge = E('span', { 'class': 'label warning' }, _('Unsaved Changes'));
 		else if (!savedExists)
 			statusBadge = E('em', {}, _('Not Saved Yet'));
 		else
-			statusBadge = E('span', { 'class': 'label' }, _('Synced'));
+			statusBadge = E('span', { 'class': 'label notice' }, _('Synced'));
 
 		var statsText = _('%d node sets · %d groups · %d standalone outbounds · %d rules').format(
 			stats.nodeSets,
@@ -1691,7 +1708,7 @@ function renderWorkspace(opts) {
 
 		var metaItems = [];
 		if (isActive)
-			metaItems.push(E('span', { 'class': 'label' }, _('Active')), ' ');
+			metaItems.push(E('span', { 'class': 'label success' }, _('Active')), ' ');
 		metaItems.push(statusBadge, ' ', E('span', {}, statsText));
 		if (savedExists && savedMtime)
 			metaItems.push(' · ', E('span', {}, _('Saved: %s').format(nimbusApi.formatTimestamp(savedMtime))));
@@ -1704,18 +1721,19 @@ function renderWorkspace(opts) {
 		if (typeof options.onBack === 'function') {
 			actionBtns.push(E('button', {
 				'type': 'button',
-				'class': 'btn cbi-button cbi-button-action',
+				'class': 'btn cbi-button cbi-button-neutral',
 				'disabled': busy ? 'disabled' : null,
 				'click': function() { options.onBack(); }
-			}, _('Back to Configurations')));
+			}, _('Back to Configurations')), ' ');
 		}
 		actionBtns.push(
 			E('button', {
 				'type': 'button',
-				'class': 'btn cbi-button',
+				'class': 'btn cbi-button cbi-button-neutral',
 				'disabled': busy ? 'disabled' : null,
 				'click': openPresetsImportModal
 			}, _('Presets & Import')),
+			' ',
 			E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-action',
@@ -1746,6 +1764,8 @@ function renderWorkspace(opts) {
 		if (activeTab === tabId)
 			return;
 		activeTab = tabId;
+		if (typeof options.onTabChange === 'function')
+			options.onTabChange(activeTab);
 		renderTabMenu();
 		renderActiveTab();
 	}
@@ -1821,7 +1841,7 @@ function renderWorkspace(opts) {
 		ui.showModal(_('Extracted Nodes: %s').format(ns.name || ns.id), [
 			contentBox,
 			E('div', { 'class': 'right' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
+				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Close'))
 			])
 		], 'cbi-modal');
 
@@ -1882,7 +1902,7 @@ function renderWorkspace(opts) {
 		ui.showModal(title, [
 			E('div', {}, blocks),
 			E('div', { 'class': 'right' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
+				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Close'))
 			])
 		], 'cbi-modal');
 	}
@@ -1936,6 +1956,7 @@ function renderWorkspace(opts) {
 
 		var enabledCb = E('input', { 'id': 'nimbus-ns-enabled', 'type': 'checkbox', 'checked': base.enabled ? 'checked' : null });
 		var nsNameInput = E('input', {
+			'id': 'nimbus-ns-name',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.name,
@@ -1959,6 +1980,7 @@ function renderWorkspace(opts) {
 		}
 
 		var profileSelect = E('select', {
+			'id': 'nimbus-ns-profile',
 			'class': 'cbi-input-select',
 			'change': function() {
 				var pid = profileSelect.value;
@@ -1973,36 +1995,42 @@ function renderWorkspace(opts) {
 		}, profOptions);
 
 		var incInput = E('input', {
+			'id': 'nimbus-ns-include',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.include_regex,
 			'placeholder': _('Optional include regex (e.g. HK|SG|JP)')
 		});
 		var excInput = E('input', {
+			'id': 'nimbus-ns-exclude',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.exclude_regex,
 			'placeholder': _('Optional exclude regex (e.g. Traffic|Expire)')
 		});
 		var prefixInput = E('input', {
+			'id': 'nimbus-ns-prefix',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.tag_prefix,
 			'placeholder': _('Optional prefix added to extracted tags')
 		});
 		var excTypesInput = E('input', {
+			'id': 'nimbus-ns-exclude-types',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.exclude_types.join(', '),
 			'placeholder': DEFAULT_EXCLUDE_TYPES.join(', ')
 		});
 		var stripInput = E('input', {
+			'id': 'nimbus-ns-strip-fields',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': base.strip_fields.join(', '),
 			'placeholder': DEFAULT_STRIP_FIELDS.join(', ')
 		});
 		var nodeOvTextarea = E('textarea', {
+			'id': 'nimbus-ns-override',
 			'class': 'cbi-input-textarea',
 			'rows': '5',
 			'spellcheck': 'false',
@@ -2111,7 +2139,7 @@ function renderWorkspace(opts) {
 
 		var nsFormatBtn = E('button', {
 			'type': 'button',
-			'class': 'btn cbi-button',
+			'class': 'btn cbi-button cbi-button-neutral',
 			'click': function() {
 				var res = snippets.parseJsonObject(nodeOvTextarea.value);
 				if (!res.ok) {
@@ -2133,26 +2161,26 @@ function renderWorkspace(opts) {
 						E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-ns-enabled' }) ]))
 					]),
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Name')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-name' }, _('Name')),
 						E('div', { 'class': 'cbi-value-field' }, nsNameInput)
 					]),
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Source Subscription')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-profile' }, _('Source Subscription')),
 						E('div', { 'class': 'cbi-value-field' }, profileSelect)
 					]),
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Include Regex')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-include' }, _('Include Regex')),
 						E('div', { 'class': 'cbi-value-field' }, [
 							incInput,
 							E('div', { 'class': 'cbi-value-description' }, _('POSIX ERE (case-insensitive) matched against original node tag.'))
 						])
 					]),
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Exclude Regex')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-exclude' }, _('Exclude Regex')),
 						E('div', { 'class': 'cbi-value-field' }, excInput)
 					]),
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Tag Prefix')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-prefix' }, _('Tag Prefix')),
 						E('div', { 'class': 'cbi-value-field' }, prefixInput)
 					])
 				]
@@ -2162,15 +2190,15 @@ function renderWorkspace(opts) {
 				label: hasCustomAdvanced ? ('%s *'.format(_('Advanced Extraction Options'))) : _('Advanced Extraction Options'),
 				content: [
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Exclude Types (CSV)')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-exclude-types' }, _('Exclude Types (CSV)')),
 						E('div', { 'class': 'cbi-value-field' }, excTypesInput)
 					]),
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Strip Fields (CSV)')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-strip-fields' }, _('Strip Fields (CSV)')),
 						E('div', { 'class': 'cbi-value-field' }, stripInput)
 					]),
 					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, _('Node Override (JSON)')),
+						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-override' }, _('Node Override JSON')),
 						E('div', { 'class': 'cbi-value-field' }, [
 							nodeOvTextarea,
 							E('div', {}, nsFormatBtn),
@@ -2193,7 +2221,7 @@ function renderWorkspace(opts) {
 				testResultBox,
 				E('div', { 'class': 'button-row' }, [
 					testBtn,
-					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 					saveBtn
 				])
 			],
@@ -2261,16 +2289,18 @@ function renderWorkspace(opts) {
 		var errBox = nimbusApi.createErrBox();
 		var enabledCb = E('input', { 'id': 'nimbus-grp-enabled', 'type': 'checkbox', 'checked': g.enabled !== false ? 'checked' : null });
 		var curType = (g.type === 'urltest') ? 'urltest' : 'selector';
-		var typeSelect = E('select', { 'class': 'cbi-input-select' }, snippets.GROUP_TYPES.map(function(t) {
+		var typeSelect = E('select', { 'id': 'nimbus-grp-type', 'class': 'cbi-input-select' }, snippets.GROUP_TYPES.map(function(t) {
 			return E('option', { 'value': t, 'selected': curType === t ? 'selected' : null }, t);
 		}));
 		var tagInput = E('input', {
+			'id': 'nimbus-grp-tag',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': g.tag || '',
 			'placeholder': _('Enter unique group tag')
 		});
 		var remarkInput = E('input', {
+			'id': 'nimbus-grp-remark',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': g.remark || '',
@@ -2278,6 +2308,7 @@ function renderWorkspace(opts) {
 		});
 
 		var explicitTextarea = E('textarea', {
+			'id': 'nimbus-grp-explicit',
 			'class': 'cbi-input-textarea',
 			'rows': '2',
 			'spellcheck': 'false',
@@ -2344,7 +2375,7 @@ function renderWorkspace(opts) {
 			? 'all'
 			: ((initialSpSelectedIds.length > 0 || invalidSpRefs.length > 0) ? 'selected' : 'none');
 
-		var spModeSelect = E('select', { 'class': 'cbi-input-select' }, [
+		var spModeSelect = E('select', { 'id': 'nimbus-grp-sp-mode', 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'all', 'selected': initialSpMode === 'all' ? 'selected' : null },
 				_('All proxy nodes (%d)').format(standaloneProxyCount)),
 			E('option', { 'value': 'selected', 'selected': initialSpMode === 'selected' ? 'selected' : null },
@@ -2438,7 +2469,7 @@ function renderWorkspace(opts) {
 			? _('All enabled (%d nodes)').format(nodeCounts.totalSubNodes)
 			: _('All enabled');
 
-		var nsModeSelect = E('select', { 'class': 'cbi-input-select' }, [
+		var nsModeSelect = E('select', { 'id': 'nimbus-grp-ns-mode', 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'all', 'selected': initialNsMode === 'all' ? 'selected' : null }, allSetsLabel),
 			E('option', { 'value': 'selected', 'selected': initialNsMode === 'selected' ? 'selected' : null }, _('Selected node sets')),
 			E('option', { 'value': 'none', 'selected': initialNsMode === 'none' ? 'selected' : null }, _('Do not include'))
@@ -2532,7 +2563,9 @@ function renderWorkspace(opts) {
 				ta.value = snippets.prettyJson(resolveSnippetTags(snip.config || {}));
 			},
 			errBox,
-			8
+			8,
+			'nimbus-grp-config',
+			'nimbus-grp-snippet'
 		);
 
 		var saveBtn = E('button', {
@@ -2583,24 +2616,25 @@ function renderWorkspace(opts) {
 		ui.showModal(isEdit ? _('Edit Outbound Group: %s').format(g.tag || g.id) : _('Add Outbound Group'), [
 			errBox.el,
 			E('div', { 'class': 'cbi-section-node' }, [
+				jsonEditor.quickFillRow,
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-enabled' }, _('Enabled')),
 					E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-grp-enabled' }) ]))
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Type')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-type' }, _('Type')),
 					E('div', { 'class': 'cbi-value-field' }, typeSelect)
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Tag')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-tag' }, _('Tag')),
 					E('div', { 'class': 'cbi-value-field' }, tagInput)
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Remark')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-remark' }, _('Remark')),
 					E('div', { 'class': 'cbi-value-field' }, remarkInput)
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Explicit Outbounds')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-explicit' }, _('Explicit Outbounds')),
 					E('div', { 'class': 'cbi-value-field' }, [
 						explicitTextarea,
 						E('br'),
@@ -2609,7 +2643,7 @@ function renderWorkspace(opts) {
 					])
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Standalone Outbounds')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-sp-mode' }, _('Standalone Outbounds')),
 					E('div', { 'class': 'cbi-value-field' }, [
 						spModeSelect,
 						E('div', { 'class': 'cbi-value-description' },
@@ -2618,7 +2652,7 @@ function renderWorkspace(opts) {
 				]),
 				selectedSpRow,
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Subscription Node Sets')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-ns-mode' }, _('Subscription Node Sets')),
 					E('div', { 'class': 'cbi-value-field' }, [
 						nsModeSelect,
 						E('div', { 'class': 'cbi-value-description' },
@@ -2627,12 +2661,12 @@ function renderWorkspace(opts) {
 				]),
 				selectedNodeSetsRow,
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Config JSON')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-config' }, _('Config JSON')),
 					E('div', { 'class': 'cbi-value-field' }, jsonEditor.el)
 				])
 			]),
 			E('div', { 'class': 'right' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 				' ',
 				saveBtn
 			])
@@ -2670,12 +2704,14 @@ function renderWorkspace(opts) {
 			? snippets.createComboInput(item.format || '', cfg.formatSuggestions, null)
 			: null;
 		var tagInput = E('input', {
+			'id': 'nimbus-item-tag',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': item.tag || '',
 			'placeholder': cfg.tagPlaceholder || ''
 		});
 		var remarkInput = E('input', {
+			'id': 'nimbus-item-remark',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': item.remark || '',
@@ -2750,7 +2786,9 @@ function renderWorkspace(opts) {
 				ta.value = snippets.prettyJson(resolveSnippetTags(snip.config || {}));
 			},
 			errBox,
-			10
+			10,
+			'nimbus-item-config',
+			'nimbus-item-snippet'
 		);
 
 		var saveBtn = E('button', {
@@ -2801,7 +2839,7 @@ function renderWorkspace(opts) {
 			}
 		}, _('Save'));
 
-		var formRows = [];
+		var formRows = [ jsonEditor.quickFillRow ];
 		if (hasEnabled) {
 			formRows.push(E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-enabled' }, _('Enabled')),
@@ -2816,15 +2854,15 @@ function renderWorkspace(opts) {
 			formRows.push(formatRow);
 		formRows.push(
 			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Tag')),
+				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-tag' }, _('Tag')),
 				E('div', { 'class': 'cbi-value-field' }, tagInput)
 			]),
 			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Remark')),
+				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-remark' }, _('Remark')),
 				E('div', { 'class': 'cbi-value-field' }, remarkInput)
 			]),
 			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Config JSON')),
+				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-config' }, _('Config JSON')),
 				E('div', { 'class': 'cbi-value-field' }, jsonEditor.el)
 			])
 		);
@@ -2836,7 +2874,7 @@ function renderWorkspace(opts) {
 			errBox.el,
 			E('div', { 'class': 'cbi-section-node' }, formRows),
 			E('div', { 'class': 'right' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 				' ',
 				saveBtn
 			])
@@ -2916,9 +2954,9 @@ function renderWorkspace(opts) {
 		var fieldCtrls = {};
 		var showExtraJson = !isLogical && Object.keys(initialSplit.extra || {}).length > 0;
 
-		var conditionsHeading = E('h5', {}, _('Match Conditions'));
+		var conditionsHeading = E('h4', {}, _('Match Conditions'));
 		var logicalNoticeRow = E('div', { 'class': 'alert-message notice' },
-			_('This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template.'));
+			_('This rule uses logical mode (nested rules[]). Edit the full rule object in Config JSON below, or use Quick Fill above to switch to a standard rule template.'));
 		var emptyHintDescr = E('div', { 'class': 'cbi-section-descr' },
 			_('No match conditions (matches all traffic).'));
 
@@ -2932,7 +2970,7 @@ function renderWorkspace(opts) {
 
 		var formatBtn = E('button', {
 			'type': 'button',
-			'class': 'btn cbi-button',
+			'class': 'btn cbi-button cbi-button-neutral',
 			'click': function() {
 				var parsed = snippets.parseJsonObject(extraTextarea.value);
 				if (!parsed.ok) {
@@ -2955,7 +2993,7 @@ function renderWorkspace(opts) {
 			}
 		}, _('Remove'));
 
-		var extraJsonLabel = E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-extra' }, isLogical ? _('Match Config JSON') : _('Extra Match JSON'));
+		var extraJsonLabel = E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-extra' }, isLogical ? _('Config JSON') : _('Extra JSON'));
 		var extraJsonDescr = E('div', { 'class': 'cbi-value-description' },
 			_('Additional sing-box rule fields not listed above (e.g. invert, network, port_range, disable_cache, rewrite_ttl).'));
 
@@ -3121,7 +3159,7 @@ function renderWorkspace(opts) {
 			if (!showExtraJson) {
 				hasAvailable = true;
 				nodes.push(E('optgroup', { 'label': _('Advanced') }, [
-					E('option', { 'value': '__extra_json__' }, _('Extra Match JSON'))
+					E('option', { 'value': '__extra_json__' }, _('Extra JSON'))
 				]));
 			}
 
@@ -3131,7 +3169,7 @@ function renderWorkspace(opts) {
 		}
 
 		function renderConditions() {
-			dom.content(extraJsonLabel, isLogical ? _('Match Config JSON') : _('Extra Match JSON'));
+			dom.content(extraJsonLabel, isLogical ? _('Config JSON') : _('Extra JSON'));
 			extraJsonDescr.style.display = isLogical ? 'none' : '';
 			extraRemoveBtn.style.display = isLogical ? 'none' : '';
 			extraTextarea.rows = isLogical ? 10 : 6;
@@ -3310,7 +3348,7 @@ function renderWorkspace(opts) {
 			]),
 			conditionsNode,
 			E('div', { 'class': 'right' }, [
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 				' ',
 				saveBtn
 			])
@@ -3328,7 +3366,7 @@ function renderWorkspace(opts) {
 
 		var formatBtn = E('button', {
 			'type': 'button',
-			'class': 'btn cbi-button',
+			'class': 'btn cbi-button cbi-button-neutral',
 			'click': function() {
 				var parsed = snippets.parseJsonObject(textarea.value);
 				if (!parsed.ok) {
@@ -3360,9 +3398,10 @@ function renderWorkspace(opts) {
 			errBox.el,
 			E('div', { 'class': 'cbi-section-descr' }, descr),
 			textarea,
-			E('div', { 'class': 'button-row' }, [
-				formatBtn,
-				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+			E('div', {}, formatBtn),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
+				' ',
 				saveBtn
 			])
 		], 'cbi-modal');
@@ -3522,11 +3561,13 @@ function renderWorkspace(opts) {
 							'class': 'btn cbi-button cbi-button-edit',
 							'click': function() { openNodeSetModal(idx); }
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
-							'class': 'btn cbi-button',
+							'class': 'btn cbi-button cbi-button-neutral',
 							'click': function() { openNodeSetModal(null, ns); }
 						}, _('Clone')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -3614,7 +3655,7 @@ function renderWorkspace(opts) {
 				} else if (Object.prototype.hasOwnProperty.call(nodeCounts.perGroup, g.id)) {
 					var gc = nodeCounts.perGroup[g.id];
 					if (gc.total === 0) {
-						memberCell = renderCountPill('0', {
+						memberCell = renderCountPill(_('%d members').format(0), {
 							warn: true,
 							title: _('Empty outbound group will fail validation')
 						});
@@ -3624,7 +3665,7 @@ function renderWorkspace(opts) {
 						memberCell = renderCountPill(_('%d explicit').format(gc.explicit));
 					} else {
 						memberCell = [
-							renderCountPill(String(gc.total)),
+							renderCountPill(_('%d members').format(gc.total)),
 							E('br'),
 							E('small', {}, _('%d explicit · %d nodes').format(gc.explicit, gc.nodes))
 						];
@@ -3683,6 +3724,7 @@ function renderWorkspace(opts) {
 							'class': 'btn cbi-button cbi-button-edit',
 							'click': function() { openGroupModal(idx); }
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -3792,11 +3834,13 @@ function renderWorkspace(opts) {
 							'class': 'btn cbi-button cbi-button-edit',
 							'click': function() { openManualOutboundModal(idx); }
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
-							'class': 'btn cbi-button',
+							'class': 'btn cbi-button cbi-button-neutral',
 							'click': function() { openManualOutboundModal(null, o); }
 						}, _('Clone')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -3958,6 +4002,7 @@ function renderWorkspace(opts) {
 								});
 							}
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -3995,6 +4040,7 @@ function renderWorkspace(opts) {
 		});
 
 		var strategySelect = E('select', {
+			'id': 'nimbus-dns-strategy',
 			'class': 'cbi-input-select',
 			'change': function() {
 				draft.dns.strategy = strategySelect.value;
@@ -4009,16 +4055,16 @@ function renderWorkspace(opts) {
 
 		var extraBtn = E('button', {
 			'type': 'button',
-			'class': 'btn cbi-button',
+			'class': 'btn cbi-button cbi-button-neutral',
 			'click': function() {
 				openExtraJsonModal(
-					_('Advanced DNS JSON (dns.extra)'),
+					_('DNS Extra JSON'),
 					_('Additional top-level sing-box dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet).'),
 					draft.dns.extra,
 					function(obj) { draft.dns.extra = obj; }
 				);
 			}
-		}, _('Advanced DNS JSON...'));
+		}, _('Extra JSON...'));
 
 		var globalBar = E('div', { 'class': 'cbi-section-node' }, [
 			E('div', { 'class': 'cbi-value' }, [
@@ -4026,7 +4072,7 @@ function renderWorkspace(opts) {
 				E('div', { 'class': 'cbi-value-field' }, finalCombo.container)
 			]),
 			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Strategy')),
+				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-dns-strategy' }, _('Strategy')),
 				E('div', { 'class': 'cbi-value-field' }, strategySelect)
 			]),
 			E('div', { 'class': 'cbi-value' }, [
@@ -4124,6 +4170,7 @@ function renderWorkspace(opts) {
 								});
 							}
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -4219,6 +4266,7 @@ function renderWorkspace(opts) {
 								});
 							}
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -4280,16 +4328,16 @@ function renderWorkspace(opts) {
 
 		var extraBtn = E('button', {
 			'type': 'button',
-			'class': 'btn cbi-button',
+			'class': 'btn cbi-button cbi-button-neutral',
 			'click': function() {
 				openExtraJsonModal(
-					_('Advanced Route JSON (route.extra)'),
+					_('Route Extra JSON'),
 					_('Additional top-level sing-box route fields (e.g. auto_detect_interface, default_interface, default_mark).'),
 					draft.route.extra,
 					function(obj) { draft.route.extra = obj; }
 				);
 			}
-		}, _('Advanced Route JSON...'));
+		}, _('Extra JSON...'));
 
 		var globalBar = E('div', { 'class': 'cbi-section-node' }, [
 			E('div', { 'class': 'cbi-value' }, [
@@ -4386,6 +4434,7 @@ function renderWorkspace(opts) {
 								});
 							}
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -4501,6 +4550,7 @@ function renderWorkspace(opts) {
 								});
 							}
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -4639,7 +4689,7 @@ function renderWorkspace(opts) {
 
 		var formatBtn = E('button', {
 			'type': 'button',
-			'class': 'btn cbi-button',
+			'class': 'btn cbi-button cbi-button-neutral',
 			'click': function() {
 				var cur = snippets.parseJsonObject(textarea.value);
 				if (!cur.ok) {
@@ -4663,7 +4713,9 @@ function renderWorkspace(opts) {
 				E('div', { 'class': 'cbi-section-node' }, textarea),
 				E('div', { 'class': 'cbi-section-create' }, [
 					snipSelect,
+					' ',
 					mergeBtn,
+					' ',
 					formatBtn
 				])
 			])

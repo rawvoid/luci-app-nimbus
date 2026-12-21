@@ -104,7 +104,7 @@ return view.extend({
 		o.rmempty = false;
 
 		var oActiveProfile = sGlobal.option(form.ListValue, 'active_profile', _('Active Configuration'),
-			_('Select a Composer configuration or a standalone Subscription / Local file (with "Allow as Active Config" enabled).'));
+			_('Select a Composer configuration or a standalone Subscription / Local file (with "Allow as Active Configuration" enabled).'));
 		oActiveProfile.optional = true;
 		oActiveProfile.rmempty = true;
 		oActiveProfile.value('', _('-- Select Configuration --'));

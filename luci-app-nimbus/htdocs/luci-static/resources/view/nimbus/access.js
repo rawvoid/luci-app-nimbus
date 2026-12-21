@@ -131,10 +131,36 @@ return view.extend({
 			sources: []
 		};
 
-		var activeTab = 'rules';
+		var VALID_TABS = [ 'rules', 'devices', 'sources' ];
+		var initHashTab = String(window.location.hash || '').replace(/^#/, '');
+		var activeTab = VALID_TABS.indexOf(initHashTab) >= 0 ? initHashTab : 'rules';
 		var busy = false;
 		var policyDraft = {};
 		var tabErrBox = nimbusApi.createErrBox();
+
+		function isPolicyDirty(keys) {
+			var cur = statusData.access || {};
+			var defaults = {
+				enabled: cur.enabled !== false,
+				default_policy: cur.default_policy || 'proxy',
+				lan_device_mode: cur.lan_device_mode || 'default_proxy',
+				auto_update: cur.auto_update !== false,
+				update_cron: cur.update_cron || nimbusApi.DEFAULT_UPDATE_CRON
+			};
+			return keys.some(function(k) {
+				if (!(k in policyDraft))
+					return false;
+				if (k === 'update_cron')
+					return String(policyDraft[k] || '').trim() !== String(defaults[k] || '').trim();
+				return policyDraft[k] !== defaults[k];
+			});
+		}
+
+		function setActiveTabHash(tabId) {
+			if (!window.history || typeof window.history.replaceState !== 'function')
+				return;
+			window.history.replaceState(null, '', '#' + tabId);
+		}
 
 		function showTabError(msg) {
 			tabErrBox.show(msg);
@@ -363,6 +389,7 @@ return view.extend({
 							ev.preventDefault();
 							if (activeTab !== t.id) {
 								activeTab = t.id;
+								setActiveTabHash(activeTab);
 								tabErrBox.hide();
 								renderTabMenu();
 								renderActiveTab();
@@ -382,6 +409,7 @@ return view.extend({
 			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
+				'id': 'nimbus-rule-name',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': (r && (r.name || r.id)) || '',
@@ -392,21 +420,22 @@ return view.extend({
 				'type': 'checkbox',
 				'checked': (r.enabled !== false) ? 'checked' : null
 			});
-			var matchTypeSelect = E('select', { 'class': 'cbi-input-select' }, [
+			var matchTypeSelect = E('select', { 'id': 'nimbus-rule-match-type', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'ip', 'selected': (r.match_type || 'ip') === 'ip' ? 'selected' : null }, _('IP / CIDR')),
 				E('option', { 'value': 'port', 'selected': r.match_type === 'port' ? 'selected' : null }, _('Port / Port Range')),
 				E('option', { 'value': 'ip_port', 'selected': r.match_type === 'ip_port' ? 'selected' : null }, _('IP + Port (AND)')),
 				E('option', { 'value': 'domain', 'selected': r.match_type === 'domain' ? 'selected' : null }, _('Domain Suffix (dnsmasq)')),
 				E('option', { 'value': 'list', 'selected': r.match_type === 'list' ? 'selected' : null }, _('IP / Domain List (.txt)'))
 			]);
-			var policySelect = E('select', { 'class': 'cbi-input-select' }, [
+			var policySelect = E('select', { 'id': 'nimbus-rule-policy', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'bypass', 'selected': (r.policy || 'bypass') === 'bypass' ? 'selected' : null }, _('Bypass (Direct)')),
 				E('option', { 'value': 'proxy', 'selected': r.policy === 'proxy' ? 'selected' : null }, _('Proxy')),
 				E('option', { 'value': 'block', 'selected': r.policy === 'block' ? 'selected' : null }, _('Block (Reject)'))
 			]);
-			var protoSelect = E('select', { 'class': 'cbi-input-select' });
+			var protoSelect = E('select', { 'id': 'nimbus-rule-proto', 'class': 'cbi-input-select' });
 
 			var ipsArea = E('textarea', {
+				'id': 'nimbus-rule-ips',
 				'class': 'cbi-input-textarea',
 				'rows': '4',
 				'spellcheck': 'false',
@@ -415,6 +444,7 @@ return view.extend({
 			}, Array.isArray(r.ips) ? r.ips.join('\n') : (r.ips || ''));
 
 			var portsInput = E('textarea', {
+				'id': 'nimbus-rule-ports',
 				'class': 'cbi-input-textarea',
 				'rows': '3',
 				'spellcheck': 'false',
@@ -423,6 +453,7 @@ return view.extend({
 			}, Array.isArray(r.ports) ? r.ports.join(', ') : (r.ports || ''));
 
 			var domainsArea = E('textarea', {
+				'id': 'nimbus-rule-domains',
 				'class': 'cbi-input-textarea',
 				'rows': '4',
 				'spellcheck': 'false',
@@ -430,7 +461,7 @@ return view.extend({
 				'style': 'width:100%;font-family:monospace;resize:vertical;'
 			}, Array.isArray(r.domains) ? r.domains.join('\n') : (r.domains || ''));
 
-			var listSelect = E('select', { 'class': 'cbi-input-select' },
+			var listSelect = E('select', { 'id': 'nimbus-rule-list', 'class': 'cbi-input-select' },
 				sources.length > 0
 					? sources.map(function(s) {
 						var fmtTag = s.format === 'domain' ? _('Domain') : _('IP');
@@ -447,24 +478,28 @@ return view.extend({
 			var ipsRow = cbiRow(
 				_('Destination IP / CIDR'),
 				ipsArea,
-				_('Supports multiple IPv4/IPv6 addresses or CIDRs separated by commas or newlines.')
+				_('Supports multiple IPv4/IPv6 addresses or CIDRs separated by commas or newlines.'),
+				'nimbus-rule-ips'
 			);
 			var portsRow = cbiRow(
 				_('Destination Ports'),
 				portsInput,
-				_('Batch ports or ranges separated by commas or newlines, e.g. 80, 443, 6881-6999.')
+				_('Batch ports or ranges separated by commas or newlines, e.g. 80, 443, 6881-6999.'),
+				'nimbus-rule-ports'
 			);
 			var domainsRow = cbiRow(
 				_('Domains'),
 				domainsArea,
-				_('Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below.')
+				_('Matches the domain and all its subdomains via dnsmasq. Higher-priority subdomain rules automatically override broader parent domain rules below.'),
+				'nimbus-rule-domains'
 			);
 			var listRow = cbiRow(
 				_('IP / Domain List'),
 				listSelect,
-				_('Reference a local .txt or remote URL list managed in the IP & Domain Lists tab.')
+				_('Reference a local .txt or remote URL list managed in the IP & Domain Lists tab.'),
+				'nimbus-rule-list'
 			);
-			var protoRow = cbiRow(_('Protocol'), [ protoSelect, protoHint ]);
+			var protoRow = cbiRow(_('Protocol'), [ protoSelect, protoHint ], null, 'nimbus-rule-proto');
 
 			function rebuildProtoOptions(preferredVal) {
 				var mtype = matchTypeSelect.value;
@@ -591,18 +626,18 @@ return view.extend({
 			ui.showModal(isEdit ? _('Edit Traffic Rule: %s').format(r.name || r.id) : _('Add Traffic Rule'), [
 				errBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
-					cbiRow(_('Rule Name'), nameInput),
-					cbiRow(_('Match Type'), matchTypeSelect),
+					cbiRow(_('Rule Name'), nameInput, null, 'nimbus-rule-name'),
+					cbiRow(_('Match Type'), matchTypeSelect, null, 'nimbus-rule-match-type'),
 					ipsRow,
 					portsRow,
 					domainsRow,
 					listRow,
 					protoRow,
-					cbiRow(_('Action Policy'), policySelect),
+					cbiRow(_('Action Policy'), policySelect, null, 'nimbus-rule-policy'),
 					cbiRow(_('Enabled'), E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-rule-enabled' }) ]), null, 'nimbus-rule-enabled')
 				]),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 					' ',
 					saveBtn
 				])
@@ -672,24 +707,10 @@ return view.extend({
 			var effEnabled = ('enabled' in policyDraft) ? policyDraft.enabled : (acc.enabled !== false);
 			var effDefPol = ('default_policy' in policyDraft) ? policyDraft.default_policy : (acc.default_policy || 'proxy');
 
-			var enabledCb = E('input', {
-				'id': 'nimbus-rules-enabled',
-				'type': 'checkbox',
-				'checked': effEnabled ? 'checked' : null,
-				'change': function() { policyDraft.enabled = enabledCb.checked; tabErrBox.hide(); }
-			});
-			var defaultPolicySel = E('select', {
-				'class': 'cbi-input-select',
-				'change': function() { policyDraft.default_policy = defaultPolicySel.value; tabErrBox.hide(); }
-			}, [
-				E('option', { 'value': 'proxy', 'selected': effDefPol === 'proxy' ? 'selected' : null }, _('Proxy (Default)')),
-				E('option', { 'value': 'bypass', 'selected': effDefPol === 'bypass' ? 'selected' : null }, _('Bypass (Direct)')),
-				E('option', { 'value': 'block', 'selected': effDefPol === 'block' ? 'selected' : null }, _('Block (Reject)'))
-			]);
+			var rulePolUnsaved = E('span', { 'class': 'label warning', 'style': 'display:none;' }, _('Unsaved Changes'));
 			var savePolBtn = E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-save',
-				'disabled': busy ? 'disabled' : null,
 				'click': function() {
 					savePolicyPatch({
 						enabled: enabledCb.checked,
@@ -697,6 +718,28 @@ return view.extend({
 					});
 				}
 			}, _('Save Policy'));
+			function syncRulePolDirty() {
+				var d = isPolicyDirty([ 'enabled', 'default_policy' ]);
+				savePolBtn.disabled = busy || !d;
+				rulePolUnsaved.style.display = d ? '' : 'none';
+			}
+
+			var enabledCb = E('input', {
+				'id': 'nimbus-rules-enabled',
+				'type': 'checkbox',
+				'checked': effEnabled ? 'checked' : null,
+				'change': function() { policyDraft.enabled = enabledCb.checked; tabErrBox.hide(); syncRulePolDirty(); }
+			});
+			var defaultPolicySel = E('select', {
+				'id': 'nimbus-rules-default-policy',
+				'class': 'cbi-input-select',
+				'change': function() { policyDraft.default_policy = defaultPolicySel.value; tabErrBox.hide(); syncRulePolDirty(); }
+			}, [
+				E('option', { 'value': 'proxy', 'selected': effDefPol === 'proxy' ? 'selected' : null }, _('Proxy (Default)')),
+				E('option', { 'value': 'bypass', 'selected': effDefPol === 'bypass' ? 'selected' : null }, _('Bypass (Direct)')),
+				E('option', { 'value': 'block', 'selected': effDefPol === 'block' ? 'selected' : null }, _('Block (Reject)'))
+			]);
+			syncRulePolDirty();
 
 			var policyNode = E('div', { 'class': 'cbi-section-node' }, [
 				cbiRow(
@@ -708,9 +751,10 @@ return view.extend({
 				cbiRow(
 					_('Default Unmatched Policy'),
 					defaultPolicySel,
-					_('Applied to traffic that does not match any enabled rule below. Note: traffic sent to Proxy is still subject to sing-box internal routing rules.')
+					_('Applied to traffic that does not match any enabled rule below. Note: traffic sent to Proxy is still subject to sing-box internal routing rules.'),
+					'nimbus-rules-default-policy'
 				),
-				cbiRow('', savePolBtn)
+				cbiRow('', E('div', {}, [ savePolBtn, ' ', rulePolUnsaved ]))
 			]);
 
 			var createBar = E('div', { 'class': 'cbi-section-create' }, [
@@ -753,16 +797,18 @@ return view.extend({
 						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 							E('button', {
 								'type': 'button',
-								'class': 'btn cbi-button',
+								'class': 'btn cbi-button cbi-button-neutral',
 								'disabled': busy ? 'disabled' : null,
 								'click': function() { toggleRuleEnabled(rule); }
 							}, rule.enabled ? _('Disable') : _('Enable')),
+							' ',
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-edit',
 								'disabled': busy ? 'disabled' : null,
 								'click': function() { openRuleModal(rule); }
 							}, _('Edit')),
+							' ',
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-negative',
@@ -798,24 +844,27 @@ return view.extend({
 			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
+				'id': 'nimbus-device-name',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': d.name || '',
 				'placeholder': _('e.g. Home NAS / Kids Tablet')
 			});
 			var macInput = E('input', {
+				'id': 'nimbus-device-mac',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': d.mac || '',
 				'placeholder': 'AA:BB:CC:DD:EE:FF'
 			});
 			var ipInput = E('input', {
+				'id': 'nimbus-device-ip',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': d.ip || '',
 				'placeholder': '192.168.1.50'
 			});
-			var policySelect = E('select', { 'class': 'cbi-input-select' }, [
+			var policySelect = E('select', { 'id': 'nimbus-device-policy', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'bypass', 'selected': (d.policy || 'bypass') === 'bypass' ? 'selected' : null }, _('Bypass (Direct)')),
 				E('option', { 'value': 'proxy', 'selected': d.policy === 'proxy' ? 'selected' : null }, _('Proxy (Follow Traffic Rules)')),
 				E('option', { 'value': 'block', 'selected': d.policy === 'block' ? 'selected' : null }, _('Block WAN (LAN & Router Allowed)'))
@@ -827,7 +876,7 @@ return view.extend({
 			});
 
 			var hintKeys = Object.keys(hostHints).sort();
-			var hintSelect = E('select', { 'class': 'cbi-input-select' },
+			var hintSelect = E('select', { 'id': 'nimbus-device-hint', 'class': 'cbi-input-select' },
 				[ E('option', { 'value': '' }, _('-- Quick Fill from Discovered LAN Hosts --')) ].concat(
 					hintKeys.map(function(mac) {
 						var info = hostHints[mac] || {};
@@ -889,16 +938,17 @@ return view.extend({
 
 			var formRows = [];
 			if (hintKeys.length > 0)
-				formRows.push(cbiRow(_('Discovered Hosts'), hintSelect));
+				formRows.push(cbiRow(_('Discovered Hosts'), hintSelect, null, 'nimbus-device-hint'));
 
 			formRows.push(
-				cbiRow(_('Description'), nameInput),
-				cbiRow(_('MAC Address'), macInput),
-				cbiRow(_('IP / CIDR'), ipInput),
+				cbiRow(_('Description'), nameInput, null, 'nimbus-device-name'),
+				cbiRow(_('MAC Address'), macInput, null, 'nimbus-device-mac'),
+				cbiRow(_('IP / CIDR'), ipInput, null, 'nimbus-device-ip'),
 				cbiRow(
 					_('Device Policy'),
 					policySelect,
-					_('Block WAN prevents internet access while keeping router management (DHCP/DNS/LuCI/SSH) and local LAN subnets reachable.')
+					_('Block WAN prevents internet access while keeping router management (DHCP/DNS/LuCI/SSH) and local LAN subnets reachable.'),
+					'nimbus-device-policy'
 				),
 				cbiRow(_('Enabled'), E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-device-enabled' }) ]), null, 'nimbus-device-enabled')
 			);
@@ -907,7 +957,7 @@ return view.extend({
 				errBox.el,
 				E('div', { 'class': 'cbi-section-node' }, formRows),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 					' ',
 					saveBtn
 				])
@@ -940,29 +990,38 @@ return view.extend({
 			var devs = statusData.devices || [];
 			var effMode = ('lan_device_mode' in policyDraft) ? policyDraft.lan_device_mode : (acc.lan_device_mode || 'default_proxy');
 
-			var modeSelect = E('select', {
-				'class': 'cbi-input-select',
-				'change': function() { policyDraft.lan_device_mode = modeSelect.value; tabErrBox.hide(); }
-			}, [
-				E('option', { 'value': 'default_proxy', 'selected': effMode === 'default_proxy' ? 'selected' : null }, _('Proxy Unmatched Devices (Default)')),
-				E('option', { 'value': 'default_bypass', 'selected': effMode === 'default_bypass' ? 'selected' : null }, _('Bypass Unmatched Devices (Direct)'))
-			]);
+			var devModeUnsaved = E('span', { 'class': 'label warning', 'style': 'display:none;' }, _('Unsaved Changes'));
 			var saveDevModeBtn = E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-save',
-				'disabled': busy ? 'disabled' : null,
 				'click': function() {
 					savePolicyPatch({ lan_device_mode: modeSelect.value });
 				}
 			}, _('Save Policy'));
+			function syncDevModeDirty() {
+				var d = isPolicyDirty([ 'lan_device_mode' ]);
+				saveDevModeBtn.disabled = busy || !d;
+				devModeUnsaved.style.display = d ? '' : 'none';
+			}
+
+			var modeSelect = E('select', {
+				'id': 'nimbus-dev-unmatched-mode',
+				'class': 'cbi-input-select',
+				'change': function() { policyDraft.lan_device_mode = modeSelect.value; tabErrBox.hide(); syncDevModeDirty(); }
+			}, [
+				E('option', { 'value': 'default_proxy', 'selected': effMode === 'default_proxy' ? 'selected' : null }, _('Proxy Unmatched Devices (Default)')),
+				E('option', { 'value': 'default_bypass', 'selected': effMode === 'default_bypass' ? 'selected' : null }, _('Bypass Unmatched Devices (Direct)'))
+			]);
+			syncDevModeDirty();
 
 			var modeNode = E('div', { 'class': 'cbi-section-node' }, [
 				cbiRow(
 					_('Unmatched LAN Devices'),
 					modeSelect,
-					_('Fallback policy for LAN clients not matched by any enabled device rule below. Devices set to Proxy proceed into Traffic Rules evaluation.')
+					_('Fallback policy for LAN clients not matched by any enabled device rule below. Devices set to Proxy proceed into Traffic Rules evaluation.'),
+					'nimbus-dev-unmatched-mode'
 				),
-				cbiRow('', saveDevModeBtn)
+				cbiRow('', E('div', {}, [ saveDevModeBtn, ' ', devModeUnsaved ]))
 			]);
 
 			var createBar = E('div', { 'class': 'cbi-section-create' }, [
@@ -1003,16 +1062,18 @@ return view.extend({
 						E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 							E('button', {
 								'type': 'button',
-								'class': 'btn cbi-button',
+								'class': 'btn cbi-button cbi-button-neutral',
 								'disabled': busy ? 'disabled' : null,
 								'click': function() { toggleDeviceEnabled(dev); }
 							}, dev.enabled ? _('Disable') : _('Enable')),
+							' ',
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-edit',
 								'disabled': busy ? 'disabled' : null,
 								'click': function() { openDeviceModal(dev); }
 							}, _('Edit')),
+							' ',
 							E('button', {
 								'type': 'button',
 								'class': 'btn cbi-button cbi-button-negative',
@@ -1046,7 +1107,7 @@ return view.extend({
 			ui.showModal(_('Validation Failed: %s').format(filename), [
 				renderInvalidLinesBox(res),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
+					E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Close'))
 				])
 			]);
 		}
@@ -1124,7 +1185,7 @@ return view.extend({
 						nimbusApi.formatBytes(len),
 						nimbusApi.formatBytes(nimbusApi.MAX_DIRECT_TEXT_BYTES)
 					);
-					dom.content(sizeLabel, over ? E('span', { 'class': 'label warning' }, txt) : txt);
+					dom.content(sizeLabel, over ? [ E('span', { 'class': 'label warning' }, _('Over Limit')), ' ', txt ] : txt);
 				}
 
 				textarea.addEventListener('input', updateByteCount);
@@ -1181,7 +1242,7 @@ return view.extend({
 								});
 							}
 						}, _('Upload .txt File')),
-						E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+						E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 						saveBtn
 					])
 				], 'cbi-modal');
@@ -1196,20 +1257,21 @@ return view.extend({
 			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
+				'id': 'nimbus-src-name',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': s.name || '',
 				'placeholder': _('e.g. Custom Direct / Ad Domains')
 			});
-			var formatSelect = E('select', { 'class': 'cbi-input-select' }, [
+			var formatSelect = E('select', { 'id': 'nimbus-src-format', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'ip', 'selected': (s.format || 'ip') === 'ip' ? 'selected' : null }, _('IP / CIDR List')),
 				E('option', { 'value': 'domain', 'selected': s.format === 'domain' ? 'selected' : null }, _('Domain List'))
 			]);
-			var typeSelect = E('select', { 'class': 'cbi-input-select' }, [
+			var typeSelect = E('select', { 'id': 'nimbus-src-type', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'local', 'selected': (s.type || 'local') === 'local' ? 'selected' : null }, _('Local File')),
 				E('option', { 'value': 'url', 'selected': s.type === 'url' ? 'selected' : null }, _('Remote URL'))
 			]);
-			var familySelect = E('select', { 'class': 'cbi-input-select' }, [
+			var familySelect = E('select', { 'id': 'nimbus-src-family', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'auto', 'selected': (s.family || 'auto') === 'auto' ? 'selected' : null }, _('Auto (IPv4 + IPv6)')),
 				E('option', { 'value': 'ipv4', 'selected': s.family === 'ipv4' ? 'selected' : null }, _('IPv4 Only')),
 				E('option', { 'value': 'ipv6', 'selected': s.family === 'ipv6' ? 'selected' : null }, _('IPv6 Only'))
@@ -1220,12 +1282,14 @@ return view.extend({
 				'checked': (s.enabled !== false) ? 'checked' : null
 			});
 			var fileInput = E('input', {
+				'id': 'nimbus-src-file',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': s.filename || '',
 				'placeholder': 'custom_list.txt'
 			});
 			var urlInput = E('input', {
+				'id': 'nimbus-src-url',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': s.url || '',
@@ -1237,13 +1301,14 @@ return view.extend({
 				'checked': s.via_proxy ? 'checked' : null
 			});
 
-			var familyRow = cbiRow(_('Address Family'), familySelect);
+			var familyRow = cbiRow(_('Address Family'), familySelect, null, 'nimbus-src-family');
 			var localRow = cbiRow(
 				_('Filename'),
 				fileInput,
-				_('Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt.')
+				_('Stored under /etc/nimbus/lists/local/, e.g. custom_direct.txt.'),
+				'nimbus-src-file'
 			);
-			var urlRow = cbiRow(_('List URL'), urlInput);
+			var urlRow = cbiRow(_('List URL'), urlInput, null, 'nimbus-src-url');
 			var viaProxyRow = cbiRow(
 				_('Fetch via Proxy'),
 				E('div', { 'class': 'cbi-checkbox' }, [ viaProxyCb, E('label', { 'for': 'nimbus-src-via-proxy' }) ]),
@@ -1315,9 +1380,9 @@ return view.extend({
 			ui.showModal(isEdit ? _('Edit List: %s').format(s.name || s.id) : _('Add List'), [
 				errBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
-					cbiRow(_('Name'), nameInput),
-					cbiRow(_('Content Format'), formatSelect),
-					cbiRow(_('Source Type'), typeSelect),
+					cbiRow(_('Name'), nameInput, null, 'nimbus-src-name'),
+					cbiRow(_('Content Format'), formatSelect, null, 'nimbus-src-format'),
+					cbiRow(_('Source Type'), typeSelect, null, 'nimbus-src-type'),
 					familyRow,
 					cbiRow(_('Enabled'), E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-src-enabled' }) ]), null, 'nimbus-src-enabled'),
 					localRow,
@@ -1325,7 +1390,7 @@ return view.extend({
 					viaProxyRow
 				]),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 					' ',
 					saveBtn
 				])
@@ -1387,23 +1452,10 @@ return view.extend({
 			var effAuto = ('auto_update' in policyDraft) ? policyDraft.auto_update : (acc.auto_update !== false);
 			var effCron = ('update_cron' in policyDraft) ? policyDraft.update_cron : (acc.update_cron || nimbusApi.DEFAULT_UPDATE_CRON);
 
-			var autoCb = E('input', {
-				'id': 'nimbus-src-auto',
-				'type': 'checkbox',
-				'checked': effAuto ? 'checked' : null,
-				'change': function() { policyDraft.auto_update = autoCb.checked; tabErrBox.hide(); }
-			});
-			var cronInput = E('input', {
-				'type': 'text',
-				'class': 'cbi-input-text',
-				'value': effCron,
-				'placeholder': nimbusApi.DEFAULT_UPDATE_CRON,
-				'input': function() { policyDraft.update_cron = cronInput.value; tabErrBox.hide(); }
-			});
+			var schedUnsaved = E('span', { 'class': 'label warning', 'style': 'display:none;' }, _('Unsaved Changes'));
 			var saveSchedBtn = E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button cbi-button-save',
-				'disabled': busy ? 'disabled' : null,
 				'click': function() {
 					savePolicyPatch({
 						auto_update: autoCb.checked,
@@ -1411,15 +1463,37 @@ return view.extend({
 					}, cronInput);
 				}
 			}, _('Save Schedule'));
+			function syncSchedDirty() {
+				var d = isPolicyDirty([ 'auto_update', 'update_cron' ]);
+				saveSchedBtn.disabled = busy || !d;
+				schedUnsaved.style.display = d ? '' : 'none';
+			}
+
+			var autoCb = E('input', {
+				'id': 'nimbus-src-auto',
+				'type': 'checkbox',
+				'checked': effAuto ? 'checked' : null,
+				'change': function() { policyDraft.auto_update = autoCb.checked; tabErrBox.hide(); syncSchedDirty(); }
+			});
+			var cronInput = E('input', {
+				'id': 'nimbus-src-cron',
+				'type': 'text',
+				'class': 'cbi-input-text',
+				'value': effCron,
+				'placeholder': nimbusApi.DEFAULT_UPDATE_CRON,
+				'input': function() { policyDraft.update_cron = cronInput.value; tabErrBox.hide(); syncSchedDirty(); }
+			});
+			syncSchedDirty();
 
 			var scheduleNode = E('div', { 'class': 'cbi-section-node' }, [
 				cbiRow(_('Auto Update Remote Lists'), E('div', { 'class': 'cbi-checkbox' }, [ autoCb, E('label', { 'for': 'nimbus-src-auto' }) ]), null, 'nimbus-src-auto'),
 				cbiRow(
 					_('Cron Schedule'),
 					cronInput,
-					_('Standard 5-field cron expression, e.g. 30 3 * * *.')
+					_('Standard 5-field cron expression, e.g. 30 3 * * *.'),
+					'nimbus-src-cron'
 				),
-				cbiRow('', saveSchedBtn)
+				cbiRow('', E('div', {}, [ saveSchedBtn, ' ', schedUnsaved ]))
 			]);
 
 			var createBtns = [
@@ -1429,6 +1503,7 @@ return view.extend({
 					'disabled': busy ? 'disabled' : null,
 					'click': function() { openSourceModal(null); }
 				}, _('Add List')),
+				' ',
 				E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-action',
@@ -1437,7 +1512,7 @@ return view.extend({
 				}, _('Update All Remote Lists'))
 			];
 			if (busy)
-				createBtns.push(E('span', { 'class': 'spinning' }, _('Updating...')));
+				createBtns.push(' ', E('span', { 'class': 'spinning' }, _('Updating...')));
 			var createBar = E('div', { 'class': 'cbi-section-create' }, createBtns);
 
 			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
@@ -1492,13 +1567,14 @@ return view.extend({
 						actBtns.push(
 							E('button', {
 								'type': 'button',
-								'class': 'btn cbi-button cbi-button-edit',
+								'class': 'btn cbi-button cbi-button-neutral',
 								'disabled': busy ? 'disabled' : null,
 								'click': function() { openLocalEditor(src); }
-							}, _('Edit')),
+							}, _('Edit Content')),
+							' ',
 							E('button', {
 								'type': 'button',
-								'class': 'btn cbi-button cbi-button-action',
+								'class': 'btn cbi-button cbi-button-neutral',
 								'disabled': busy ? 'disabled' : null,
 								'click': function(ev) { handleUploadList(src, ev.currentTarget); }
 							}, _('Upload .txt'))
@@ -1506,19 +1582,21 @@ return view.extend({
 					} else {
 						actBtns.push(E('button', {
 							'type': 'button',
-							'class': 'btn cbi-button cbi-button-action',
+							'class': 'btn cbi-button cbi-button-neutral',
 							'disabled': busy ? 'disabled' : null,
 							'click': function() { runListUpdate(src.id); }
 						}, _('Update')));
 					}
 
 					actBtns.push(
+						' ',
 						E('button', {
 							'type': 'button',
-							'class': 'btn cbi-button',
+							'class': 'btn cbi-button cbi-button-edit',
 							'disabled': busy ? 'disabled' : null,
 							'click': function() { openSourceModal(src); }
-						}, _('Meta')),
+						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',

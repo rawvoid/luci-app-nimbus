@@ -89,10 +89,10 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
-msgid "sing-box check: Passed"
+msgid "sing-box check:"
 msgstr ""
 
-msgid "sing-box check: Failed"
+msgid "Passed"
 msgstr ""
 
 msgid "Preview Only (sing-box binary not installed)"
@@ -377,7 +377,7 @@ msgstr ""
 msgid "Strip Fields (CSV)"
 msgstr ""
 
-msgid "Node Override (JSON)"
+msgid "Node Override JSON"
 msgstr ""
 
 msgid "RFC 7396 Merge Patch applied to every extracted node (null deletes a field)."
@@ -536,6 +536,9 @@ msgstr ""
 msgid "%d explicit · %d nodes"
 msgstr ""
 
+msgid "%d members"
+msgstr ""
+
 msgid "Click to inspect matched nodes"
 msgstr ""
 
@@ -597,9 +600,6 @@ msgid "Tag \"%s\" already exists."
 msgstr ""
 
 msgid "Action"
-msgstr ""
-
-msgid "Match Config JSON"
 msgstr ""
 
 msgid "Outbound Groups (selector / urltest)"
@@ -725,13 +725,13 @@ msgstr ""
 msgid "(Default)"
 msgstr ""
 
-msgid "Advanced DNS JSON (dns.extra)"
+msgid "DNS Extra JSON"
 msgstr ""
 
 msgid "Additional top-level sing-box dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet)."
 msgstr ""
 
-msgid "Advanced DNS JSON..."
+msgid "Extra JSON..."
 msgstr ""
 
 msgid "Final Server"
@@ -779,13 +779,10 @@ msgstr ""
 msgid "Delete DNS Rule"
 msgstr ""
 
-msgid "Advanced Route JSON (route.extra)"
+msgid "Route Extra JSON"
 msgstr ""
 
 msgid "Additional top-level sing-box route fields (e.g. auto_detect_interface, default_interface, default_mark)."
-msgstr ""
-
-msgid "Advanced Route JSON..."
 msgstr ""
 
 msgid "Final Outbound"
@@ -1499,7 +1496,10 @@ msgstr ""
 msgid "Update"
 msgstr ""
 
-msgid "Meta"
+msgid "Edit Content"
+msgstr ""
+
+msgid "Over Limit"
 msgstr ""
 
 msgid "IP & Domain Lists (.txt)"
@@ -1589,7 +1589,7 @@ msgstr ""
 msgid "File Status"
 msgstr ""
 
-msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Config\" in:"
+msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Configuration\" in:"
 msgstr ""
 
 msgid "%s (Composer)"
@@ -1601,7 +1601,7 @@ msgstr ""
 msgid "Standalone Subscriptions & Local Files"
 msgstr ""
 
-msgid "Complete sing-box JSON files with \"Allow as Active Config\" enabled. Manage or activate in:"
+msgid "Complete sing-box JSON files with \"Allow as Active Configuration\" enabled. Manage or activate in:"
 msgstr ""
 
 msgid "Nimbus Configurations"
@@ -1997,7 +1997,7 @@ msgstr ""
 msgid "Loopback Only"
 msgstr ""
 
-msgid "No Secret Configured"
+msgid "No Secret"
 msgstr ""
 
 msgid "Secret Protected"
@@ -2051,7 +2051,7 @@ msgstr ""
 msgid "Enable Service"
 msgstr ""
 
-msgid "Select a Composer configuration or a standalone Subscription / Local file (with \"Allow as Active Config\" enabled)."
+msgid "Select a Composer configuration or a standalone Subscription / Local file (with \"Allow as Active Configuration\" enabled)."
 msgstr ""
 
 msgid "-- Select Configuration --"
@@ -2165,7 +2165,7 @@ msgstr ""
 msgid "DNS upstream entry cannot be empty or contain spaces."
 msgstr ""
 
-msgid "Waiting for Upstream DNS"
+msgid "Waiting DNS"
 msgstr ""
 
 msgid "Waiting for Upstream DNS:"
@@ -2249,7 +2249,7 @@ msgstr ""
 msgid "Stored read-only under /etc/nimbus/profiles/, e.g. main_sub.json."
 msgstr ""
 
-msgid "Allow as Active Config"
+msgid "Allow as Active Configuration"
 msgstr ""
 
 msgid "Currently selected as the active configuration in Settings. Switch active configuration first to disable."
@@ -2276,7 +2276,7 @@ msgstr ""
 msgid "No subscriptions or profiles configured. Click \"Add Subscription\" to create one."
 msgstr ""
 
-msgid "Standalone Config"
+msgid "Standalone"
 msgstr ""
 
 msgid "Used by: %s"
@@ -2303,7 +2303,7 @@ msgstr ""
 msgid "Nimbus Subscriptions"
 msgstr ""
 
-msgid "Manage remote sing-box subscriptions and local JSON files stored read-only under /etc/nimbus/profiles/. Enable \"Allow as Active Config\" to select a complete file directly in Settings, or use any item as a node source in Composer."
+msgid "Manage remote sing-box subscriptions and local JSON files stored read-only under /etc/nimbus/profiles/. Enable \"Allow as Active Configuration\" to select a complete file directly in Settings, or use any item as a node source in Composer."
 msgstr ""
 
 msgid "Save Settings"
@@ -2324,7 +2324,7 @@ msgstr ""
 msgid "Delete %s core binary (%s) to free disk space?"
 msgstr ""
 
-msgid "Delete active %s core binary (%s) to free disk space? Active core will be cleared; click \"Use This Version\" on an installed core to activate it again."
+msgid "Delete active %s core binary (%s) to free disk space? Active core will be cleared; click \"Activate\" on an installed core to activate it again."
 msgstr ""
 
 msgid "Stop the service or switch to another core before deleting."
@@ -2336,22 +2336,13 @@ msgstr ""
 msgid "Check failed"
 msgstr ""
 
-msgid "Install this slot first before switching."
-msgstr ""
-
 msgid "Switching..."
 msgstr ""
 
-msgid "Use This Version"
+msgid "Activate"
 msgstr ""
 
-msgid "Install from GitHub"
-msgstr ""
-
-msgid "Update to %s"
-msgstr ""
-
-msgid "Update from GitHub"
+msgid "Install"
 msgstr ""
 
 msgid "Upload a local .tar.gz archive or sing-box binary; its version is automatically detected and placed into the Stable or Prerelease slot."
@@ -2480,10 +2471,10 @@ msgstr ""
 msgid "Exact Domain"
 msgstr ""
 
-msgid "Extra Match JSON"
+msgid "Extra JSON"
 msgstr ""
 
-msgid "Field \"%s\" has a native match condition; add it from Add Condition instead of Extra Match JSON."
+msgid "Field \"%s\" has a native match condition; add it from Add Condition instead of Extra JSON."
 msgstr ""
 
 msgid "Inbound"
@@ -2570,7 +2561,7 @@ msgstr ""
 msgid "Source MAC Address"
 msgstr ""
 
-msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template."
+msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Config JSON below, or use Quick Fill above to switch to a standard rule template."
 msgstr ""
 
 msgid "sing-box Cache"

@@ -86,11 +86,11 @@ E('div', { 'class': 'cbi-checkbox' }, [
 
 ### 2.4 按钮、链接、提示框与状态元素
 
-- **按钮**：非表单提交按钮声明 `'type': 'button'`，按动作语义选用 LuCI 标准按钮类（`.btn.cbi-button` 及 `cbi-button-add` / `save` / `apply` / `action` / `edit` / `neutral` / `negative` / `reset`）；操作栏使用 `.cbi-section-create`、`.button-row` 或模态框底部 `.right`。
+- **按钮**：非表单提交按钮声明 `'type': 'button'`，按动作语义显式选用 LuCI 标准按钮类（`.btn.cbi-button` 及 `cbi-button-add` / `save` / `apply` / `action` / `edit` / `neutral` / `negative` / `reset`），中性/返回/取消/辅助按钮统一显式附加 `cbi-button-neutral`（不裸写 `.btn.cbi-button`）；表格操作列 `cbi-section-actions` 内相邻按钮间保留 `' '` 间隔；操作栏使用 `.cbi-section-create`、`.button-row` 或模态框底部 `.right`。
 - **导航链接**：页面间跳转放入 `.cbi-section-descr`、`.alert-message` 或状态表实体值中作普通 `<a href>` 文本链接；独立外链动作按钮（如 Overview 中的 Dashboard 入口）使用 `.btn.cbi-button.cbi-button-apply`。
 - **告警、状态徽标与进度条**：
   - 告警框使用 `div.alert-message`（`.error` / `.warning` / `.notice`）。
-  - 状态标签使用 `.label.success`（运行中/成功/受保护）、`.label.notice`（准备中/等待/信息）、`.label.warning`（`lockdown` / 警告）、`.label`（已停止/中性状态）。
+  - 状态标签使用 `.label.success`（运行中/当前激活/成功/受保护）、`.label.notice`（已同步/准备中/等待/信息）、`.label.warning`（未保存更改/`lockdown`/警告/超限）、`.label`（已停止/已启用等中性状态）。
   - 进度条使用 `.cbi-progressbar > div[style="width:<pct>%;"]`。
 
 ---

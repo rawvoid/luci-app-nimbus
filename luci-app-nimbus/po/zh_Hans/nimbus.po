@@ -94,11 +94,11 @@ msgstr "预览与校验"
 msgid "Close"
 msgstr "关闭"
 
-msgid "sing-box check: Passed"
-msgstr "sing-box check: 校验通过"
+msgid "sing-box check:"
+msgstr "sing-box check："
 
-msgid "sing-box check: Failed"
-msgstr "sing-box check: 校验失败"
+msgid "Passed"
+msgstr "通过"
 
 msgid "Preview Only (sing-box binary not installed)"
 msgstr "仅预览（未安装 sing-box 内核）"
@@ -382,8 +382,8 @@ msgstr "排除类型 (CSV)"
 msgid "Strip Fields (CSV)"
 msgstr "剥离字段 (CSV)"
 
-msgid "Node Override (JSON)"
-msgstr "节点属性覆写 (JSON)"
+msgid "Node Override JSON"
+msgstr "节点覆写 JSON"
 
 msgid "RFC 7396 Merge Patch applied to every extracted node (null deletes a field)."
 msgstr "对每个提取的节点应用 RFC 7396 Merge Patch（设为 null 可删除字段）。"
@@ -541,6 +541,9 @@ msgstr "%d 个指定"
 msgid "%d explicit · %d nodes"
 msgstr "%d 指定 · %d 节点"
 
+msgid "%d members"
+msgstr "%d 个成员"
+
 msgid "Click to inspect matched nodes"
 msgstr "点击查看匹配节点"
 
@@ -603,9 +606,6 @@ msgstr "Tag “%s” 已存在。"
 
 msgid "Action"
 msgstr "动作"
-
-msgid "Match Config JSON"
-msgstr "匹配条件 JSON"
 
 msgid "Outbound Groups (selector / urltest)"
 msgstr "出站组 (selector / urltest)"
@@ -730,14 +730,14 @@ msgstr "删除入站"
 msgid "(Default)"
 msgstr "（默认）"
 
-msgid "Advanced DNS JSON (dns.extra)"
-msgstr "高级 DNS JSON (dns.extra)"
+msgid "DNS Extra JSON"
+msgstr "DNS 附加 JSON"
 
 msgid "Additional top-level sing-box dns fields (e.g. disable_cache, disable_expire, reverse_mapping, client_subnet)."
 msgstr "附加的 sing-box 顶层 dns 字段（如 disable_cache、disable_expire、reverse_mapping、client_subnet）。"
 
-msgid "Advanced DNS JSON..."
-msgstr "高级 DNS JSON..."
+msgid "Extra JSON..."
+msgstr "附加 JSON..."
 
 msgid "Final Server"
 msgstr "默认 DNS (final)"
@@ -784,14 +784,11 @@ msgstr "尚未定义 DNS 规则。"
 msgid "Delete DNS Rule"
 msgstr "删除 DNS 规则"
 
-msgid "Advanced Route JSON (route.extra)"
-msgstr "高级路由 JSON (route.extra)"
+msgid "Route Extra JSON"
+msgstr "路由附加 JSON"
 
 msgid "Additional top-level sing-box route fields (e.g. auto_detect_interface, default_interface, default_mark)."
 msgstr "附加的 sing-box 顶层 route 字段（如 auto_detect_interface、default_interface、default_mark）。"
-
-msgid "Advanced Route JSON..."
-msgstr "高级路由 JSON..."
 
 msgid "Final Outbound"
 msgstr "默认出站 (final)"
@@ -1504,8 +1501,11 @@ msgstr "上传 .txt"
 msgid "Update"
 msgstr "立即更新"
 
-msgid "Meta"
-msgstr "元数据"
+msgid "Edit Content"
+msgstr "编辑内容"
+
+msgid "Over Limit"
+msgstr "超出上限"
 
 msgid "IP & Domain Lists (.txt)"
 msgstr "IP / 域名列表 (.txt)"
@@ -1594,7 +1594,7 @@ msgstr "在 /etc/nimbus/composers/ 下维护多套结构化 sing-box 编排配�
 msgid "File Status"
 msgstr "文件状态"
 
-msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Config\" in:"
+msgid "No standalone subscriptions or local JSON configurations enabled. Enable \"Allow as Active Configuration\" in:"
 msgstr "暂无允许直接生效的订阅或本地 JSON 配置，请前往勾选“允许作为活动配置”："
 
 msgid "%s (Composer)"
@@ -1606,7 +1606,7 @@ msgstr "导入为编排配置"
 msgid "Standalone Subscriptions & Local Files"
 msgstr "可独立生效的订阅与本地配置"
 
-msgid "Complete sing-box JSON files with \"Allow as Active Config\" enabled. Manage or activate in:"
+msgid "Complete sing-box JSON files with \"Allow as Active Configuration\" enabled. Manage or activate in:"
 msgstr "已启用“允许作为活动配置”的完整 sing-box JSON 文件，可直接启用或导入为编排配置，管理入口："
 
 msgid "Nimbus Configurations"
@@ -2002,8 +2002,8 @@ msgstr "当前生效配置中未定义此接口。"
 msgid "Loopback Only"
 msgstr "仅回环监听"
 
-msgid "No Secret Configured"
-msgstr "未配置密钥"
+msgid "No Secret"
+msgstr "未设密钥"
 
 msgid "Secret Protected"
 msgstr "已配置密钥保护"
@@ -2056,7 +2056,7 @@ msgstr "全局设置"
 msgid "Enable Service"
 msgstr "启用服务"
 
-msgid "Select a Composer configuration or a standalone Subscription / Local file (with \"Allow as Active Config\" enabled)."
+msgid "Select a Composer configuration or a standalone Subscription / Local file (with \"Allow as Active Configuration\" enabled)."
 msgstr "选择一套编排配置，或选择一个启用了“允许作为活动配置”的订阅/本地配置文件。"
 
 msgid "-- Select Configuration --"
@@ -2170,8 +2170,8 @@ msgstr "至少需要填写一个自定义 DNS 上游服务器。"
 msgid "DNS upstream entry cannot be empty or contain spaces."
 msgstr "DNS 上游条目不能为空且不可包含空格。"
 
-msgid "Waiting for Upstream DNS"
-msgstr "等待上游 DNS"
+msgid "Waiting DNS"
+msgstr "等待 DNS"
 
 msgid "Waiting for Upstream DNS:"
 msgstr "正在等待上游 DNS："
@@ -2254,7 +2254,7 @@ msgstr "添加订阅"
 msgid "Stored read-only under /etc/nimbus/profiles/, e.g. main_sub.json."
 msgstr "以只读源形式存储于 /etc/nimbus/profiles/，例如 main_sub.json。"
 
-msgid "Allow as Active Config"
+msgid "Allow as Active Configuration"
 msgstr "允许作为活动配置"
 
 msgid "Currently selected as the active configuration in Settings. Switch active configuration first to disable."
@@ -2281,7 +2281,7 @@ msgstr "更新全部订阅"
 msgid "No subscriptions or profiles configured. Click \"Add Subscription\" to create one."
 msgstr "尚未配置任何订阅或文件。请点击“添加订阅”创建。"
 
-msgid "Standalone Config"
+msgid "Standalone"
 msgstr "可独立生效"
 
 msgid "Used by: %s"
@@ -2308,7 +2308,7 @@ msgstr "上传 .json"
 msgid "Nimbus Subscriptions"
 msgstr "Nimbus 订阅管理"
 
-msgid "Manage remote sing-box subscriptions and local JSON files stored read-only under /etc/nimbus/profiles/. Enable \"Allow as Active Config\" to select a complete file directly in Settings, or use any item as a node source in Composer."
+msgid "Manage remote sing-box subscriptions and local JSON files stored read-only under /etc/nimbus/profiles/. Enable \"Allow as Active Configuration\" to select a complete file directly in Settings, or use any item as a node source in Composer."
 msgstr "统一管理存放在 /etc/nimbus/profiles/ 下的远程 sing-box 订阅与本地 JSON 文件。勾选“允许作为活动配置”后可在“设置”中直接启用，也可在任意编排配置中作为节点来源引用。"
 
 msgid "Save Settings"
@@ -2329,8 +2329,8 @@ msgstr "删除内核文件"
 msgid "Delete %s core binary (%s) to free disk space?"
 msgstr "确认删除%s内核文件（%s）以释放存储空间吗？"
 
-msgid "Delete active %s core binary (%s) to free disk space? Active core will be cleared; click \"Use This Version\" on an installed core to activate it again."
-msgstr "确认删除当前激活的%s内核文件（%s）以释放存储空间吗？删除后将清空当前活动内核；请在已安装内核上点击“切换使用”重新启用。"
+msgid "Delete active %s core binary (%s) to free disk space? Active core will be cleared; click \"Activate\" on an installed core to activate it again."
+msgstr "确认删除当前激活的%s内核文件（%s）以释放存储空间吗？删除后将清空当前活动内核；请在已安装内核上点击“启用”重新启用。"
 
 msgid "Stop the service or switch to another core before deleting."
 msgstr "请先停止服务或切换到其他内核后再删除。"
@@ -2341,23 +2341,14 @@ msgstr "暂无匹配发行包"
 msgid "Check failed"
 msgstr "检查失败"
 
-msgid "Install this slot first before switching."
-msgstr "请先安装该槽位内核后再切换启用。"
-
 msgid "Switching..."
 msgstr "切换中..."
 
-msgid "Use This Version"
-msgstr "切换使用"
+msgid "Activate"
+msgstr "启用"
 
-msgid "Install from GitHub"
-msgstr "从 GitHub 安装"
-
-msgid "Update to %s"
-msgstr "更新至 %s"
-
-msgid "Update from GitHub"
-msgstr "从 GitHub 更新"
+msgid "Install"
+msgstr "安装"
 
 msgid "Upload a local .tar.gz archive or sing-box binary; its version is automatically detected and placed into the Stable or Prerelease slot."
 msgstr "上传本地 .tar.gz 压缩包或 sing-box 二进制文件，系统将自动识别版本并放入正式版或预发布版槽位。"
@@ -2485,11 +2476,11 @@ msgstr "域名正则"
 msgid "Exact Domain"
 msgstr "完整域名"
 
-msgid "Extra Match JSON"
-msgstr "扩展匹配 JSON"
+msgid "Extra JSON"
+msgstr "附加 JSON"
 
-msgid "Field \"%s\" has a native match condition; add it from Add Condition instead of Extra Match JSON."
-msgstr "字段“%s”已有原生匹配条件，请通过“添加条件”添加，而非写在扩展匹配 JSON 中。"
+msgid "Field \"%s\" has a native match condition; add it from Add Condition instead of Extra JSON."
+msgstr "字段“%s”已有原生匹配条件，请通过“添加条件”添加，而非写在附加 JSON 中。"
 
 msgid "Inbound"
 msgstr "入站标签"
@@ -2575,8 +2566,8 @@ msgstr "源 IP / CIDR"
 msgid "Source MAC Address"
 msgstr "源 MAC 地址"
 
-msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Match Config JSON below, or use Quick Fill above to switch to a standard rule template."
-msgstr "当前为逻辑规则（含嵌套 rules[]）。请在下方“匹配条件 JSON”中编辑完整规则，或通过上方“快速套用模板”切换为常规规则模板。"
+msgid "This rule uses logical mode (nested rules[]). Edit the full rule object in Config JSON below, or use Quick Fill above to switch to a standard rule template."
+msgstr "当前为逻辑规则（含嵌套 rules[]）。请在下方“配置 JSON”中编辑完整规则，或通过上方“快速套用模板”切换为常规规则模板。"
 
 msgid "sing-box Cache"
 msgstr "sing-box 缓存"

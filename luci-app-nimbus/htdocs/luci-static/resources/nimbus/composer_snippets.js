@@ -883,7 +883,7 @@ function mergeRuleConfig(values, extraObj, scope, isLogical) {
 		if (Object.prototype.hasOwnProperty.call(extra, f.key)) {
 			return {
 				ok: false,
-				error: _('Field "%s" has a native match condition; add it from Add Condition instead of Extra Match JSON.').format(f.key)
+				error: _('Field "%s" has a native match condition; add it from Add Condition instead of Extra JSON.').format(f.key)
 			};
 		}
 		var v = vals[f.key];

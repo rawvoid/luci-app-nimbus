@@ -124,18 +124,21 @@ return view.extend({
 		}
 
 		var dirInput = E('input', {
+			'id': 'nimbus-core-dir',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': savedSettings.bin_dir,
 			'placeholder': '/etc/nimbus/bin'
 		});
 		var repoInput = E('input', {
+			'id': 'nimbus-core-repo',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': savedSettings.repo,
 			'placeholder': 'SagerNet/sing-box'
 		});
 		var mirrorInput = E('input', {
+			'id': 'nimbus-core-mirror',
 			'type': 'text',
 			'class': 'cbi-input-text',
 			'value': savedSettings.mirror_prefix,
@@ -144,6 +147,7 @@ return view.extend({
 		[ dirInput, repoInput, mirrorInput ].forEach(function(inp) {
 			inp.addEventListener('input', function() {
 				settingsErrBox.hide();
+				syncSettingsButtonState();
 			});
 		});
 		var proxyCb = E('input', {
@@ -153,7 +157,12 @@ return view.extend({
 		});
 		proxyCb.addEventListener('change', function() {
 			settingsErrBox.hide();
+			syncSettingsButtonState();
 		});
+		var settingsUnsavedBadge = E('span', {
+			'class': 'label warning',
+			'style': 'display:none;'
+		}, _('Unsaved Changes'));
 		var settingsSaveBtn = E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-save',
@@ -218,7 +227,9 @@ return view.extend({
 		}
 
 		function syncSettingsButtonState() {
-			settingsSaveBtn.disabled = isAnyBusy();
+			var dirty = isSettingsDirty();
+			settingsSaveBtn.disabled = isAnyBusy() || !dirty;
+			settingsUnsavedBadge.style.display = dirty ? '' : 'none';
 			dom.content(settingsSaveBtn, savingSettings ? _('Saving...') : _('Save Settings'));
 		}
 
@@ -309,13 +320,14 @@ return view.extend({
 
 			return nimbusApi.coreSettingsSave(cur).then(function(res) {
 				savingSettings = false;
-				syncSettingsButtonState();
 				if (!res || res.ok === false) {
+					syncSettingsButtonState();
 					showSettingsError(nimbusApi.formatError(res));
 					renderChannelsSection();
 					return false;
 				}
 				savedSettings = normalizeLoadedSettings(cur);
+				syncSettingsButtonState();
 				if (invalidateUpdates) {
 					updatesByChannel.stable = null;
 					updatesByChannel.prerelease = null;
@@ -487,7 +499,7 @@ return view.extend({
 
 			var label = '%s · %s'.format(_('Managed'), formatChannelName(slot.channel));
 			var confirmMsg = slot.active
-				? _('Delete active %s core binary (%s) to free disk space? Active core will be cleared; click "Use This Version" on an installed core to activate it again.').format(label, slot.bin_path || '')
+				? _('Delete active %s core binary (%s) to free disk space? Active core will be cleared; click "Activate" on an installed core to activate it again.').format(label, slot.bin_path || '')
 				: _('Delete %s core binary (%s) to free disk space?').format(label, slot.bin_path || '');
 			nimbusApi.confirmAction(
 				_('Delete Core Binary'),
@@ -584,7 +596,7 @@ return view.extend({
 
 			var coreCell = [ E('strong', {}, titleLabel) ];
 			if (isActive)
-				coreCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
+				coreCell.push(' ', E('span', { 'class': 'label success' }, _('Active')));
 			coreCell.push(
 				E('br'),
 				E('small', {}, E('code', { 'style': 'word-break:break-all;' }, sysCore.bin_path || '-'))
@@ -599,7 +611,7 @@ return view.extend({
 						'class': 'btn cbi-button cbi-button-apply',
 						'disabled': (busy || !canSwitch) ? 'disabled' : null,
 						'click': function() { handleSwitchCore(sysCore.bin_path, titleLabel); }
-					}, switchingBin === sysCore.bin_path ? _('Switching...') : _('Use This Version'))
+					}, switchingBin === sysCore.bin_path ? _('Switching...') : _('Activate'))
 				]);
 			}
 
@@ -633,7 +645,7 @@ return view.extend({
 
 			var coreCell = [ E('strong', {}, titleLabel) ];
 			if (isActive)
-				coreCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
+				coreCell.push(' ', E('span', { 'class': 'label success' }, _('Active')));
 			coreCell.push(
 				E('br'),
 				E('small', {}, E('code', { 'style': 'word-break:break-all;' }, slot.bin_path || '-'))
@@ -678,26 +690,23 @@ return view.extend({
 			}
 
 			var actBtns = [];
-			if (!isActive) {
-				var canSwitch = Boolean(slot.exists && slot.executable);
+			if (!isActive && slot.exists) {
+				var canSwitch = Boolean(slot.executable);
 				actBtns.push(E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-apply',
 					'disabled': (busy || !canSwitch) ? 'disabled' : null,
-					'title': !canSwitch ? _('Install this slot first before switching.') : null,
 					'click': function() { handleSwitchCore(slot.bin_path, titleLabel); }
-				}, switchingBin === slot.bin_path ? _('Switching...') : _('Use This Version')));
+				}, switchingBin === slot.bin_path ? _('Switching...') : _('Activate')));
 			}
 
-			var ghBtnLabel = !slot.exists
-				? _('Install from GitHub')
-				: ((upd && upd.ok && upd.update_available && upd.latest_version)
-					? _('Update to %s').format(upd.latest_version)
-					: _('Update from GitHub'));
+			var ghBtnLabel = !slot.exists ? _('Install') : _('Update');
 			var ghBtnClass = (!slot.exists || (upd && upd.ok && upd.update_available))
 				? 'btn cbi-button cbi-button-action'
 				: 'btn cbi-button cbi-button-neutral';
 
+			if (actBtns.length > 0)
+				actBtns.push(' ');
 			actBtns.push(E('button', {
 				'type': 'button',
 				'class': ghBtnClass,
@@ -709,7 +718,7 @@ return view.extend({
 
 			if (slot.exists) {
 				var delDisabled = busy || slot.deletable === false;
-				actBtns.push(E('button', {
+				actBtns.push(' ', E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-negative',
 					'disabled': delDisabled ? 'disabled' : null,
@@ -770,7 +779,7 @@ return view.extend({
 				' ',
 				E('button', {
 					'type': 'button',
-					'class': 'btn cbi-button',
+					'class': 'btn cbi-button cbi-button-neutral',
 					'disabled': busy ? 'disabled' : null,
 					'title': _('Upload a local .tar.gz archive or sing-box binary; its version is automatically detected and placed into the Stable or Prerelease slot.'),
 					'click': function(ev) { handleUploadCore(ev.currentTarget); }
@@ -822,16 +831,20 @@ return view.extend({
 					cbiRow(
 						_('Core Directory'),
 						dirInput,
-						_('Directory storing Nimbus-managed sing-box-stable and sing-box-prerelease binaries (may point to external storage or /tmp).')
+						_('Directory storing Nimbus-managed sing-box-stable and sing-box-prerelease binaries (may point to external storage or /tmp).'),
+						'nimbus-core-dir'
 					),
 					cbiRow(
 						_('GitHub Repository'),
-						repoInput
+						repoInput,
+						null,
+						'nimbus-core-repo'
 					),
 					cbiRow(
 						_('GitHub Mirror Prefix'),
 						mirrorInput,
-						_('Optional http(s):// prefix prepended to GitHub asset download URLs.')
+						_('Optional http(s):// prefix prepended to GitHub asset download URLs.'),
+						'nimbus-core-mirror'
 					),
 					cbiRow(
 						_('Download via Proxy'),
@@ -841,7 +854,7 @@ return view.extend({
 					),
 					E('div', { 'class': 'cbi-value' }, [
 						E('label', { 'class': 'cbi-value-title' }, ''),
-						E('div', { 'class': 'cbi-value-field' }, [ settingsSaveBtn ])
+						E('div', { 'class': 'cbi-value-field' }, E('div', {}, [ settingsSaveBtn, ' ', settingsUnsavedBadge ]))
 					])
 				])
 			]);

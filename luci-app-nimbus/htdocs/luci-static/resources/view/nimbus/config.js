@@ -34,7 +34,7 @@ function showStandalonePreviewModal(profile) {
 		E('div', { 'class': 'right' }, [
 			copyBtn,
 			' ',
-			E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Close'))
 		])
 	], 'cbi-modal');
 
@@ -48,19 +48,22 @@ function showStandalonePreviewModal(profile) {
 		copyBtn.disabled = false;
 		var statusBadge;
 		if (res.checked) {
-			statusBadge = res.check_ok
-				? E('span', { 'class': 'label success' }, _('sing-box check: Passed'))
-				: E('span', { 'class': 'label warning' }, _('sing-box check: Failed'));
+			statusBadge = [
+				E('span', {}, _('sing-box check:')),
+				' ',
+				res.check_ok
+					? E('span', { 'class': 'label success' }, _('Passed'))
+					: E('span', { 'class': 'label warning' }, _('Failed'))
+			];
 		} else {
 			statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
 		}
 
 		var blocks = [
-			E('p', {}, [
-				statusBadge,
+			E('p', {}, (Array.isArray(statusBadge) ? statusBadge : [ statusBadge ]).concat([
 				' ',
 				E('code', {}, profile.filename || '-')
-			])
+			]))
 		];
 
 		if (res.checked && !res.check_ok && res.check_error) {
@@ -193,10 +196,34 @@ return view.extend({
 			});
 		}
 
+		function setEditorHash(sectionId, tabId) {
+			if (!window.history || typeof window.history.replaceState !== 'function')
+				return;
+			var next = sectionId ? ('#' + encodeURIComponent(sectionId) + (tabId ? '/' + encodeURIComponent(tabId) : '')) : (window.location.pathname + window.location.search);
+			window.history.replaceState(null, '', next);
+		}
+
+		function parseEditorHash() {
+			var h = String(window.location.hash || '').replace(/^#/, '');
+			if (!h)
+				return null;
+			var slash = h.indexOf('/');
+			var id = slash >= 0 ? h.slice(0, slash) : h;
+			var tab = slash >= 0 ? h.slice(slash + 1) : '';
+			try {
+				id = decodeURIComponent(id);
+				tab = tab ? decodeURIComponent(tab) : '';
+			} catch (e) {
+				return null;
+			}
+			return id ? { id: id, tab: tab } : null;
+		}
+
 		function closeEditor() {
 			var finish = function() {
 				destroyEditorCtrl();
 				editingId = null;
+				setEditorHash(null, null);
 				dom.content(editorWrap, '');
 				editorWrap.style.display = 'none';
 				composersSection.style.display = '';
@@ -217,7 +244,7 @@ return view.extend({
 			return finish();
 		}
 
-		function openEditor(sectionId) {
+		function openEditor(sectionId, initialTab) {
 			if (busy)
 				return Promise.resolve();
 			busy = true;
@@ -246,10 +273,14 @@ return view.extend({
 				editingId = sectionId;
 				var ws = composerView.renderWorkspace({
 					sectionId: sectionId,
+					initialTab: initialTab || 'outbounds',
 					initialComposerData: cRes,
 					initialProfileList: profileListData,
 					initialHostHints: hostHints,
 					initialInterfaces: netIfaces,
+					onTabChange: function(tabId) {
+						setEditorHash(sectionId, tabId);
+					},
 					onBack: function() {
 						closeEditor();
 					},
@@ -280,26 +311,28 @@ return view.extend({
 			var errBox = nimbusApi.createErrBox();
 
 			var nameInput = E('input', {
+				'id': 'nimbus-comp-create-name',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': opts.defaultName || '',
 				'placeholder': _('e.g. Main Router')
 			});
 			var fileInput = E('input', {
+				'id': 'nimbus-comp-create-file',
 				'type': 'text',
 				'class': 'cbi-input-text',
 				'value': '',
 				'placeholder': _('Auto-generated if empty, e.g. main_router.json')
 			});
 
-			var initSelect = E('select', { 'class': 'cbi-input-select' }, [
+			var initSelect = E('select', { 'id': 'nimbus-comp-create-init', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'standard', 'selected': (!opts.initMode || opts.initMode === 'standard') ? 'selected' : null }, _('Standard Router Split')),
 				E('option', { 'value': 'blank', 'selected': opts.initMode === 'blank' ? 'selected' : null }, _('Blank Canvas')),
 				E('option', { 'value': 'import_profile', 'selected': opts.initMode === 'import_profile' ? 'selected' : null }, _('Import from Subscription / Local File')),
 				E('option', { 'value': 'import_json', 'selected': opts.initMode === 'import_json' ? 'selected' : null }, _('Import from Raw sing-box JSON'))
 			]);
 
-			var profSelect = E('select', { 'class': 'cbi-input-select' }, [
+			var profSelect = E('select', { 'id': 'nimbus-comp-create-prof', 'class': 'cbi-input-select' }, [
 				E('option', { 'value': '' }, _('-- Select Profile --'))
 			].concat(allProfiles.map(function(p) {
 				var label = p.name ? '%s (%s)'.format(p.name, p.filename) : p.id;
@@ -310,6 +343,7 @@ return view.extend({
 			})));
 
 			var jsonTextarea = E('textarea', {
+				'id': 'nimbus-comp-create-json',
 				'class': 'cbi-input-textarea',
 				'rows': '8',
 				'spellcheck': 'false',
@@ -318,11 +352,11 @@ return view.extend({
 			});
 
 			var importProfRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Source Profile')),
+				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-prof' }, _('Source Profile')),
 				E('div', { 'class': 'cbi-value-field' }, profSelect)
 			]);
 			var importJsonRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('sing-box JSON')),
+				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-json' }, _('sing-box JSON')),
 				E('div', { 'class': 'cbi-value-field' }, jsonTextarea)
 			]);
 
@@ -409,11 +443,11 @@ return view.extend({
 
 			var formRows = [
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Name')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-name' }, _('Name')),
 					E('div', { 'class': 'cbi-value-field' }, nameInput)
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Filename')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-file' }, _('Filename')),
 					E('div', { 'class': 'cbi-value-field' }, [
 						fileInput,
 						E('div', { 'class': 'cbi-value-description' }, _('Stored under /etc/nimbus/composers/. Leave empty to auto-generate.'))
@@ -428,7 +462,7 @@ return view.extend({
 				]));
 			} else {
 				formRows.push(E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Initialization')),
+					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-init' }, _('Initialization')),
 					E('div', { 'class': 'cbi-value-field' }, initSelect)
 				]));
 				formRows.push(importProfRow);
@@ -443,7 +477,7 @@ return view.extend({
 					errBox.el,
 					E('div', { 'class': 'cbi-section-node' }, formRows),
 					E('div', { 'class': 'right' }, [
-						E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+						E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 						' ',
 						createBtn
 					])
@@ -482,7 +516,7 @@ return view.extend({
 				}, _('Add Composer'))
 			];
 			if (busy)
-				createBtns.push(E('span', { 'class': 'spinning' }, _('Processing...')));
+				createBtns.push(' ', E('span', { 'class': 'spinning' }, _('Processing...')));
 			var createBar = E('div', { 'class': 'cbi-section-create' }, createBtns);
 
 			var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
@@ -503,12 +537,14 @@ return view.extend({
 				composers.forEach(function(c) {
 					var nameCell = [ E('strong', {}, c.name || c.id) ];
 					if (c.active)
-						nameCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
+						nameCell.push(' ', E('span', { 'class': 'label success' }, _('Active')));
 
 					var sum = c.summary || {};
 					var summaryEl;
 					if (c.invalid) {
-						summaryEl = E('span', { 'class': 'label warning', 'title': c.error || null }, _('Invalid'));
+						summaryEl = [ E('span', { 'class': 'label warning' }, _('Invalid')) ];
+						if (c.error)
+							summaryEl.push(E('br'), E('small', {}, String(c.error)));
 					} else if (c.exists) {
 						summaryEl = E('small', {}, _('%d node sets · %d nodes · %d groups · %d rules').format(
 							sum.node_sets || 0,
@@ -527,6 +563,7 @@ return view.extend({
 							'disabled': busy ? 'disabled' : null,
 							'click': function() { openEditor(c.id); }
 						}, _('Edit')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-action',
@@ -538,9 +575,10 @@ return view.extend({
 								});
 							}
 						}, _('Preview & Check')),
+						' ',
 						E('button', {
 							'type': 'button',
-							'class': 'btn cbi-button',
+							'class': 'btn cbi-button cbi-button-neutral',
 							'disabled': (busy || !c.exists || c.invalid) ? 'disabled' : null,
 							'click': function() {
 								openCreateModal({
@@ -550,6 +588,7 @@ return view.extend({
 								});
 							}
 						}, _('Clone')),
+						' ',
 						E('button', {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
@@ -603,7 +642,7 @@ return view.extend({
 			if (standalone.length === 0) {
 				rows.push(E('tr', { 'class': 'tr placeholder' }, [
 					E('td', { 'class': 'td center', 'colspan': '5' }, E('em', {}, [
-						_('No standalone subscriptions or local JSON configurations enabled. Enable "Allow as Active Config" in:'),
+						_('No standalone subscriptions or local JSON configurations enabled. Enable "Allow as Active Configuration" in:'),
 						' ',
 						E('a', { 'href': subUrl }, _('Subscriptions'))
 					]))
@@ -612,7 +651,7 @@ return view.extend({
 				standalone.forEach(function(p) {
 					var nameCell = [ E('strong', {}, p.name || p.id) ];
 					if (p.active)
-						nameCell.push(' ', E('span', { 'class': 'label' }, _('Active')));
+						nameCell.push(' ', E('span', { 'class': 'label success' }, _('Active')));
 
 					var fileCell = p.exists
 						? [
@@ -629,9 +668,10 @@ return view.extend({
 							'disabled': (busy || !p.exists) ? 'disabled' : null,
 							'click': function() { showStandalonePreviewModal(p); }
 						}, _('Preview & Check')),
+						' ',
 						E('button', {
 							'type': 'button',
-							'class': 'btn cbi-button',
+							'class': 'btn cbi-button cbi-button-neutral',
 							'disabled': (busy || !p.exists) ? 'disabled' : null,
 							'click': function() {
 								openCreateModal({
@@ -656,7 +696,7 @@ return view.extend({
 			dom.content(standaloneSection, [
 				E('h3', {}, _('Standalone Subscriptions & Local Files')),
 				E('div', { 'class': 'cbi-section-descr' }, [
-					E('span', {}, _('Complete sing-box JSON files with "Allow as Active Config" enabled. Manage or activate in:')),
+					E('span', {}, _('Complete sing-box JSON files with "Allow as Active Configuration" enabled. Manage or activate in:')),
 					' ',
 					E('a', { 'href': subUrl }, _('Subscriptions')),
 					E('span', {}, ' / '),
@@ -675,6 +715,14 @@ return view.extend({
 		}
 
 		renderListViews();
+
+		var initHash = parseEditorHash();
+		if (initHash) {
+			if ((composerListData.composers || []).some(function(c) { return c && c.id === initHash.id; }))
+				openEditor(initHash.id, initHash.tab);
+			else
+				setEditorHash(null, null);
+		}
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Nimbus Configurations')),

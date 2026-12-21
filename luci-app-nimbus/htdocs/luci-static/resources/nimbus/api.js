@@ -761,7 +761,7 @@ return baseclass.extend({
 				E('div', { 'class': 'right' }, [
 					E('button', {
 						'type': 'button',
-						'class': 'btn cbi-button',
+						'class': 'btn cbi-button cbi-button-neutral',
 						'click': function() {
 							ui.hideModal();
 							resolve(false);

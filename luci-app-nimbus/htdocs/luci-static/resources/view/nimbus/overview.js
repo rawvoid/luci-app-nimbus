@@ -364,11 +364,12 @@ return view.extend({
 			}
 
 			var extraWarnings = (st.warnings || []).filter(function(w) {
-				if (isLockdownDns && String(w).indexOf('LOCKDOWN active while dns.mode="dnsmasq_singbox"') >= 0)
+				var code = (w && typeof w === 'object') ? w.code : '';
+				if (isLockdownDns && code === 'W_LOCKDOWN_DNS')
 					return false;
-				if (isLockdownProxyLocal && String(w).indexOf('LOCKDOWN active while global.proxy_local="1"') >= 0)
+				if (isLockdownProxyLocal && code === 'W_LOCKDOWN_PROXY_LOCAL')
 					return false;
-				if (isWaiting && String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
+				if (isWaiting && code === 'W_UPSTREAM_DNS_PENDING')
 					return false;
 				return true;
 			});
@@ -376,7 +377,7 @@ return view.extend({
 				nodes.push(E('div', { 'class': 'alert-message warning' }, [
 					E('strong', {}, _('Warnings:')),
 					E('ul', {}, extraWarnings.map(function(w) {
-						return E('li', {}, String(w));
+						return E('li', {}, nimbusApi.formatWarning(w));
 					}))
 				]));
 			}

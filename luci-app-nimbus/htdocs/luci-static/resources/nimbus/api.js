@@ -726,13 +726,20 @@ return baseclass.extend({
 		ui.addNotification(null, content, 'warning');
 	},
 
+	formatWarning: function(w) {
+		if (w && typeof w === 'object')
+			return String(w.message || w.code || '');
+		return String(w || '');
+	},
+
 	notifyWarnings: function(title, warnings) {
+		var self = this;
 		if (!Array.isArray(warnings) || warnings.length === 0)
 			return;
 		this.notifyWarning(E('div', {}, [
 			E('strong', {}, title),
 			E('ul', {}, warnings.map(function(w) {
-				return E('li', {}, String(w));
+				return E('li', {}, self.formatWarning(w));
 			}))
 		]));
 	},

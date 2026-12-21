@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as pu from 'profile_updater';
 
 let passed = 0;
@@ -68,7 +69,7 @@ let uci_text =
 
 check(common.atomic_write(conf_dir + '/nimbus', uci_text, 0644), 'seed nimbus uci');
 let uci_hash_before = common.sha256_file(conf_dir + '/nimbus');
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, state_file), 'seed running state');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, state_file), 'seed running state');
 
 let reload_count = 0;
 let last_curl_argv = null;
@@ -129,7 +130,7 @@ check(res2.ok === true && res2.reloaded === false && reload_count == 1 &&
 
 // Verify sub_meta is stored in state.json and UCI file was never modified
 let expected_modern_sha = common.sha256_file(repo_root + '/tests/fixtures/v114_modern.json');
-let st_state = common.read_state(state_file);
+let st_state = state_store.read(state_file);
 check(type(st_state.sub_meta?.main_sub) == 'object' &&
 	st_state.sub_meta.main_sub.sha256 == expected_modern_sha,
 	'sub_meta stored in state.json');
@@ -225,9 +226,9 @@ check(cron_del.ok === true && index(fs.readfile(crontab_file) || '', '# nimbus-p
 let lock_file = work_dir + '/nimbus.lock';
 
 // 5a. Concurrent transition running -> stopped during download preserves stopped and skips reload
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
-	warnings: [ 'before' ],
+	warnings: [ state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'before') ],
 	core: { version: '1.14.4' },
 	last_error: null
 }, state_file), 'seed running state for concurrent stop test');
@@ -241,9 +242,9 @@ let res_conc_stop = pu.update_profiles('main_sub', {
 		return true;
 	},
 	runner: (argv) => {
-		common.write_state({
+		state_store.write({
 			state: 'stopped',
-			warnings: [ 'stopped-during-sub-dl' ],
+			warnings: [ state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'stopped-during-sub-dl') ],
 			core: { version: '1.14.4' },
 			last_error: null
 		}, state_file);
@@ -252,16 +253,16 @@ let res_conc_stop = pu.update_profiles('main_sub', {
 		return 0;
 	}
 });
-let st_after_conc = common.read_state(state_file);
+let st_after_conc = state_store.read(state_file);
 check(res_conc_stop.ok === true && res_conc_stop.reloaded === false && reload_during_stopped == 0,
 	'update_profiles skips service reload when state transitioned to stopped during download');
 check(st_after_conc.state == 'stopped' &&
-	st_after_conc.warnings[0] == 'stopped-during-sub-dl' &&
+	st_after_conc.warnings[0]?.message == 'stopped-during-sub-dl' &&
 	st_after_conc.sub_meta?.main_sub?.status == 'updated',
 	'update_profiles preserves concurrent state=stopped while committing fresh sub_meta');
 
 // 5b. Lock is released BEFORE on_reload executes (prevents deadlock with supervisor --prepare-reload)
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, state_file),
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, state_file),
 	'seed running state for lock-release-before-reload test');
 let lock_free_in_reload = false;
 let res_lock_rel = pu.update_profiles('main_sub', {
@@ -360,7 +361,7 @@ let tc_comp_target = work_dir + '/tc_target.json';
 check(common.atomic_write(tc_comp_path, tc_comp_raw, 0600), 'write initial tc.json');
 check(common.atomic_write(tc_comp_target, tc_comp_raw, 0600), 'write identical symlink target');
 check(common.atomic_write(toctou_prof_dir + '/tc_sub.json', '[]\n', 0600), 'seed tc_sub.json');
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, toctou_state), 'seed toctou state');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, toctou_state), 'seed toctou state');
 let tc_res = pu.update_profiles('tc_sub', {
 	uci_confdir: toctou_conf_dir,
 	profiles_dir: toctou_prof_dir,

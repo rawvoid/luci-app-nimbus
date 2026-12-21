@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as cb from 'config_builder';
 import * as cm from 'core_manager';
 
@@ -191,7 +192,7 @@ let target_bin = work_dir + '/etc_nimbus_bin/sing-box';
 let task_file = work_dir + '/core_task.json';
 let state_file = work_dir + '/state.json';
 let dl_work_dir = work_dir + '/core_dl';
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, state_file), 'seed running state');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, state_file), 'seed running state');
 
 // 4a. Test SHA256 mismatch aborts installation without creating target_bin
 let bad_sha_res = cm.install_core({
@@ -401,7 +402,7 @@ let info_uci = {
 };
 let info_state_file = work_dir + '/info_state.json';
 let info_pid_file = work_dir + '/info_missing.pid';
-check(common.write_state({ state: 'running' }, info_state_file), 'seed running state for get_core_info');
+check(state_store.write({ state: 'running' }, info_state_file), 'seed running state for get_core_info');
 let info = cm.get_core_info(info_uci, {
 	openwrt_arch: 'x86_64',
 	system_core_dirs: [],
@@ -423,7 +424,7 @@ check(info.ok === true &&
 	info.disk.tmp_free_kb == 120000,
 	'get_core_info returns service_active=true and deletable=false for active slot while running');
 
-check(common.write_state({ state: 'stopped' }, info_state_file), 'seed stopped state for get_core_info');
+check(state_store.write({ state: 'stopped' }, info_state_file), 'seed stopped state for get_core_info');
 let info_stopped = cm.get_core_info(info_uci, {
 	openwrt_arch: 'x86_64',
 	system_core_dirs: [],
@@ -461,7 +462,7 @@ let reg_state_file = work_dir + '/reg_state.json';
 let reg_bin = work_dir + '/etc_nimbus_bin/sing-box-reg';
 
 // 8a. Failed reload transitions state.json to lockdown; install_core must preserve lockdown & reload fields
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	config_hash: 'pre_hash',
 	warnings: [],
@@ -493,11 +494,11 @@ let reg_fail_reload = cm.install_core({
 			lock_free_during_reload_fail = true;
 			common.release_lock(lfh);
 		}
-		common.write_state({
+		state_store.write({
 			state: 'lockdown',
 			last_error: 'sing-box check failed after core upgrade',
 			config_hash: 'pre_hash',
-			warnings: [ 'lockdown dns warning' ],
+			warnings: [ state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'lockdown dns warning') ],
 			effective: { redirect_port: 7891, tproxy_port: 7892 },
 			apis: { clash_api: { detected: true } },
 			access: { enabled: true, v4_count: 5, v6_count: 2 },
@@ -510,11 +511,11 @@ check(reg_fail_reload.ok === true && reg_fail_reload.reloaded === false,
 	'install_core finishes cleanly even when reload returns false');
 check(lock_free_during_reload_fail === true,
 	'install_core does NOT hold nimbus.lock across on_reload');
-let st_after_fail_reload = common.read_state(reg_state_file);
+let st_after_fail_reload = state_store.read(reg_state_file);
 check(st_after_fail_reload.state == 'lockdown' &&
 	st_after_fail_reload.last_error == 'sing-box check failed after core upgrade' &&
 	st_after_fail_reload.config_hash == 'pre_hash' &&
-	st_after_fail_reload.warnings[0] == 'lockdown dns warning' &&
+	st_after_fail_reload.warnings[0]?.message == 'lockdown dns warning' &&
 	st_after_fail_reload.effective?.redirect_port == 7891 &&
 	st_after_fail_reload.apis?.clash_api?.detected === true &&
 	st_after_fail_reload.access?.v4_count == 5 &&
@@ -524,7 +525,7 @@ check(st_after_fail_reload.state == 'lockdown' &&
 	'install_core preserves lockdown state, warnings, effective, apis, access, and core.bin_sha256 after failed reload');
 
 // 8b. Successful reload updates config_hash, warnings, apis, core.bin_sha256; install_core preserves all of them
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	config_hash: 'old_hash_1',
 	warnings: [],
@@ -549,10 +550,10 @@ let reg_ok_reload = cm.install_core({
 		return { ok: true, rc: 0 };
 	},
 	on_reload: () => {
-		common.write_state({
+		state_store.write({
 			state: 'running',
 			config_hash: 'new_hash_2',
-			warnings: [ 'reload warning' ],
+			warnings: [ state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'reload warning') ],
 			last_error: null,
 			apis: { singbox_api: { detected: true } },
 			core: { bin_path: reg_bin, version: '1.14.4', bin_sha256: 'new_bin_sha_from_reload' }
@@ -562,10 +563,10 @@ let reg_ok_reload = cm.install_core({
 });
 check(reg_ok_reload.ok === true && reg_ok_reload.reloaded === true,
 	'install_core reloads running service');
-let st_after_ok_reload = common.read_state(reg_state_file);
+let st_after_ok_reload = state_store.read(reg_state_file);
 check(st_after_ok_reload.state == 'running' &&
 	st_after_ok_reload.config_hash == 'new_hash_2' &&
-	st_after_ok_reload.warnings[0] == 'reload warning' &&
+	st_after_ok_reload.warnings[0]?.message == 'reload warning' &&
 	st_after_ok_reload.apis?.singbox_api?.detected === true &&
 	st_after_ok_reload.core?.bin_path == reg_bin &&
 	st_after_ok_reload.core?.version == '1.14.4' &&
@@ -668,7 +669,7 @@ check(system([ '/bin/tar', '-czf', pre_tgz, '-C', work_dir + '/pkg_pre', 'sing-b
 let pre_sha = common.sha256_file(pre_tgz);
 
 let dual_state = work_dir + '/dual_state.json';
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	core: { channel: 'stable', bin_path: dual_dir + '/sing-box-stable', version: '1.14.4' }
 }, dual_state), 'seed running state on stable slot');
@@ -703,7 +704,7 @@ check(inst_pre_inactive.ok === true &&
 	inactive_reload_called === false &&
 	fs.stat(dual_dir + '/sing-box-prerelease') != null,
 	'installing inactive prerelease slot does NOT reload running service on stable slot');
-check(common.read_state(dual_state)?.core?.version == '1.14.4',
+check(state_store.read(dual_state)?.core?.version == '1.14.4',
 	'installing inactive slot leaves running state.json.core untouched');
 
 let inst_stable_active = cm.install_core({

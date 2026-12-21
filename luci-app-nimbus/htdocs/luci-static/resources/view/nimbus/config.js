@@ -77,7 +77,7 @@ function showStandalonePreviewModal(profile) {
 			blocks.push(E('div', { 'class': 'alert-message warning' }, [
 				E('strong', {}, _('Warnings:')),
 				E('ul', {}, res.warnings.map(function(w) {
-					return E('li', {}, w);
+					return E('li', {}, nimbusApi.formatWarning(w));
 				}))
 			]));
 		}

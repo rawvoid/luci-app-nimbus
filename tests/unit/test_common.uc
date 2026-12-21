@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 
 let passed = 0;
 
@@ -80,54 +81,6 @@ check(parsed?.k == 'v' && parsed?.n == 42, 'read_json roundtrip');
 check(common.read_json(work_dir + '/missing.json') == null, 'read_json missing returns null');
 check(common.atomic_write(work_dir + '/bad.json', '{not json', 0600), 'write bad json');
 check(common.read_json(work_dir + '/bad.json') == null, 'read_json invalid returns null');
-
-// 5. write_state / read_state secret stripping & 0600
-let state_path = work_dir + '/state.json';
-let state_in = {
-	state: 'running',
-	secret: 'top-secret',
-	singbox_api_secret: 'top-sb-secret',
-	effective: {
-		outbound_mark: '0xff',
-		clash_api_secret: 'nested-clash-secret'
-	},
-	extra: [
-		{ label: 'keep', secret: 'array-secret' }
-	],
-	apis: {
-		singbox_api: {
-			detected: true,
-			port: 9091,
-			has_secret: true,
-			secret: 'super-secret-sb'
-		},
-		clash_api: {
-			detected: true,
-			port: 9090,
-			has_secret: true,
-			secret: 'super-secret-clash'
-		}
-	},
-	warnings: []
-};
-check(common.write_state(state_in, state_path), 'write_state succeeds');
-let st_state = fs.stat(state_path);
-check(st_state != null && (st_state.mode & 0777) == 0600, 'state.json has 0600 permissions');
-let state_disk_raw = fs.readfile(state_path);
-check(index(state_disk_raw, 'top-secret') < 0, 'state.json strips top-level secret on disk');
-check(index(state_disk_raw, 'top-sb-secret') < 0, 'state.json strips top-level singbox_api_secret on disk');
-check(index(state_disk_raw, 'nested-clash-secret') < 0, 'state.json strips nested clash_api_secret outside apis');
-check(index(state_disk_raw, 'array-secret') < 0, 'state.json strips secret inside array elements');
-check(index(state_disk_raw, 'super-secret-sb') < 0, 'state.json strips singbox_api secret on disk');
-check(index(state_disk_raw, 'super-secret-clash') < 0, 'state.json strips clash_api secret on disk');
-let state_out = common.read_state(state_path);
-check(!exists(state_out, 'secret') && !exists(state_out, 'singbox_api_secret'), 'read_state has no top-level secrets');
-check(!exists(state_out?.effective, 'clash_api_secret'), 'read_state has no secret in effective');
-check(state_out?.extra?.[0]?.label == 'keep' && !exists(state_out?.extra?.[0], 'secret'), 'read_state strips secret in array while keeping non-secret fields');
-check(state_out?.apis?.singbox_api?.has_secret === true, 'state.json preserves has_secret');
-check(!exists(state_out?.apis?.singbox_api, 'secret'), 'read_state has no secret key in singbox_api');
-check(!exists(state_out?.apis?.clash_api, 'secret'), 'read_state has no secret key in clash_api');
-check(state_in.secret == 'top-secret' && state_in.apis.singbox_api.secret == 'super-secret-sb', 'write_state does not mutate caller object');
 
 // 6. Non-blocking acquire_lock(0) + bounded timeout
 let lock_path = work_dir + '/test.lock';
@@ -491,11 +444,11 @@ check(common.write_json_atomic(proxy_cfg_file, {
 		{ type: 'socks', listen: '::1', listen_port: 1080 }
 	]
 }, 0600), 'write proxy config fixture');
-check(common.write_state({ state: 'lockdown' }, proxy_st_file), 'seed lockdown state for proxy URL check');
+check(state_store.write({ state: 'lockdown' }, proxy_st_file), 'seed lockdown state for proxy URL check');
 check(common.atomic_write(proxy_pid_file, my_pid + '\n', 0600), 'seed live PID for proxy URL check');
 check(common.detect_local_proxy_url({ config_file: proxy_cfg_file, state_file: proxy_st_file, pid_file: proxy_pid_file }) == null,
 	'detect_local_proxy_url returns null when service state is not running');
-check(common.write_state({ state: 'running' }, proxy_st_file), 'seed running state for proxy URL check');
+check(state_store.write({ state: 'running' }, proxy_st_file), 'seed running state for proxy URL check');
 check(common.detect_local_proxy_url({ config_file: proxy_cfg_file, state_file: proxy_st_file, pid_file: proxy_pid_file }) == 'socks5h://[::1]:1080',
 	'detect_local_proxy_url skips authenticated inbound and formats IPv6 ::1 loopback URL');
 

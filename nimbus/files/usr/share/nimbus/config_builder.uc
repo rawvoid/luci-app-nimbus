@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as cc from 'config_composer';
 import * as net from 'network';
 
@@ -634,10 +635,10 @@ function audit_item_routing_mark(item, label, proxy_mark, effective_outbound_mar
 	}
 
 	if (proxy_local && parsed != effective_outbound_mark) {
-		push(warnings, sprintf(
+		push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf(
 			'%s overrides routing_mark (%s != %s) while global.proxy_local="1"; ensure nimbus group skgid isolation is active to avoid outbound loops',
 			label, common.format_hex_u32(parsed), common.format_hex_u32(effective_outbound_mark)
-		));
+		)));
 	}
 
 	return null;
@@ -740,9 +741,9 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 		}
 	}
 	if (acc_enabled && (has_port_rule || def_pol != 'proxy')) {
-		push(out,
+		push(out, state_store.make_warning(state_store.W_ACL_FAKEIP_CONFLICT, state_store.SCOPE_ACL,
 			'Fake-IP is enabled alongside kernel port rules or non-proxy default policy: Fake-IP connections always enter sing-box to resolve virtual IPs; kernel port/default rules apply to real-IP traffic'
-		);
+		));
 	}
 
 	let dns_mode = trim('' + (options.dns_mode ?? d.mode ?? 'none'));
@@ -763,9 +764,9 @@ function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
 			}
 		}
 		if (has_bypass_dev) {
-			push(out,
+			push(out, state_store.make_warning(state_store.W_ACL_FAKEIP_BYPASS, state_store.SCOPE_ACL,
 				'Fake-IP is active with dns.mode="dnsmasq_singbox" and direct-bypass LAN device policy: bypassed devices querying router DNS will receive non-routable Fake-IPs unless assigned a real upstream DNS or excluded via sing-box dns.rules'
-			);
+			));
 		}
 	}
 
@@ -786,10 +787,10 @@ function normalize_cache_file(cfg, warnings) {
 	}
 
 	if (length(raw_path) > 0 && raw_path != common.CACHE_DB_NAME) {
-		push(warnings, sprintf(
+		push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf(
 			'experimental.cache_file.path "%s" normalized to "%s"',
 			raw_path, common.CACHE_DB_NAME
-		));
+		)));
 	}
 	cf.path = common.CACHE_DB_NAME;
 }
@@ -933,18 +934,18 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		inbound_sources.redirect = 'user';
 
 		if (is_loopback_addr(r_inb.listen)) {
-			push(warnings, sprintf('redirect inbound "%s" loopback listen "%s" rewritten to "%s"',
-				redirect_tag, r_inb.listen, default_listen));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" loopback listen "%s" rewritten to "%s"',
+				redirect_tag, r_inb.listen, default_listen)));
 			r_inb.listen = default_listen;
 		} else if (!kernel_ipv6 && is_ipv6_listen(r_inb.listen)) {
-			push(warnings, sprintf('redirect inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
-				redirect_tag, r_inb.listen));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
+				redirect_tag, r_inb.listen)));
 		} else if (kernel_ipv6 && r_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'redirect', redir_idx, r_port)) {
-			push(warnings, sprintf('redirect inbound "%s" listens on "0.0.0.0"; IPv6 TCP redirect is not covered',
-				redirect_tag));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" listens on "0.0.0.0"; IPv6 TCP redirect is not covered',
+				redirect_tag)));
 		} else if (proxy_local && !is_wildcard_listen(r_inb.listen)) {
-			push(warnings, sprintf('redirect inbound "%s" binds specific address "%s" while global.proxy_local="1"; router-local TCP redirect to loopback may fail',
-				redirect_tag, r_inb.listen));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" binds specific address "%s" while global.proxy_local="1"; router-local TCP redirect to loopback may fail',
+				redirect_tag, r_inb.listen)));
 		}
 	} else {
 		if (exists(used_ports, '' + cfg_redirect_port))
@@ -987,18 +988,18 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		inbound_sources.tproxy = 'user';
 
 		if (is_loopback_addr(t_inb.listen)) {
-			push(warnings, sprintf('tproxy inbound "%s" loopback listen "%s" rewritten to "%s"',
-				tproxy_tag, t_inb.listen, default_listen));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('tproxy inbound "%s" loopback listen "%s" rewritten to "%s"',
+				tproxy_tag, t_inb.listen, default_listen)));
 			t_inb.listen = default_listen;
 		} else if (!kernel_ipv6 && is_ipv6_listen(t_inb.listen)) {
-			push(warnings, sprintf('tproxy inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
-				tproxy_tag, t_inb.listen));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('tproxy inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
+				tproxy_tag, t_inb.listen)));
 		} else if (kernel_ipv6 && t_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'tproxy', tp_idx, t_port)) {
-			push(warnings, sprintf('tproxy inbound "%s" listens on "0.0.0.0"; IPv6 UDP tproxy is not covered',
-				tproxy_tag));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('tproxy inbound "%s" listens on "0.0.0.0"; IPv6 UDP tproxy is not covered',
+				tproxy_tag)));
 		} else if (!is_wildcard_listen(t_inb.listen)) {
-			push(warnings, sprintf('tproxy inbound "%s" binds specific address "%s"; nftables tproxy requires wildcard "::" or "0.0.0.0" listen',
-				tproxy_tag, t_inb.listen));
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('tproxy inbound "%s" binds specific address "%s"; nftables tproxy requires wildcard "::" or "0.0.0.0" listen',
+				tproxy_tag, t_inb.listen)));
 		}
 	} else {
 		if (exists(used_ports, '' + cfg_tproxy_port))
@@ -1035,18 +1036,18 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	let dns_mode = d.mode || 'none';
 	let hijack_lan_dns = (d.hijack_lan_dns == '1' || d.hijack_lan_dns === 1 || d.hijack_lan_dns === true);
 	if (hijack_lan_dns && dns_mode == 'none') {
-		push(warnings,
+		push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG,
 			'dns.hijack_lan_dns="1" is enabled while dns.mode="none": intercepted LAN DNS queries go to system dnsmasq using unproxied upstream resolvers unless dnsmasq is externally configured'
-		);
+		));
 	}
 	let dns_servers = cfg?.dns?.servers;
 	if (dns_mode == 'dnsmasq_singbox' && (type(dns_servers) != 'array' || length(dns_servers) == 0))
 		return fail(common.ERR_VALIDATE_FAILED, 'dns.servers must be non-empty when dns.mode is "dnsmasq_singbox"', warnings);
 
 	if (proxy_local && (type(dns_servers) != 'array' || length(dns_servers) == 0) && has_domain_server_target(cfg)) {
-		push(warnings,
+		push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG,
 			'global.proxy_local="1" is enabled with domain-based outbounds/endpoints but no dns.servers configured; Go fallback to /etc/resolv.conf (dnsmasq) may cause a bootstrap DNS loop'
-		);
+		));
 	}
 
 	if (type(dns_servers) == 'array' && length(dns_servers) > 0) {
@@ -1063,9 +1064,9 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 				local_dns_interface = wan_res.interface;
 				local_dns_source = 'wan';
 				if (wan_res.side_lan_risk) {
-					push(warnings, sprintf(
+					push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf(
 						'side-router mode uses LAN-subnet upstream DNS "%s"; ensure your main router DNS does not forward back to this device to avoid a DNS loop, or configure a static DNS server',
-						local_dns_server));
+						local_dns_server)));
 				}
 				for (let srv in local_servers) {
 					srv.type = 'udp';
@@ -1078,8 +1079,8 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			} else {
 				local_dns_source = 'pending';
 				waiting_upstream = true;
-				push(warnings,
-					'No upstream DNS detected from OpenWrt network interfaces yet; service will wait until an upstream interface provides DNS');
+				push(warnings, state_store.make_warning(state_store.W_UPSTREAM_DNS_PENDING, state_store.SCOPE_CONFIG,
+					'No upstream DNS detected from OpenWrt network interfaces yet; service will wait until an upstream interface provides DNS'));
 			}
 		}
 	}
@@ -1134,9 +1135,9 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	let has_active_fakeip = (length(fakeip_res.ipv4) > 0) || (length(fakeip_res.ipv6) > 0);
 	if (has_active_fakeip) {
 		if (dns_mode == 'dnsmasq_singbox' && !proxy_local) {
-			push(warnings,
+			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG,
 				'Fake-IP is active with dns.mode="dnsmasq_singbox" while global.proxy_local="0": direct router connections to Fake-IP domains will blackhole unless routed through a local mixed/http/socks inbound or enabling proxy_local'
-			);
+			));
 		}
 		for (let w in compute_fakeip_acl_warnings(uci_cfg, fakeip_res, {
 			dns_mode: dns_mode

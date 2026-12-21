@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as uloop from 'uloop';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as nft from 'nft_manager';
 
 let passed = 0;
@@ -126,7 +127,7 @@ check(common.atomic_write(mock_ok_bin, sprintf(
 ), 0755), 'write mock_ok_bin');
 
 check(write_uci_nimbus('0', 'dnsmasq_singbox'), 'write uci fail_open=0');
-check(common.write_state({ state: 'running', last_error: null, warnings: [] }, state_file), 'seed running state');
+check(state_store.write({ state: 'running', last_error: null, warnings: [] }, state_file), 'seed running state');
 
 // Seed log file > 512KB (560KB) to test supervisor log hysteresis timer
 let chunk_line = '2026-11-22 00:00:00 [info] supervisor log rotation test line 0123456789abcdef\n';
@@ -196,7 +197,7 @@ uloop.run();
 check(observed_child_pid != null, 'supervisor wrote real child PID to sing-box.pid');
 check(sup_exit_code == 0, 'supervisor exited cleanly with code 0 on SIGTERM');
 check(fs.stat(pid_file) == null, 'supervisor cleaned up sing-box.pid on SIGTERM');
-let st_after_sigterm = common.read_state(state_file);
+let st_after_sigterm = state_store.read(state_file);
 check(st_after_sigterm.state == 'running' && st_after_sigterm.last_error == null,
 	'SIGTERM shutdown did NOT trigger Fail Handler');
 let st_log_after = fs.stat(log_file);
@@ -222,7 +223,7 @@ check(common.atomic_write(mock_crash_bin, sprintf(
 
 // Seed running state + existing running rules.nft to verify crash exhaustion preserves them in-place
 check(common.atomic_write(rules_file, '# live tproxy_redirect table sentinel\n', 0600), 'seed live running rules.nft sentinel');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	static_guard: false,
 	topology: 'main',
@@ -257,14 +258,15 @@ check(rc_crash_0 == 0, 'supervisor exited after exhausting retries without respa
 check(trim(fs.readfile(crash_count_file) || '') == '4',
 	'supervisor ran initial spawn + 3 retries = 4 total attempts within 60s window');
 check(fs.stat(pid_file) == null, 'sing-box.pid cleaned up after crash exhaustion');
-let st_lockdown = common.read_state(state_file);
+let st_lockdown = state_store.read(state_file);
 check(st_lockdown.state == 'lockdown' &&
 	st_lockdown.static_guard === false &&
 	type(st_lockdown.last_error) == 'string' && index(st_lockdown.last_error, '3 retries exhausted') >= 0,
 	'fail_open=0 runtime crash exhaustion switches state.json to in-place lockdown (static_guard=false) with last_error');
 check(type(st_lockdown.warnings) == 'array' && length(st_lockdown.warnings) >= 1 &&
-	index(st_lockdown.warnings[0], 'dns.mode="dnsmasq_singbox"') >= 0 &&
-	length(filter(st_lockdown.warnings, (w) => index(w, 'LOCKDOWN active while global.proxy_local="1"') >= 0)) == 0 &&
+	index(st_lockdown.warnings[0]?.message || '', 'dns.mode="dnsmasq_singbox"') >= 0 &&
+	st_lockdown.warnings[0]?.code == state_store.W_LOCKDOWN_DNS &&
+	length(filter(st_lockdown.warnings, (w) => w.code == state_store.W_LOCKDOWN_PROXY_LOCAL)) == 0 &&
 	st_lockdown.effective?.dns_mode == 'dnsmasq_singbox' &&
 	st_lockdown.effective?.proxy_local === false,
 	'fail_open=0 in-place lockdown freezes effective dns_mode/proxy_local and records DNS warning without proxy_local warning');
@@ -276,7 +278,7 @@ check(st_lockdown.access?.v4_count == 3 && st_lockdown.access?.v6_count == 1,
 // 3. Test crash retry exhaustion with fail_open='1' -> state: "stopped" & delete table
 check(write_uci_nimbus('1', 'none'), 'write uci fail_open=1');
 check(common.atomic_write(crash_count_file, '0\n', 0644), 'reset crash_count_file');
-check(common.write_state({ state: 'running', last_error: null, warnings: [] }, state_file), 're-seed running state');
+check(state_store.write({ state: 'running', last_error: null, warnings: [] }, state_file), 're-seed running state');
 
 let rc_crash_1 = null;
 let p_crash_1 = uloop.process(
@@ -291,7 +293,7 @@ let p_crash_1 = uloop.process(
 check(p_crash_1 != null, 'spawn supervisor for fail_open=1 crash test');
 uloop.run();
 
-let st_err = common.read_state(state_file);
+let st_err = state_store.read(state_file);
 check(st_err.state == 'stopped' && st_err.static_guard === false &&
 	type(st_err.last_error) == 'string' && index(st_err.last_error, '3 retries exhausted') >= 0,
 	'fail_open=1 switches state.json to stopped (static_guard=false) with last_error');
@@ -325,7 +327,7 @@ function run_sup_cmd(arg, extra_env) {
 }
 
 // Seed list_meta and sub_meta before --prepare-start to verify preservation across start/reload/stop
-check(common.write_state({
+check(state_store.write({
 	state: 'stopped',
 	list_meta: { cn_ipv4: { status: 'updated', v4_count: 2 } },
 	sub_meta: { main_sub: { status: 'updated', size_bytes: 512 } },
@@ -334,7 +336,7 @@ check(common.write_state({
 }, state_file), 'seed state.json with list_meta and sub_meta');
 
 check(run_sup_cmd('--prepare-start') == 0, '--prepare-start succeeds with real sing-box check and nft -c -f');
-let st_running = common.read_state(state_file);
+let st_running = state_store.read(state_file);
 check(st_running.state == 'running' && type(st_running.config_hash) == 'string' &&
 	length(st_running.config_hash) == 64,
 	'--prepare-start writes state=running and 64-char SHA256 config_hash');
@@ -371,7 +373,7 @@ check(run_sup_cmd('--hotplug') == 0, '--hotplug refreshes dynamic interface sets
 
 // Clean stop
 check(run_sup_cmd('--stop') == 0, '--stop tears down dataplane cleanly');
-let st_stopped = common.read_state(state_file);
+let st_stopped = state_store.read(state_file);
 check(st_stopped.state == 'stopped' && st_stopped.last_error == null && fs.stat(pid_file) == null &&
 	st_stopped.list_meta?.cn_ipv4?.v4_count == 2 &&
 	st_stopped.sub_meta?.main_sub?.size_bytes == 512 &&
@@ -389,7 +391,7 @@ check(run_sup_cmd('--prepare-start', {
 	NIMBUS_CORE_STAMP_FILE: core_stamp_file
 }) == 0, '--prepare-start succeeds with wrapper binary v1');
 
-let st_core_v1 = common.read_state(state_file);
+let st_core_v1 = state_store.read(state_file);
 let sha_v1 = common.sha256_file(test_core_bin);
 let stamp_st = fs.stat(core_stamp_file);
 let stamp_v1 = trim(fs.readfile(core_stamp_file) || '');
@@ -414,7 +416,7 @@ check(run_sup_cmd('--prepare-reload', {
 	NIMBUS_CORE_STAMP_FILE: core_stamp_file
 }) == 0, '--prepare-reload returns exit 0 (restart required) when sing-box binary changes even with identical config.json');
 
-let st_core_v2 = common.read_state(state_file);
+let st_core_v2 = state_store.read(state_file);
 let stamp_v2 = trim(fs.readfile(core_stamp_file) || '');
 check(st_core_v2.core?.bin_sha256 == sha_v2 && stamp_v2 != stamp_v1,
 	'--prepare-reload updates state.core.bin_sha256 and core.stamp after binary replacement');
@@ -427,12 +429,12 @@ let legacy_st = {
 		version: st_core_v2.core?.version
 	}
 };
-check(common.write_state(legacy_st, state_file), 'seed legacy state missing core.bin_sha256');
+check(state_store.write(legacy_st, state_file), 'seed legacy state missing core.bin_sha256');
 check(run_sup_cmd('--prepare-reload', {
 	NIMBUS_BIN_PATH: test_core_bin,
 	NIMBUS_CORE_STAMP_FILE: core_stamp_file
 }) == 10, '--prepare-reload handles missing core.bin_sha256 cleanly and skips restart when path/version match');
-check(common.read_state(state_file)?.core?.bin_sha256 == sha_v2,
+check(state_store.read(state_file)?.core?.bin_sha256 == sha_v2,
 	'--prepare-reload backfills core.bin_sha256 on legacy state');
 
 // 6. Verify init.d/nimbus procd config.json tracking, NIMBUS_CORE_STAMP env, + NIMBUS_PREPARED guard and Makefile 0755 hotplug install
@@ -460,10 +462,10 @@ check(index(uci_defaults_text, 'group_exists nimbus || group_add_next nimbus') >
 
 // 7. P0 regression test: Fail Handler engages static guard when no running table exists, and marks stopped + CRITICAL if nft is completely broken
 check(write_uci_nimbus('0', 'none'), 'reset uci fail_open=0 for static guard fallback test');
-check(common.write_state({ state: 'stopped', static_guard: false, last_error: null, warnings: [] }, state_file),
+check(state_store.write({ state: 'stopped', static_guard: false, last_error: null, warnings: [] }, state_file),
 	'seed stopped state before static guard fallback test');
 check(run_sup_cmd('--fail-handler', { NIMBUS_NFT_CHECK_ONLY: '1' }) == 0, '--fail-handler engages static guard from stopped state');
-let st_sg = common.read_state(state_file);
+let st_sg = state_store.read(state_file);
 let sg_rules = fs.readfile(rules_file) || '';
 check(st_sg.state == 'lockdown' &&
 	st_sg.static_guard === true &&
@@ -473,10 +475,10 @@ check(st_sg.state == 'lockdown' &&
 
 let mock_nft_dead = work_dir + '/mock-nft-dead.sh';
 check(common.atomic_write(mock_nft_dead, '#!/bin/sh\necho "nft totally broken" >&2\nexit 1\n', 0755), 'write mock_nft_dead');
-check(common.write_state({ state: 'stopped', static_guard: false, last_error: null, warnings: [] }, state_file),
+check(state_store.write({ state: 'stopped', static_guard: false, last_error: null, warnings: [] }, state_file),
 	're-seed stopped state for dead nft test');
 check(run_sup_cmd('--fail-handler', { NFT_BIN: mock_nft_dead, NIMBUS_NFT_CHECK_ONLY: '0' }) == 0, '--fail-handler runs with dead nft');
-let st_dead = common.read_state(state_file);
+let st_dead = state_store.read(state_file);
 check(st_dead.state == 'stopped' && st_dead.static_guard === false &&
 	index(st_dead.last_error || '', 'CRITICAL') >= 0,
 	'Fail Handler refuses to claim state=lockdown when static guard nft load fails');
@@ -491,7 +493,7 @@ let live_hotplug_env = {
 	NIMBUS_WAN_SETS_FILE: wan_sets_file
 };
 check(run_sup_cmd('--prepare-start', live_hotplug_env) == 0, 'live --prepare-start loads table inet nimbus');
-check(common.read_state(state_file)?.static_guard === false,
+check(state_store.read(state_file)?.static_guard === false,
 	'--prepare-start clears static_guard flag in state.json');
 check(common.atomic_write(list_sets_file,
 	'flush set inet nimbus src_cn_ipv4_v4\nadd element inet nimbus src_cn_ipv4_v4 { 9.9.9.0/24 }\n', 0600),
@@ -545,7 +547,7 @@ check(system([ '/bin/sh', '-c', '/usr/sbin/nft list table inet nimbus >/dev/null
 	'static guard table restored after external deletion');
 
 check(run_sup_cmd('--stop', live_hotplug_env) == 0, 'clean up live table via --stop');
-check(common.read_state(state_file)?.static_guard === false,
+check(state_store.read(state_file)?.static_guard === false,
 	'--stop resets static_guard to false');
 
 // 9. Plan C: skgid state recording, missing-group fallback warning, and GID-mismatch restart detection
@@ -557,7 +559,7 @@ check(common.atomic_write(grp_without_nimbus, 'root:x:0:\n', 0644), 'seed group 
 check(write_uci_nimbus('0', 'none', '1'), 'configure proxy_local=1 for Plan C supervisor test');
 check(run_sup_cmd('--prepare-start', { NIMBUS_GROUP_FILE: grp_with_nimbus }) == 0,
 	'--prepare-start succeeds with proxy_local=1 and nimbus group 450');
-let st_pl_gid = common.read_state(state_file);
+let st_pl_gid = state_store.read(state_file);
 let pl_rules = fs.readfile(rules_file) || '';
 check(st_pl_gid.effective?.proxy_local === true &&
 	st_pl_gid.effective?.skgid == 450 &&
@@ -565,7 +567,7 @@ check(st_pl_gid.effective?.proxy_local === true &&
 	!exists(st_pl_gid.effective?.inbound_sources, 'tun') &&
 	index(pl_rules, 'meta skgid 450 return') >= 0 &&
 	index(pl_rules, 'udp dport 123 return') >= 0 &&
-	length(filter(st_pl_gid.warnings || [], (w) => index(w, 'system group "nimbus" not found') >= 0)) == 0,
+	length(filter(st_pl_gid.warnings || [], (w) => w.code == state_store.W_NO_NIMBUS_GROUP)) == 0,
 	'--prepare-start records effective.skgid=450, generates skgid/NTP rules, and emits no missing-group warning');
 
 // Live process is running with self_pid (gid=0 != 450): --prepare-reload MUST return 0 (restart required) even when config.json is unchanged
@@ -576,12 +578,12 @@ check(run_sup_cmd('--prepare-reload', { NIMBUS_GROUP_FILE: grp_with_nimbus }) ==
 // Missing nimbus group degrades gracefully with warning and skips restart when config/core unchanged
 check(run_sup_cmd('--prepare-start', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
 	'--prepare-start degrades gracefully when nimbus group is missing');
-let st_pl_nogid = common.read_state(state_file);
+let st_pl_nogid = state_store.read(state_file);
 let pl_nogid_rules = fs.readfile(rules_file) || '';
 check(st_pl_nogid.effective?.proxy_local === true &&
 	st_pl_nogid.effective?.skgid == null &&
 	index(pl_nogid_rules, 'meta skgid') < 0 &&
-	length(filter(st_pl_nogid.warnings || [], (w) => index(w, 'system group "nimbus" not found') >= 0)) == 1,
+	length(filter(st_pl_nogid.warnings || [], (w) => w.code == state_store.W_NO_NIMBUS_GROUP)) == 1,
 	'missing nimbus group records skgid=null, omits meta skgid, and records clear warning');
 check(common.atomic_write(pid_file, self_pid + '\n', 0644), 'seed alive PID for no-gid unchanged reload');
 check(run_sup_cmd('--prepare-reload', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 10,
@@ -592,7 +594,7 @@ let held_lock = common.acquire_lock(0, lock_file);
 check(held_lock != null, 'acquire lock for reload contention test');
 check(run_sup_cmd('--prepare-reload', { NIMBUS_LOCK_TIMEOUT_MS: '40', NIMBUS_GROUP_FILE: grp_without_nimbus }) == 11,
 	'--prepare-reload returns exit code 11 (E_LOCKED) on lock contention without triggering fail handler');
-check(common.read_state(state_file)?.state == 'running',
+check(state_store.read(state_file)?.state == 'running',
 	'lock contention preserves healthy running state');
 common.release_lock(held_lock);
 
@@ -603,7 +605,7 @@ check(common.atomic_write(conf_dir + '/nimbus', uci_mem_changed, 0644), 'change 
 check(run_sup_cmd('--prepare-reload', { NIMBUS_GROUP_FILE: grp_without_nimbus, NIMBUS_CORE_STAMP_FILE: core_stamp_file }) == 0,
 	'--prepare-reload detects gomemlimit change and forces restart (rc=0)');
 let stamp_after_mem = trim(fs.readfile(core_stamp_file) || '');
-check(common.read_state(state_file)?.effective?.gomemlimit == '96MiB',
+check(state_store.read(state_file)?.effective?.gomemlimit == '96MiB',
 	'state.json records updated effective.gomemlimit=96MiB');
 check(stamp_after_mem != stamp_before_mem && index(stamp_after_mem, ':96MiB') >= 0,
 	'--prepare-reload embeds updated gomemlimit in core.stamp');
@@ -612,31 +614,31 @@ check(stamp_after_mem != stamp_before_mem && index(stamp_after_mem, ':96MiB') >=
 // and warns that router-local proxied outbound traffic stays blocked until stopped
 check(run_sup_cmd('--fail-handler', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
 	'--fail-handler transitions proxy_local=1 + Fake-IP service into in-place lockdown');
-let st_pl_lock = common.read_state(state_file);
+let st_pl_lock = state_store.read(state_file);
 let lock_rules_txt = fs.readfile(rules_file) || '';
 check(st_pl_lock.state == 'lockdown' &&
 	st_pl_lock.static_guard === false &&
 	index(lock_rules_txt, 'chain output_tcp {') >= 0 &&
 	index(lock_rules_txt, 'fc00::/18') >= 0 &&
-	length(filter(st_pl_lock.warnings || [], (w) => index(w, 'LOCKDOWN active while global.proxy_local="1": router-local proxied outbound traffic is blocked to prevent IP leaks; stop service to restore direct router outbound') >= 0)) == 1,
+	length(filter(st_pl_lock.warnings || [], (w) => w.code == state_store.W_LOCKDOWN_PROXY_LOCAL)) == 1,
 	'In-place lockdown keeps running output_tcp/Fake-IP rules intact and records router-local outbound recovery warning');
 
 // Direct downgrade from in-place lockdown (which holds stale LOCKDOWN/runtime warnings) -> static_guard=true
 // MUST drop stale in-place warnings so static guard never emits contradictory router-local block warnings
 check(run_sup_cmd('--fail-handler', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
 	'--fail-handler downgrading from in-place lockdown enters static guard');
-let st_pl_sg = common.read_state(state_file);
+let st_pl_sg = state_store.read(state_file);
 check(st_pl_sg.state == 'lockdown' &&
 	st_pl_sg.static_guard === true &&
 	length(st_pl_sg.warnings || []) == 0,
 	'Downgrading from in-place lockdown to static guard clears stale in-place warnings');
 
 // Direct fail_open=1 recovery from in-place lockdown also clears stale LOCKDOWN warnings
-check(common.write_state(st_pl_lock, state_file), 'restore in-place lockdown state with stale warnings');
+check(state_store.write(st_pl_lock, state_file), 'restore in-place lockdown state with stale warnings');
 check(write_uci_nimbus('1', 'dnsmasq_singbox', '1'), 'enable fail_open=1 for stale warning cleanup check');
 check(run_sup_cmd('--fail-handler', { NIMBUS_GROUP_FILE: grp_without_nimbus }) == 0,
 	'--fail-handler with fail_open=1 recovers from in-place lockdown');
-let st_fo_clear = common.read_state(state_file);
+let st_fo_clear = state_store.read(state_file);
 check(st_fo_clear.state == 'stopped' &&
 	st_fo_clear.static_guard === false &&
 	length(st_fo_clear.warnings || []) == 0,
@@ -653,7 +655,7 @@ check(run_sup_cmd('--prepare-start', live_hotplug_env) == 0, 'start live table f
 check(system([ '/usr/sbin/nft', 'delete', 'table', 'inet', 'nimbus' ]) == 0, 'delete live table');
 fs.unlink(rules_file);
 check(run_sup_cmd('--hotplug', live_hotplug_env) == 0, 'hotplug runs when table and rules.nft are both missing');
-check(common.read_state(state_file)?.state == 'lockdown' &&
+check(state_store.read(state_file)?.state == 'lockdown' &&
 	system([ '/bin/sh', '-c', '/usr/sbin/nft list table inet nimbus >/dev/null 2>&1' ]) == 0,
 	'hotplug enters fail-closed lockdown instead of silent fail-open when table and rules.nft are missing');
 check(run_sup_cmd('--stop', live_hotplug_env) == 0, 'clean up live table after hotplug fail-closed test');
@@ -713,7 +715,7 @@ let hp_dns_env = {
 	NIMBUS_DNSMASQ_HAS_NFTSET: '1'
 };
 check(run_sup_cmd('--prepare-start', hp_dns_env) == 0, '--prepare-start succeeds for dnsmasq_singbox + domain block rule');
-let st_hp_sb = common.read_state(state_file);
+let st_hp_sb = state_store.read(state_file);
 check(st_hp_sb.effective?.local_dns_server == null && st_hp_sb.effective?.acl_uses_direct_dns === false,
 	'state.json records local_dns_server=null and acl_uses_direct_dns=false when no local DNS or bypass domain rule exists');
 check(run_sup_cmd('--hotplug', hp_dns_env) == 0 && trim(fs.readfile(hp_noloop_cnt) || '') == '0',
@@ -724,7 +726,7 @@ check(run_sup_cmd('--hotplug', hp_dns_env) == 0 && trim(fs.readfile(hp_noloop_cn
 check(run_sup_cmd('--stop', hp_dns_env) == 0, 'stop service and restore dhcp before boot-failure static guard test');
 check(fs.stat(hp_dhcp_backup) == null, 'dns_backup.json cleaned on stop');
 check(run_sup_cmd('--prepare-start', { ...hp_dns_env, NIMBUS_BIN_PATH: '/nonexistent/sing-box' }) == 1, '--prepare-start fails with missing sing-box binary');
-let st_boot_fail = common.read_state(state_file);
+let st_boot_fail = state_store.read(state_file);
 let boot_fail_rules = fs.readfile(rules_file) || '';
 check(st_boot_fail?.state == 'lockdown' &&
 	st_boot_fail?.static_guard === true &&
@@ -768,8 +770,8 @@ check(system([ '/usr/sbin/nft', 'add', 'element', 'inet', 'nimbus', 'dom_r_keep_
 
 // Runtime crash enters in-place lockdown preserving live table and dom_rule_sigs
 check(run_sup_cmd('--fail-handler', live_dom_env) == 0, 'live --fail-handler enters in-place lockdown');
-check(common.read_state(state_file)?.state == 'lockdown' &&
-	common.read_state(state_file)?.static_guard === false,
+check(state_store.read(state_file)?.state == 'lockdown' &&
+	state_store.read(state_file)?.static_guard === false,
 	'live --fail-handler enters in-place lockdown preserving live table and dom_rule_sigs');
 
 // Modify r_mut while in lockdown and recover via --prepare-start:
@@ -847,7 +849,7 @@ let wait_env = {
 
 check(run_sup_cmd('--prepare-start', wait_env) == 12,
 	'--prepare-start returns exit code 12 when type=local has no upstream DNS');
-let st_wait = common.read_state(wait_env.NIMBUS_STATE_FILE);
+let st_wait = state_store.read(wait_env.NIMBUS_STATE_FILE);
 let wait_rules = fs.readfile(wait_env.NIMBUS_RULES_FILE) || '';
 check(st_wait?.state == 'waiting' && st_wait?.static_guard === true && st_wait?.last_error == null &&
 	st_wait?.fail_open === false &&
@@ -884,7 +886,7 @@ check(rc_wait_up == 0 && trim(fs.readfile(wait_init_log) || '') == 'reload:1',
 // Guarded wakeup from waiting -> running succeeds (exit 0) and publishes config.json with detected ISP DNS
 check(run_sup_cmd('--prepare-reload', { ...wait_env, NIMBUS_HOTPLUG_WAKEUP: '1' }) == 0,
 	'guarded NIMBUS_HOTPLUG_WAKEUP=1 --prepare-reload exits 0 when transitioning waiting -> running');
-let st_run_dns = common.read_state(wait_env.NIMBUS_STATE_FILE);
+let st_run_dns = state_store.read(wait_env.NIMBUS_STATE_FILE);
 let cfg_run_dns = common.read_json(wait_env.NIMBUS_CONFIG_FILE);
 check(st_run_dns?.state == 'running' &&
 	st_run_dns?.effective?.local_dns_source == 'wan' &&
@@ -926,18 +928,18 @@ let wait_uci_fo = replace(wait_uci_fc, "option fail_open '0'", "option fail_open
 check(common.atomic_write(conf_dir + '/nimbus', wait_uci_fo, 0644), 'write waiting test UCI (fail_open=1)');
 fs.unlink(wait_env.NIMBUS_RULES_FILE);
 check(run_sup_cmd('--prepare-start', wait_env) == 12, '--prepare-start returns 12 in fail_open=1 waiting state');
-let st_wait_fo = common.read_state(wait_env.NIMBUS_STATE_FILE);
+let st_wait_fo = state_store.read(wait_env.NIMBUS_STATE_FILE);
 check(st_wait_fo?.state == 'waiting' && st_wait_fo?.static_guard === false && st_wait_fo?.fail_open === true && fs.stat(wait_env.NIMBUS_RULES_FILE) == null,
 	'waiting state with fail_open=1 does not install static guard');
 
 // Verify --stop cleanly exits waiting state, clears local_dns_source, and blocks stale NIMBUS_HOTPLUG_WAKEUP=1
 check(run_sup_cmd('--stop', wait_env) == 0, '--stop cleanly transitions waiting -> stopped');
-let st_wait_stop = common.read_state(wait_env.NIMBUS_STATE_FILE);
+let st_wait_stop = state_store.read(wait_env.NIMBUS_STATE_FILE);
 check(st_wait_stop?.state == 'stopped' && st_wait_stop?.effective?.local_dns_source == 'none',
 	'--stop from waiting clears effective.local_dns_source from pending to none');
 common.atomic_write(wait_resolv, '# Interface wan\nnameserver 202.96.128.86\n', 0644);
 check(run_sup_cmd('--prepare-reload', { ...wait_env, NIMBUS_HOTPLUG_WAKEUP: '1' }) == 10 &&
-	common.read_state(wait_env.NIMBUS_STATE_FILE)?.state == 'stopped',
+	state_store.read(wait_env.NIMBUS_STATE_FILE)?.state == 'stopped',
 	'stale NIMBUS_HOTPLUG_WAKEUP=1 returns 10 and never resurrects a manually stopped service');
 
 // 14. Regression test: cmd_hotplug keeps reload_iface_sets pinned to live state.json topology (side)
@@ -968,7 +970,7 @@ check(common.write_json_atomic(hp_ubus_main_file, {
 let hp_uci_clean =
 	"config main 'global'\n\toption enabled '1'\n";
 check(common.atomic_write(conf_dir + '/nimbus', hp_uci_clean, 0644), 'write clean UCI without topology/wan_interfaces');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	topology: 'side',
 	static_guard: false,
@@ -1058,7 +1060,7 @@ fs.unlink(mid_teardown_state);
 check(run_sup_cmd('--stop', { ...no_byp_env, NIMBUS_NFT_DRY_RUN: '0', NFT_BIN: stop_probe_ok }) == 0,
 	'normal locked --stop succeeds with exit code 0');
 let st_mid_ok = common.read_json(mid_teardown_state);
-let st_after_ok = common.read_state(no_byp_env.NIMBUS_STATE_FILE);
+let st_after_ok = state_store.read(no_byp_env.NIMBUS_STATE_FILE);
 check(st_mid_ok?.state == 'running' &&
 	st_after_ok?.state == 'stopped' &&
 	st_after_ok?.last_error == null &&
@@ -1072,7 +1074,7 @@ fs.unlink(mid_teardown_state);
 check(run_sup_cmd('--stop', { ...no_byp_env, NIMBUS_NFT_DRY_RUN: '0', NFT_BIN: stop_probe_fail }) == 1,
 	'locked --stop returns exit code 1 when nft delete_table fails while still restoring dnsmasq');
 let st_mid_fail = common.read_json(mid_teardown_state);
-let st_stop_err = common.read_state(no_byp_env.NIMBUS_STATE_FILE);
+let st_stop_err = state_store.read(no_byp_env.NIMBUS_STATE_FILE);
 check(st_mid_fail?.state == 'running' &&
 	st_stop_err?.state == 'stopped' &&
 	fs.stat(no_byp_env.NIMBUS_DNS_BACKUP_FILE) == null &&
@@ -1092,14 +1094,14 @@ let rc_forced_stop = run_sup_cmd('--stop', {
 });
 common.release_lock(held_stop_lock);
 let st_mid_forced = common.read_json(mid_teardown_state);
-let st_after_forced = common.read_state(no_byp_env.NIMBUS_STATE_FILE);
+let st_after_forced = state_store.read(no_byp_env.NIMBUS_STATE_FILE);
 check(rc_forced_stop == 1 &&
 	st_mid_forced?.state == 'stopped' &&
 	index(st_mid_forced?.last_error || '', 'timed out acquiring nimbus lock') >= 0 &&
 	st_after_forced?.state == 'stopped' &&
 	fs.stat(no_byp_env.NIMBUS_DNS_BACKUP_FILE) == null &&
-	length(filter(st_after_forced?.warnings || [], (w) => index(w, 'timed out acquiring nimbus lock') >= 0)) == 1 &&
-	length(filter(st_after_forced?.warnings || [], (w) => index(w, 'failed to delete table inet nimbus on stop') >= 0)) == 1 &&
+	length(filter(st_after_forced?.warnings || [], (w) => w.code == state_store.W_STOP_LOCK_TIMEOUT)) == 1 &&
+	length(filter(st_after_forced?.warnings || [], (w) => w.code == state_store.W_STOP_NFT_DELETE)) == 1 &&
 	index(st_after_forced?.last_error || '', 'failed to delete table inet nimbus on stop') >= 0,
 	'lockless forced --stop (!lock_fh) writes stopped state before teardown and updates final warnings/last_error after teardown');
 
@@ -1153,7 +1155,7 @@ check(nft.table_exists({ nft_bin: nft_bin }) &&
 	ctrs_after_restart.ok === true &&
 	ctrs_after_restart.tcp_packets == 0 &&
 	ctrs_after_restart.tcp_bytes == 0 &&
-	common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'running',
+	state_store.read(restart_env.NIMBUS_STATE_FILE)?.state == 'running',
 	'--prepare-restart keeps table inet nimbus intact, resets counters, and maintains state=running');
 
 // Lock contention on --prepare-restart returns 11 (E_LOCKED) and preserves healthy running state
@@ -1161,14 +1163,14 @@ let restart_lock = common.acquire_lock(0, restart_env.NIMBUS_LOCK_FILE);
 check(restart_lock != null, 'acquire lock for --prepare-restart contention test');
 check(run_sup_cmd('--prepare-restart', { ...restart_env, NIMBUS_LOCK_TIMEOUT_MS: '40' }) == 11,
 	'--prepare-restart returns 11 (E_LOCKED) on lock contention');
-check(common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'running',
+check(state_store.read(restart_env.NIMBUS_STATE_FILE)?.state == 'running',
 	'--prepare-restart lock contention preserves running state');
 common.release_lock(restart_lock);
 
 // Precheck failure on --prepare-restart / --prepare-reload while healthy running preserves running service (rc=13) instead of killing it
 check(run_sup_cmd('--prepare-restart', { ...restart_env, NIMBUS_BIN_PATH: '/nonexistent/sing-box' }) == 13,
 	'--prepare-restart returns 13 (preserve live) on precheck failure while running daemon is alive');
-let st_pres = common.read_state(restart_env.NIMBUS_STATE_FILE);
+let st_pres = state_store.read(restart_env.NIMBUS_STATE_FILE);
 check(st_pres?.state == 'running' && st_pres?.static_guard === false &&
 	type(st_pres?.last_error) == 'string' && length(st_pres.last_error) > 0 &&
 	fs.stat(restart_env.NIMBUS_PID_FILE) != null &&
@@ -1177,7 +1179,7 @@ check(st_pres?.state == 'running' && st_pres?.static_guard === false &&
 
 check(run_sup_cmd('--prepare-reload', { ...restart_env, NIMBUS_PROFILE_PATH: '/nonexistent/bad.json' }) == 13,
 	'--prepare-reload returns 13 (preserve live) on invalid profile while running daemon is alive');
-check(common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'running' &&
+check(state_store.read(restart_env.NIMBUS_STATE_FILE)?.state == 'running' &&
 	nft.table_exists({ nft_bin: nft_bin }),
 	'--prepare-reload precheck failure preserves healthy running state and live table');
 
@@ -1190,7 +1192,7 @@ check(run_sup_cmd('--prepare-restart', {
 	NIMBUS_PROFILE_PATH: wait_profile,
 	NIMBUS_RESOLV_AUTO_PATH: wait_resolv
 }) == 12 &&
-	common.read_state(restart_env.NIMBUS_STATE_FILE)?.state == 'waiting' &&
+	state_store.read(restart_env.NIMBUS_STATE_FILE)?.state == 'waiting' &&
 	fs.stat(restart_env.NIMBUS_PID_FILE) != null,
 	'--prepare-restart returns 12 on missing upstream DNS and preserves live sing-box.pid');
 
@@ -1397,7 +1399,7 @@ let empty_core_env = {
 };
 check(run_sup_cmd('--prepare-start', empty_core_env) == 1,
 	'--prepare-start fails fast (exit 1) when core.active_bin is empty');
-let st_empty_core = common.read_state(empty_core_env.NIMBUS_STATE_FILE);
+let st_empty_core = state_store.read(empty_core_env.NIMBUS_STATE_FILE);
 check(st_empty_core?.state == 'lockdown' &&
 	index(st_empty_core?.last_error || '', 'Core Management') >= 0,
 	'--prepare-start with empty core.active_bin records Core Management guidance error without fallback');
@@ -1550,7 +1552,7 @@ check(run_sup_cmd('--stop', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' 
 	fs.readfile(persist_cache) == 'RUNTIME_UPDATED_V2',
 	'--stop from lockdown state does NOT write back dirty crash cache.db to flash');
 
-check(common.write_state({ state: 'running', last_error: null, warnings: [] }, cache_env.NIMBUS_STATE_FILE),
+check(state_store.write({ state: 'running', last_error: null, warnings: [] }, cache_env.NIMBUS_STATE_FILE),
 	'seed running state before clean --stop');
 check(common.atomic_write(run_cache, 'CLEAN_STOP_V4', 0600), 'write clean runtime cache.db before --stop');
 check(run_sup_cmd('--stop', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '1024' }) == 0 &&
@@ -1558,7 +1560,7 @@ check(run_sup_cmd('--stop', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '1024' }) =
 	fs.stat(run_cache) != null,
 	'--stop with insufficient flash space preserves runtime cache.db in tmpfs');
 
-check(common.write_state({ state: 'running', last_error: null, warnings: [] }, cache_env.NIMBUS_STATE_FILE),
+check(state_store.write({ state: 'running', last_error: null, warnings: [] }, cache_env.NIMBUS_STATE_FILE),
 	're-seed running state before clean --stop with space');
 check(run_sup_cmd('--stop', { ...cache_env, NIMBUS_CACHE_FREE_BYTES: '10485760' }) == 0 &&
 	fs.readfile(persist_cache) == 'CLEAN_STOP_V4' &&
@@ -1639,7 +1641,7 @@ let bad_lan_rc = run_sup_cmd('--prepare-start', {
 	NIMBUS_LOG_FILE: bad_lan_dir + '/nimbus.log',
 	NIMBUS_NFT_DRY_RUN: '1'
 });
-let bad_lan_st = common.read_state(bad_lan_state);
+let bad_lan_st = state_store.read(bad_lan_state);
 check(bad_lan_rc == 1 && bad_lan_st?.state == 'lockdown' &&
 	index(bad_lan_st?.last_error || '', 'invalid global.lan_interfaces') >= 0,
 	'supervisor --prepare-start fails fast on illegal global.lan_interfaces entry');
@@ -1692,7 +1694,7 @@ let recheck_env = {
 };
 let recheck_rc = run_sup_cmd('--prepare-start', recheck_env);
 let recheck_cfg = common.read_json(recheck_env.NIMBUS_CONFIG_FILE);
-let recheck_st = common.read_state(recheck_env.NIMBUS_STATE_FILE);
+let recheck_st = state_store.read(recheck_env.NIMBUS_STATE_FILE);
 check(recheck_rc == 0 && recheck_st?.state == 'running' &&
 	recheck_st?.effective?.local_dns_server == '202.96.128.86' &&
 	recheck_cfg?.dns?.servers?.[0]?.server == '202.96.128.86',
@@ -1708,7 +1710,7 @@ check(common.write_json_atomic(recheck_ubus, {
 }, 0644), 'update ubus dump with new wwan interface');
 let hp_sync_rc = system([ '/usr/bin/env', ...map(keys(recheck_env), (k) => k + '=' + recheck_env[k]),
 	'/usr/bin/ucode', '-S', '-L', nimbus_lib, sup_script, '--hotplug', 'ifup' ]);
-let hp_sync_st = common.read_state(recheck_env.NIMBUS_STATE_FILE);
+let hp_sync_st = state_store.read(recheck_env.NIMBUS_STATE_FILE);
 check(hp_sync_rc == 0 && hp_sync_st?.state == 'running' &&
 	index(hp_sync_st?.effective?.wan_interfaces || [], 'wan') >= 0 &&
 	index(hp_sync_st?.effective?.wan_interfaces || [], 'wwan') >= 0,
@@ -1758,7 +1760,7 @@ let iso_env = {
 	NIMBUS_SKIP_CRON_SYNC: '1'
 };
 check(run_sup_isolated('--prepare-start', iso_env) == 0 &&
-	common.read_state(iso_dir + '/state.json')?.state == 'running' &&
+	state_store.read(iso_dir + '/state.json')?.state == 'running' &&
 	fs.stat(iso_dir + '/config.json') != null &&
 	fs.stat(iso_dir + '/rules.nft') != null &&
 	fs.stat(iso_dir + '/nimbus.lock') != null &&
@@ -1771,7 +1773,7 @@ check(run_sup_isolated('--persist-cache', iso_env) == 0 &&
 check(common.atomic_write(iso_dir + '/sing-box.pid', '999999\n', 0644), 'seed isolated pid file');
 check(run_sup_isolated('--stop', iso_env) == 0 &&
 	fs.stat(iso_dir + '/sing-box.pid') == null &&
-	common.read_state(iso_dir + '/state.json')?.state == 'stopped',
+	state_store.read(iso_dir + '/state.json')?.state == 'stopped',
 	'NIMBUS_RUNTIME_DIR alone isolates pid cleanup and stop state');
 if (!had_default_state)
 	check(fs.stat(common.STATE_FILE) == null, 'NIMBUS_RUNTIME_DIR isolation leaves default STATE_FILE untouched');
@@ -1793,7 +1795,7 @@ check(common.atomic_write(conf_dir + '/nimbus',
 	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n", 0644),
 	'write enabled=1 fail_open=0 UCI for boot-guard');
 check(run_sup_isolated('--boot-guard', bg_env) == 0, '--boot-guard loads live static guard table');
-let bg_st = common.read_state(bg_dir + '/state.json');
+let bg_st = state_store.read(bg_dir + '/state.json');
 let bg_rules = fs.readfile(bg_dir + '/rules.nft') || '';
 check(bg_st?.state == 'preparing' && bg_st?.static_guard === true &&
 	index(bg_rules, 'chain input_guard_dns {') >= 0 &&
@@ -1867,7 +1869,7 @@ check(common.atomic_write(race_nft_mock, sprintf(
 	race_resolv
 ), 0755), 'write mock_nft_race.sh');
 check(common.atomic_write(conf_dir + '/nimbus', wait_uci_fc, 0644), 'seed fail_open=0 UCI for recheck_post race test');
-check(common.write_state({ state: 'running', static_guard: false, last_error: null, warnings: [] }, race_dir + '/state.json'),
+check(state_store.write({ state: 'running', static_guard: false, last_error: null, warnings: [] }, race_dir + '/state.json'),
 	'seed live running state before recheck_post race test');
 check(common.atomic_write(race_dir + '/sing-box.pid', self_pid + '\n', 0644), 'seed live pid for recheck_post race test');
 let race_rc = run_sup_isolated('--prepare-reload', {
@@ -1883,7 +1885,7 @@ let race_rc = run_sup_isolated('--prepare-reload', {
 	NIMBUS_NFT_CHECK_ONLY: '0',
 	NFT_BIN: race_nft_mock
 });
-let race_st = common.read_state(race_dir + '/state.json');
+let race_st = state_store.read(race_dir + '/state.json');
 check(race_rc == 1 && race_st?.state == 'lockdown' && race_st?.static_guard === true &&
 	index(race_st?.last_error || '', 'simulated second check error') >= 0,
 	'live reload failing after enter_waiting_upstream() clears has_healthy_live and exits 1 in static_guard lockdown (not false rc=13 running)');
@@ -1918,7 +1920,7 @@ let sc_env = {
 	NIMBUS_NFT_DRY_RUN: '1',
 	NIMBUS_NFT_CHECK_ONLY: '0'
 };
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	active_profile: 'comp_a',
 	active_kind: 'composer',
@@ -1928,10 +1930,10 @@ check(common.write_state({
 	last_error: null
 }, sc_dir + '/state.json'), 'seed comp_a running state');
 let sc_fail_rc = run_sup_isolated('--prepare-start', sc_env);
-let sc_lock_st = common.read_state(sc_dir + '/state.json');
+let sc_lock_st = state_store.read(sc_dir + '/state.json');
 check(sc_fail_rc == 1 && sc_lock_st?.active_profile == 'comp_b' && sc_lock_st?.composer == null,
 	'apply_standby_state clears stale comp_a composer summary after switching active_profile to comp_b');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	active_profile: 'comp_a',
 	active_kind: 'composer',
@@ -1941,7 +1943,7 @@ check(common.write_state({
 	last_error: null
 }, sc_dir + '/state.json'), 're-seed comp_a running state before --stop');
 run_sup_isolated('--stop', sc_env);
-let sc_stop_st = common.read_state(sc_dir + '/state.json');
+let sc_stop_st = state_store.read(sc_dir + '/state.json');
 check(sc_stop_st?.state == 'stopped' && sc_stop_st?.active_profile == 'comp_b' && sc_stop_st?.composer == null,
 	'cmd_stop clears stale comp_a composer summary after switching active_profile to comp_b');
 

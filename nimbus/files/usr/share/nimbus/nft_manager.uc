@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as net from 'network';
 
 const DEFAULT_NFT_BIN = '/usr/sbin/nft';
@@ -1471,7 +1472,7 @@ function apply_rules(opts) {
 	let run_dir = fs.dirname(out_path);
 	let list_sets_path = base_opts.list_sets_file ||
 		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
-	let wan_sets_path = base_opts.wan_sets_file || base_opts.wan_sets_path ||
+	let wan_sets_path = base_opts.wan_sets_file ||
 		((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);
 
 	if (base_opts.dry_run === true) {
@@ -1708,7 +1709,7 @@ function apply_static_guard(opts) {
 		let run_dir = fs.dirname(out_path);
 		let list_sets_path = options.list_sets_file ||
 			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.LIST_SETS_NFT_FILE) : null);
-		let wan_sets_path = options.wan_sets_file || options.wan_sets_path ||
+		let wan_sets_path = options.wan_sets_file ||
 			((run_dir && run_dir != '.') ? common.run_path(run_dir, common.WAN_SETS_NFT_FILE) : null);
 		if (list_sets_path != null)
 			fs.unlink(list_sets_path);
@@ -1954,10 +1955,10 @@ function check_fw4_lan_input(uci_cfg, opts) {
 	let warnings = [];
 
 	for (let ln in (net_ctx.unknown_lan_interfaces || [])) {
-		push(warnings, sprintf(
+		push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4, sprintf(
 			'configured LAN interface "%s" not found in OpenWrt network configuration or active interfaces; verify global.lan_interfaces',
 			ln
-		));
+		)));
 	}
 
 	if (type(fw_uci) == 'object') {
@@ -2030,34 +2031,34 @@ function check_fw4_lan_input(uci_cfg, opts) {
 
 			let policy = uc(trim('' + ((sec.input != null && length(trim('' + sec.input)) > 0) ? sec.input : default_input)));
 			if (policy != 'ACCEPT') {
-				push(warnings, sprintf(
+				push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4, sprintf(
 					'fw4 zone "%s" has input policy "%s" (expected ACCEPT); TCP REDIRECT, UDP TPROXY, and DNS hijack traffic may be blocked',
 					zname, policy
-				));
+				)));
 			}
 		}
 
 		if (has_fw_config && default_input != 'ACCEPT') {
 			for (let ln in lan_names) {
 				if (!exists(covered_lan, ln)) {
-					push(warnings, sprintf(
+					push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4, sprintf(
 						'LAN interface "%s" is not assigned to any fw4 zone while defaults.input is "%s" (expected ACCEPT); TCP REDIRECT, UDP TPROXY, and DNS hijack traffic may be blocked',
 						ln, default_input
-					));
+					)));
 				}
 			}
 		}
 
 		if (syn_flood) {
-			push(warnings,
+			push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
 				'fw4 defaults.syn_flood="1" (25/s burst 50) applies to LAN TCP REDIRECT connections entering INPUT; consider disabling syn_flood or raising synflood_rate/burst if high-concurrency LAN traffic experiences stalls'
-			);
+			));
 		}
 
 		if (topology == 'side' && drop_invalid && (!any_lan_zone_matched || any_lan_zone_unmasq)) {
-			push(warnings,
+			push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
 				'side-router mode with fw4 defaults.drop_invalid="1" and unmasqueraded LAN zone drops asymmetric bypassed TCP connections as ct state invalid; disable drop_invalid or enable masquerading on the LAN zone'
-			);
+			));
 		}
 	}
 
@@ -2075,9 +2076,9 @@ function check_fw4_lan_input(uci_cfg, opts) {
 
 			if (!warned_dns_redirect && (sec.dns_redirect == '1' || sec.dns_redirect === 1 || sec.dns_redirect === true)) {
 				warned_dns_redirect = true;
-				push(warnings,
+				push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
 					'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4), causing split TCP/UDP port-53 hijacking on proxied devices and overriding bypass/block device DNS isolation; disable dnsmasq dns_redirect and use nimbus dns.hijack_lan_dns instead'
-				);
+				));
 			}
 
 			if (check_ipv6_localservice && !warned_localservice &&
@@ -2085,9 +2086,9 @@ function check_fw4_lan_input(uci_cfg, opts) {
 				dnsmasq_serves_lan(sec, lan_names) &&
 				sec.localservice != '0' && sec.localservice !== 0 && sec.localservice !== false) {
 				warned_localservice = true;
-				push(warnings,
+				push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
 					'dns.hijack_lan_dns="1" while LAN has no IPv6 prefix and dnsmasq localservice="1": hijacked IPv6 GUA DNS queries may be dropped by dnsmasq unless LAN has an IPv6 prefix or localservice is set to 0'
-				);
+				));
 			}
 		}
 	}

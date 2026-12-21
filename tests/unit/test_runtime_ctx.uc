@@ -60,4 +60,37 @@ check(cenv.NIMBUS_UCI_CONFDIR == '/tmp/nb-uci' &&
 	cenv.NIMBUS_SKIP_DNS_RELOAD == '1',
 	'to_child_env exports canonical NIMBUS_* environment variables');
 
+// 5. Falsy non-null values, empty/relative state_file, and explicit false override precedence
+let edge_ctx = rctx.from_env({
+	state_file: 'relative.json',
+	dnsmasq_has_nftset: false,
+	same_fs: false,
+	tmp_free_bytes: 0,
+	bin_dir: '',
+	skip_routes: true,
+	skip_dns_reload: false,
+	crontab_file: '/tmp/custom-cron'
+});
+check(edge_ctx.runtime_dir == '/var/run/nimbus', 'from_env ignores relative state_file when deriving runtime_dir');
+check(edge_ctx.skip_dns_reload === false, 'from_env honors explicit skip_dns_reload=false over skip_routes=true');
+check(edge_ctx.skip_cron_sync === false, 'from_env honors ov.crontab_file when computing skip_cron_sync');
+
+let empty_state_ctx = rctx.from_env({ state_file: '   ' });
+check(empty_state_ctx.state_file == '/var/run/nimbus/state.json', 'from_env falls back on blank state_file');
+
+let edge_wopts = rctx.to_worker_opts(edge_ctx);
+check(edge_wopts.dnsmasq_has_nftset === false &&
+	edge_wopts.same_fs === false &&
+	edge_wopts.tmp_free_bytes === 0 &&
+	!exists(edge_wopts, 'bin_dir'),
+	'to_worker_opts preserves false/0 values and omits empty string keys');
+
+let edge_env = rctx.to_child_env(edge_ctx);
+check(!exists(edge_env, 'NIMBUS_BIN_DIR') && !exists(edge_env, 'NIMBUS_SKIP_DNS_RELOAD'),
+	'to_child_env omits empty/false keys');
+
+let split_ctx = rctx.from_env({ runtime_dir: '/tmp/rt-a', work_dir: '/tmp/wk-b' });
+check(split_ctx.config_file == '/tmp/rt-a/config.json' && split_ctx.runtime_cache_file == '/tmp/wk-b/cache.db',
+	'from_env separates runtime_dir (config/pid/state) from work_dir (cache.db)');
+
 printf('test_runtime_ctx.uc: %d assertions passed\n', passed);

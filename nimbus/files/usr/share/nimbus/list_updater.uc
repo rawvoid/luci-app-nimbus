@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as net from 'network';
 import * as nft from 'nft_manager';
 import * as dns from 'dns_manager';
@@ -1001,31 +1002,6 @@ function build_runtime_ctx_from_state(st) {
 	return ctx;
 }
 
-function merge_acl_warnings(existing_warnings, new_acl_warnings) {
-	let kept = [];
-	if (type(existing_warnings) == 'array') {
-		for (let w in existing_warnings) {
-			if (type(w) != 'string')
-				continue;
-			// Strip stale ACL/dnsmasq-nftset and Fake-IP ACL interaction warnings before appending fresh ones
-			if (index(w, 'Installed dnsmasq binary lacks nftset support') >= 0 ||
-				index(w, 'Access control domain count exceeded safety limit') >= 0 ||
-				index(w, 'domain bypass rules, but no valid non-loopback ') >= 0 ||
-				index(w, 'Fake-IP is enabled alongside kernel port rules') >= 0 ||
-				index(w, 'Fake-IP is active with dns.mode="dnsmasq_singbox" and direct-bypass') >= 0)
-				continue;
-			push(kept, w);
-		}
-	}
-	if (type(new_acl_warnings) == 'array') {
-		for (let nw in new_acl_warnings) {
-			if (type(nw) == 'string' && index(kept, nw) < 0)
-				push(kept, nw);
-		}
-	}
-	return kept;
-}
-
 function reload_access_control(uci_cfg, opts) {
 	let options = opts || {};
 	let state_path = options.state_file || common.STATE_FILE;
@@ -1044,7 +1020,7 @@ function reload_access_control(uci_cfg, opts) {
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let nftset_cap = resolve_dnsmasq_nftset(options);
 	let model = collect_access_model(uci_data, options);
-	let st = common.read_state(state_path) || {};
+	let st = state_store.read(state_path) || {};
 
 	let has_live_table = (st.state == 'running' || (st.state == 'lockdown' && st.static_guard !== true));
 	let service_active = (options.force_reload === true) || has_live_table;
@@ -1228,31 +1204,24 @@ function reload_access_control(uci_cfg, opts) {
 					nftset_cap = dres.dnsmasq_nftset;
 			}
 
-			for (let fw in cb.compute_fakeip_acl_warnings(uci_data, st?.effective?.fakeip, {
+			acl_warnings = state_store.merge_warnings(acl_warnings, cb.compute_fakeip_acl_warnings(uci_data, st?.effective?.fakeip, {
 				dns_mode: st?.effective?.dns_mode || uci_data?.dns?.mode
-			})) {
-				if (index(acl_warnings, fw) < 0)
-					push(acl_warnings, fw);
-			}
+			}));
 		}
 	}
 
 	if (type(st) == 'object' && (fs.stat(state_path) != null || options.state_file != null)) {
-		if (!st.state)
-			st.state = 'stopped';
-		st.access = {
-			...model.summary,
-			dnsmasq_nftset: (nftset_cap === true)
-		};
-		if (type(st.effective) != 'object')
-			st.effective = {};
-		st.effective.acl_uses_direct_dns = latest_uses_direct_dns;
-		st.effective.acl_direct_dns = latest_acl_direct_dns;
-		if (new_dom_sigs != null)
-			st.dom_rule_sigs = new_dom_sigs;
-		if (service_active && !used_ip_set_only && options.skip_dns !== true)
-			st.warnings = merge_acl_warnings(st.warnings, acl_warnings);
-		common.write_state(st, state_path);
+		state_store.patch_access_reload(state_path, {
+			access: {
+				...model.summary,
+				dnsmasq_nftset: (nftset_cap === true)
+			},
+			acl_uses_direct_dns: latest_uses_direct_dns,
+			acl_direct_dns: latest_acl_direct_dns,
+			dom_rule_sigs: new_dom_sigs,
+			replace_acl_warnings: (service_active && !used_ip_set_only && options.skip_dns !== true),
+			acl_warnings: acl_warnings
+		});
 	}
 
 	if (lock_fh)
@@ -1451,7 +1420,7 @@ function update_lists(section_id, opts) {
 	common.ensure_dir(tmp_dir, 0755);
 
 	let state_path = options.state_file || common.STATE_FILE;
-	let prev_state = common.read_state(state_path);
+	let prev_state = state_store.read(state_path);
 	let list_meta_updates = {};
 	let staged_commits = [];
 	let results = [];
@@ -1590,7 +1559,7 @@ function update_lists(section_id, opts) {
 
 	// Re-read UCI and state under lock to prevent TOCTOU writes to deleted/modified list_sources
 	let fresh_uci = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let st = common.read_state(state_path) || {};
+	let st = state_store.read(state_path) || {};
 	if (!st.state)
 		st.state = 'stopped';
 
@@ -1699,14 +1668,12 @@ function update_lists(section_id, opts) {
 	}
 
 	// Merge updates first, then prune deleted or non-url sections so failed pre-lock downloads never resurrect them
-	let merged_meta = common.merge_meta_updates(st.list_meta, list_meta_updates);
-	for (let mk in keys(merged_meta)) {
-		let uci_sec = fresh_uci?.[mk];
-		if (type(uci_sec) != 'object' || uci_sec['.type'] != 'list_source' || (uci_sec.type || 'url') != 'url')
-			delete merged_meta[mk];
+	let valid_list_ids = {};
+	for (let mk, uci_sec in (fresh_uci || {})) {
+		if (type(uci_sec) == 'object' && uci_sec['.type'] == 'list_source' && (uci_sec.type || 'url') == 'url')
+			valid_list_ids[mk] = true;
 	}
-	st.list_meta = merged_meta;
-	common.write_state(st, state_path);
+	state_store.patch_meta(state_path, 'list_meta', list_meta_updates, valid_list_ids);
 
 	let any_changed = (any_ip_changed || any_domain_changed);
 	let hot_reloaded = false;

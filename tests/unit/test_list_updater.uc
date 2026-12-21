@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as nft from 'nft_manager';
 import * as lu from 'list_updater';
 
@@ -167,7 +168,7 @@ let uci_text =
 check(common.atomic_write(conf_dir + '/nimbus', uci_text, 0644), 'seed nimbus uci config');
 let uci_hash_before = common.sha256_file(conf_dir + '/nimbus');
 
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, state_file), 'seed running state');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, state_file), 'seed running state');
 
 let list_opts = {
 	uci_confdir: conf_dir,
@@ -308,7 +309,7 @@ check(upd_304.ok === true && upd_304.results[0].status == 'unchanged' &&
 	'HTTP 304 Not Modified (no tmp_path written by curl -z) preserves cache file and computes counts/sha256');
 
 // Verify runtime metadata is stored in state.json list_meta & access and NEVER in UCI
-let st_after = common.read_state(state_file);
+let st_after = state_store.read(state_file);
 check(type(st_after.list_meta?.cn_ipv4) == 'object' &&
 	st_after.list_meta.cn_ipv4.sha256 == expected_v1_sha &&
 	st_after.list_meta.cn_ipv4.v4_count == 3 &&
@@ -389,9 +390,9 @@ check(cron_off.ok === true && cron_off.changed === true &&
 
 // 8. Concurrent state transition during slow download & nimbus.lock serialization
 let remote_payload_v2 = '# BGP export v2\n1.0.1.0/24\n223.5.5.5/32\n';
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
-	warnings: [ 'before' ],
+	warnings: [ state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'before') ],
 	core: { version: '1.14.4' },
 	last_error: null
 }, state_file), 'seed running state before concurrent stop test');
@@ -405,9 +406,9 @@ let upd_conc = lu.update_lists('cn_ipv4', {
 		return { rc: 0, output: '' };
 	},
 	runner: (argv) => {
-		common.write_state({
+		state_store.write({
 			state: 'stopped',
-			warnings: [ 'stopped-during-curl' ],
+			warnings: [ state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'stopped-during-curl') ],
 			core: { version: '1.14.4' },
 			last_error: null
 		}, state_file);
@@ -416,11 +417,11 @@ let upd_conc = lu.update_lists('cn_ipv4', {
 		return 0;
 	}
 });
-let st_conc = common.read_state(state_file);
+let st_conc = state_store.read(state_file);
 check(upd_conc.ok === true && upd_conc.hot_reloaded === false && nft_called_after_stop == 0,
 	'update_lists skips nft reload when state transitioned to stopped during download');
 check(st_conc.state == 'stopped' &&
-	st_conc.warnings[0] == 'stopped-during-curl' &&
+	st_conc.warnings[0]?.message == 'stopped-during-curl' &&
 	st_conc.list_meta?.cn_ipv4?.status == 'updated' &&
 	st_conc.access?.v4_count == 3,
 	'update_lists preserves concurrent state=stopped while committing fresh list_meta and access counts');
@@ -451,7 +452,7 @@ check(rel_locked.ok === false && rel_locked.code == common.ERR_LOCKED,
 common.release_lock(held_fh);
 
 // 9. reload_access_control surfaces nft -f failure & preserves static_guard
-check(common.write_state({ state: 'running', access: { enabled: true, v4_count: 99 } }, state_file),
+check(state_store.write({ state: 'running', access: { enabled: true, v4_count: 99 } }, state_file),
 	'seed running state before nft reload failure test');
 let rel_fail = lu.reload_access_control(null, {
 	...list_opts,
@@ -461,10 +462,10 @@ let rel_fail = lu.reload_access_control(null, {
 check(rel_fail.ok === false && rel_fail.code == common.ERR_INTERNAL &&
 	index(rel_fail.error, 'simulated nft syntax failure') >= 0,
 	'reload_access_control propagates nft.apply_rules failure instead of swallowing it');
-check(common.read_state(state_file)?.access?.v4_count == 99,
+check(state_store.read(state_file)?.access?.v4_count == 99,
 	'reload_access_control preserves previous state.json access count on nft failure');
 
-check(common.write_state({
+check(state_store.write({
 	state: 'lockdown',
 	static_guard: true,
 	access: { enabled: true, v4_count: 0, v6_count: 0, domain_count: 0 }
@@ -481,7 +482,7 @@ let rel_sg = lu.reload_access_control(null, {
 check(rel_sg.ok === true && rel_sg.hot_reloaded === false && sg_reload_calls == 0,
 	'reload_access_control skips live nft reload during static_guard lockdown');
 
-check(common.write_state({
+check(state_store.write({
 	state: 'waiting',
 	static_guard: true,
 	fail_open: false,
@@ -528,7 +529,7 @@ let uci_with_remote_dom = uci_text +
 	"\toption enabled '1'\n" +
 	"\toption url 'https://example.com/adblock.txt'\n";
 check(common.atomic_write(conf_dir + '/nimbus', uci_with_remote_dom, 0644), 'add remote_ads list_source');
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, state_file), 'reset running state for community list test');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, state_file), 'reset running state for community list test');
 let community_adblock =
 	'[Adblock Plus 2.0]\n' +
 	'! Title: StevenBlack + AdGuard Combined\n' +
@@ -639,7 +640,7 @@ let dom_uci_1 =
 	"config access_rule 'r_rem_dom'\n\toption name 'Remote Dom Bypass'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'remote_dom'\n\toption policy 'bypass'\n\n" +
 	"config access_rule 'r_keep'\n\toption name 'Keep Bypass'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'keep.example.net'\n\toption policy 'bypass'\n";
 check(common.atomic_write(dom_conf_dir + '/nimbus', dom_uci_1, 0644), 'seed dom_uci_1');
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, dom_state_file), 'seed dom_state_file');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, dom_state_file), 'seed dom_state_file');
 
 let upd_dom_1 = lu.update_lists('remote_dom', {
 	...dom_opts,
@@ -735,7 +736,7 @@ check(rel_carved.ok === true && rel_carved.hot_reloaded === true &&
 let url_change_argv = null;
 let dom_uci_new_url = replace(uci_text, 'https://example.com/chnroutes.txt', 'https://mirror.example.org/chnroutes-v2.txt');
 check(common.atomic_write(conf_dir + '/nimbus', dom_uci_new_url, 0644), 'change cn_ipv4 URL in UCI');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	list_meta: {
 		cn_ipv4: {
@@ -756,7 +757,7 @@ let upd_new_url = lu.update_lists('cn_ipv4', {
 check(upd_new_url.ok === true &&
 	type(url_change_argv) == 'array' &&
 	index(url_change_argv, '-z') < 0 &&
-	common.read_state(state_file)?.list_meta?.cn_ipv4?.url == 'https://mirror.example.org/chnroutes-v2.txt',
+	state_store.read(state_file)?.list_meta?.cn_ipv4?.url == 'https://mirror.example.org/chnroutes-v2.txt',
 	'changing remote list_source URL skips curl -z conditional mtime trap and updates list_meta.url');
 
 // Flip cn_ipv4 format to domain while cache holds IP CIDR (1.0.1.0/24) and server returns HTTP 304 (no -o written)
@@ -771,7 +772,7 @@ let upd_empty_304 = lu.update_lists('cn_ipv4', {
 check(upd_empty_304.ok === false &&
 	upd_empty_304.all_succeeded === false &&
 	upd_empty_304.results[0].status == 'failed' &&
-	common.read_state(state_file)?.list_meta?.cn_ipv4?.status == 'failed',
+	state_store.read(state_file)?.list_meta?.cn_ipv4?.status == 'failed',
 	'HTTP 304 with 0 valid entries for current format fails cleanly instead of reporting status=unchanged');
 
 // 14. Dynamic Fake-IP + bypass lan_device warnings added & cleared on reload_access_control
@@ -781,22 +782,22 @@ let fip_uci_with_dev =
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
 	"config lan_device 'dev_tv'\n\toption name 'Apple TV'\n\toption enabled '1'\n\toption ip '192.168.1.88'\n\toption policy 'bypass'\n";
 check(common.atomic_write(conf_dir + '/nimbus', fip_uci_with_dev, 0644), 'seed fip_uci_with_dev');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	effective: {
 		dns_mode: 'dnsmasq_singbox',
 		fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] }
 	},
-	warnings: [ 'keep-existing-core-warning' ],
+	warnings: [ state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'keep-existing-core-warning') ],
 	last_error: null
 }, state_file), 'seed state.json with active Fake-IP');
 
 let rel_fip_add = lu.reload_access_control(null, list_opts);
-let st_fip_add = common.read_state(state_file);
+let st_fip_add = state_store.read(state_file);
 check(rel_fip_add.ok === true &&
-	length(filter(rel_fip_add.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1 &&
-	length(filter(st_fip_add.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1 &&
-	index(st_fip_add.warnings || [], 'keep-existing-core-warning') >= 0,
+	length(filter(rel_fip_add.warnings || [], (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 1 &&
+	length(filter(st_fip_add.warnings || [], (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 1 &&
+	length(filter(st_fip_add.warnings || [], (w) => w.message == 'keep-existing-core-warning')) == 1,
 	'reload_access_control emits and persists Fake-IP + bypass LAN device warning while preserving unrelated warnings');
 
 let fip_uci_no_dev = replace(fip_uci_with_dev,
@@ -804,11 +805,11 @@ let fip_uci_no_dev = replace(fip_uci_with_dev,
 	'');
 check(common.atomic_write(conf_dir + '/nimbus', fip_uci_no_dev, 0644), 'remove bypass lan_device');
 let rel_fip_del = lu.reload_access_control(null, list_opts);
-let st_fip_del = common.read_state(state_file);
+let st_fip_del = state_store.read(state_file);
 check(rel_fip_del.ok === true &&
-	length(filter(rel_fip_del.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 0 &&
-	length(filter(st_fip_del.warnings || [], (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 0 &&
-	index(st_fip_del.warnings || [], 'keep-existing-core-warning') >= 0,
+	length(filter(rel_fip_del.warnings || [], (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 0 &&
+	length(filter(st_fip_del.warnings || [], (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 0 &&
+	length(filter(st_fip_del.warnings || [], (w) => w.message == 'keep-existing-core-warning')) == 1,
 	'deleting bypass lan_device clears stale Fake-IP warning from state.json without touching unrelated warnings');
 
 // 15. access_cache.json metadata caching & lazy unreferenced source skip
@@ -919,7 +920,7 @@ let batch_fail_uci =
 	"config list_source 'u3_loc'\n\toption name 'U3 Local'\n\toption type 'local'\n\toption format 'ip'\n\toption enabled '1'\n\toption filename 'custom_direct.txt'\n\n" +
 	"config access_rule 'r_u1'\n\toption name 'Rule U1'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'u1'\n\toption policy 'bypass'\n";
 check(common.atomic_write(conf_dir + '/nimbus', batch_fail_uci, 0644), 'seed batch_fail_uci');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	effective: {
 		dns_mode: 'dnsmasq_singbox',
@@ -945,7 +946,7 @@ let upd_all_fail = lu.update_lists(null, {
 		return 28;
 	}
 });
-let st_after_all_fail = common.read_state(state_file);
+let st_after_all_fail = state_store.read(state_file);
 check(upd_all_fail.ok === false &&
 	upd_all_fail.all_succeeded === false &&
 	upd_all_fail.code == common.ERR_NETWORK &&
@@ -967,7 +968,7 @@ let upd_u1_init = lu.update_lists('u1', {
 	}
 });
 check(upd_u1_init.ok === true && upd_u1_init.results[0].v4_count == 1 && upd_u1_init.results[0].v6_count == 0 &&
-	common.read_state(state_file)?.access?.v6_count == 0,
+	state_store.read(state_file)?.access?.v6_count == 0,
 	'initial u1 update with family=ipv4 loads only IPv4 entry');
 
 let uci_u1_auto = replace(uci_without_u2, "\toption family 'ipv4'\n", "\toption family 'auto'\n");
@@ -993,7 +994,7 @@ check(upd_u1_304_drift.ok === true &&
 	!drift_tried_list_sets &&
 	index(drift_rules_txt, 'set src_u1_v4 {') >= 0 &&
 	index(drift_rules_txt, 'set src_u1_v6 {') >= 0 &&
-	common.read_state(state_file)?.access?.v6_count == 1,
+	state_store.read(state_file)?.access?.v6_count == 1,
 	'changing list family (ipv4 -> auto) skips ip_sets_only and directly runs full table rebuild even on HTTP 304');
 
 // Verify warnings propagation from reload_access_control in update_lists (domain update triggers full reload + Fake-IP warning)
@@ -1010,7 +1011,7 @@ let upd_dom_warn = lu.update_lists('u_dom', {
 });
 check(upd_dom_warn.ok === true &&
 	type(upd_dom_warn.warnings) == 'array' &&
-	length(filter(upd_dom_warn.warnings, (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1,
+	length(filter(upd_dom_warn.warnings, (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 1,
 	'update_lists propagates warnings array from reload_access_control');
 
 // 16.4 compute_dnsmasq_bin_sig & try_get_cached_dnsmasq_nftset invalidation via fs.stat
@@ -1055,11 +1056,12 @@ check(ip_only_model.source_entries.u_dom.trusted === false &&
 	'collect_access_model(ip_sets_only=true) skips reading cached active domain list while preserving summary.domain_count');
 
 // 17. Verify reload_access_control strips stale "no valid non-loopback upstream DNS" warning once upstream DNS is available
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	warnings: [
-		'dns.mode="dnsmasq_singbox" is active with domain bypass rules, but no valid non-loopback upstream DNS server was found; domain bypass rules may receive Fake-IPs',
-		'unrelated-warning'
+		state_store.make_warning(state_store.W_ACL_NO_DIRECT_DNS, state_store.SCOPE_ACL,
+			'dns.mode="dnsmasq_singbox" is active with domain bypass rules, but no valid non-loopback upstream DNS server was found; domain bypass rules may receive Fake-IPs'),
+		state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, 'unrelated-warning')
 	],
 	last_error: null
 }, state_file), 'seed state.json with stale upstream DNS ACL warning');
@@ -1067,10 +1069,10 @@ let rel_clr_warn = lu.reload_access_control(null, {
 	...list_opts,
 	wan_dns_servers: [ '202.96.128.86' ]
 });
-let st_clr_warn = common.read_state(state_file);
+let st_clr_warn = state_store.read(state_file);
 check(rel_clr_warn.ok === true &&
-	length(filter(st_clr_warn.warnings || [], (w) => index(w, 'domain bypass rules, but no valid non-loopback ') >= 0)) == 0 &&
-	index(st_clr_warn.warnings || [], 'unrelated-warning') >= 0,
+	length(filter(st_clr_warn.warnings || [], (w) => w.code == state_store.W_ACL_NO_DIRECT_DNS)) == 0 &&
+	length(filter(st_clr_warn.warnings || [], (w) => w.message == 'unrelated-warning')) == 1,
 	'reload_access_control strips stale no-valid-non-loopback-upstream-DNS warning while keeping unrelated warnings');
 
 // 18. Single-family IP list ip_sets_only hot-reload, first-download fast-path, and schema drift full rebuild
@@ -1117,7 +1119,7 @@ let fam_opts = {
 };
 
 // First download (prev_meta == null) MUST stay on ip_sets_only fast-path and only emit single-family sets!
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, fam_state), 'seed clean running state without list_meta');
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, fam_state), 'seed clean running state without list_meta');
 let first_dl_cmds = [];
 let first_dl = lu.update_lists('only_v4', {
 	...fam_opts,
@@ -1143,7 +1145,7 @@ check(first_dl.ok === true && first_dl.hot_reloaded === true &&
 	'first download (prev_meta == null) uses ip_sets_only and flushes only declared single-family sets');
 
 // Failed first download (prev_meta has status=failed but no family/format) -> retry still uses ip_sets_only
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	list_meta: { only_v4: { status: 'failed', error: 'timeout' } },
 	warnings: [],
@@ -1214,7 +1216,7 @@ check(fb_rl.ok === true && fb_rl.hot_reloaded === true &&
 	'ip_sets_only fallback to full reload re-collects domain lists and preserves 99-nimbus-acl.conf');
 
 // 20. Format drift from domain -> ip WITH new content (changed=true) MUST still trigger full rebuild (not ip_sets_only)
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	list_meta: { only_v4: { format: 'domain', family: 'auto', sha256: 'oldhash' } },
 	warnings: [],
@@ -1244,7 +1246,7 @@ let uci_shrink_v4 = replace(fam_uci_drifted,
 	"list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'auto'",
 	"list_source 'only_v4'\n\toption name 'Only V4'\n\toption type 'url'\n\toption format 'ip'\n\toption family 'ipv4'");
 check(common.atomic_write(fam_conf + '/nimbus', uci_shrink_v4, 0644), 'shrink only_v4 family from auto back to ipv4');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	list_meta: { only_v4: { format: 'ip', family: 'auto', sha256: 'oldhash2' } },
 	warnings: [],
@@ -1301,7 +1303,7 @@ let live_uci_out =
 	"config list_source 'both_auto'\n\toption name 'Auto'\n\toption type 'local'\n\toption format 'ip'\n\toption family 'auto'\n\toption enabled '1'\n\toption filename 'both.txt'\n\n" +
 	"config access_rule 'r_auto'\n\toption enabled '1'\n\toption match_type 'list'\n\toption proto 'all'\n\toption list_id 'both_auto'\n\toption policy 'bypass'\n";
 check(common.atomic_write(fam_conf + '/nimbus', live_uci_out, 0644), 'write live v4-only output_proxy uci');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	effective: { fakeip: { ipv4: [ '198.18.0.0/15' ], ipv6: [] } },
 	warnings: [],
@@ -1321,7 +1323,7 @@ check(live_hot.ok === true && live_hot.hot_reloaded === true &&
 	'live nft ip_sets_only succeeds with zero ENOENT by flushing only declared src_both_auto_v4');
 
 // Under short_circuit_bypass (no fakeip, no output proxy), live ip_sets_only sees 0 declared src_* sets and stays no-op without failing
-check(common.write_state({ state: 'running', effective: { fakeip: { ipv4: [], ipv6: [] } }, warnings: [], last_error: null }, fam_state),
+check(state_store.write({ state: 'running', effective: { fakeip: { ipv4: [], ipv6: [] } }, warnings: [], last_error: null }, fam_state),
 	'seed running state without fakeip for short_circuit_bypass live check');
 let live_sc_full = lu.reload_access_control(null, { ...fam_opts, nft_bin: live_nft_bin });
 fs.unlink(fam_list_sets);
@@ -1341,7 +1343,7 @@ check(common.atomic_write(fam_conf + '/nimbus', drift_uci_off, 0644), 'write pen
 check(common.atomic_write(fam_conf + '/network',
 	"config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.2'\n\toption netmask '255.255.255.0'\n\toption gateway '192.168.1.1'\n",
 	0644), 'write pending network drift (side via lan.gateway)');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	topology: 'main',
 	effective: {
@@ -1374,7 +1376,7 @@ check(common.atomic_write(fam_conf + '/nimbus', drift_uci_on, 0644), 'write pend
 check(common.atomic_write(fam_conf + '/network',
 	"config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n",
 	0644), 'write pending network drift (main static lan)');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	topology: 'side',
 	effective: {
@@ -1411,7 +1413,7 @@ let dd_uci_blk =
 	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
 	"config access_rule 'r_blk'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'ads.example.com'\n\toption policy 'block'\n";
 check(common.atomic_write(fam_conf + '/nimbus', dd_uci_blk, 0644), 'write dd_uci_blk (no domain bypass)');
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	topology: 'main',
 	effective: { proxy_local: true },
@@ -1442,7 +1444,7 @@ let dd_uci_byp = dd_uci_blk +
 	"\nconfig access_rule 'r_byp'\n\toption enabled '1'\n\toption match_type 'domain'\n\toption proto 'all'\n\tlist domains 'cn.example.com'\n\toption policy 'bypass'\n";
 check(common.atomic_write(fam_conf + '/nimbus', dd_uci_byp, 0644), 'write dd_uci_byp (with domain bypass)');
 let dd_res_with_byp = lu.reload_access_control(null, dd_opts);
-let st_with_byp = common.read_state(fam_state);
+let st_with_byp = state_store.read(fam_state);
 check(dd_res_with_byp.ok === true &&
 	index(fs.readfile(dd_rules_file) || '', '202.96.128.86 tcp dport 53 return') >= 0 &&
 	index(fs.readfile(dd_rules_file) || '', '202.96.128.86 udp dport 53') >= 0 &&
@@ -1458,7 +1460,7 @@ let dd_uci_byp_disabled = replace(dd_uci_byp,
 check(common.atomic_write(fam_conf + '/nimbus', dd_uci_byp_disabled, 0644), 'disable last domain bypass rule');
 let dd_res_dis = lu.reload_access_control(null, dd_opts);
 let dd_rules_dis = fs.readfile(dd_rules_file) || '';
-let st_after_dis = common.read_state(fam_state);
+let st_after_dis = state_store.read(fam_state);
 check(dd_res_dis.ok === true &&
 	index(dd_rules_dis, '202.96.128.86') < 0 &&
 	st_after_dis?.effective?.acl_uses_direct_dns === false &&
@@ -1466,7 +1468,7 @@ check(dd_res_dis.ok === true &&
 	'reload_access_control removes stale :53 WAN DNS bypass rule and clears state.effective.acl_* when last domain bypass rule is disabled');
 
 // Also verify deleting the last domain bypass rule from a state with acl_uses_direct_dns=true & acl_direct_dns='202.96.128.86'
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	topology: 'main',
 	effective: {
@@ -1480,7 +1482,7 @@ check(common.write_state({
 check(common.atomic_write(fam_conf + '/nimbus', dd_uci_blk, 0644), 'delete last domain bypass rule');
 let dd_res_del = lu.reload_access_control(null, dd_opts);
 let dd_rules_del = fs.readfile(dd_rules_file) || '';
-let st_after_del = common.read_state(fam_state);
+let st_after_del = state_store.read(fam_state);
 check(dd_res_del.ok === true &&
 	index(dd_rules_del, '202.96.128.86') < 0 &&
 	st_after_del?.effective?.acl_uses_direct_dns === false &&

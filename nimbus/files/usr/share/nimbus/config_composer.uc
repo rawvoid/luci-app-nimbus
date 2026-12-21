@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 
 const SCHEMA_VERSION = 1;
 const DEFAULT_EXCLUDE_TYPES = [ 'selector', 'urltest', 'direct', 'block', 'dns' ];
@@ -1076,7 +1077,8 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map) {
 				}
 				if (!reused) {
 					final_tag = sprintf('%s #%d', base_tag, seq);
-					warn_msg = sprintf('duplicate outbound tag "%s" renamed to "%s"', base_tag, final_tag);
+					warn_msg = state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+						sprintf('duplicate outbound tag "%s" renamed to "%s"', base_tag, final_tag));
 					push(warnings, warn_msg);
 				}
 			}
@@ -1358,7 +1360,8 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 		let pid = ns.profile_id;
 		let sec = profile_lookup[pid];
 		if (!sec) {
-			let msg = sprintf('node set "%s" references missing UCI profile section "%s"', ns.name || ns.id, pid);
+			let msg = state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+				sprintf('node set "%s" references missing UCI profile section "%s"', ns.name || ns.id, pid));
 			push(warnings, msg);
 			push(per_set_warnings[ns.id], msg);
 			per_set_nodes[ns.id] = [];
@@ -1370,7 +1373,8 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 			doc_cache[pid] = load_source_doc(pid, sec, options, profiles_dir);
 		let doc = doc_cache[pid];
 		if (doc == null) {
-			let msg = sprintf('node set "%s" source file not found or invalid JSON: %s', ns.name || ns.id, sec.filename || pid);
+			let msg = state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+				sprintf('node set "%s" source file not found or invalid JSON: %s', ns.name || ns.id, sec.filename || pid));
 			push(warnings, msg);
 			push(per_set_warnings[ns.id], msg);
 			per_set_nodes[ns.id] = [];
@@ -1474,7 +1478,8 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 		}
 
 		if (per_set_counts[ns.id] == 0) {
-			let msg = sprintf('node set "%s" matched 0 nodes from profile "%s"', ns.name || ns.id, pid);
+			let msg = state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+				sprintf('node set "%s" matched 0 nodes from profile "%s"', ns.name || ns.id, pid));
 			push(warnings, msg);
 			push(per_set_warnings[ns.id], msg);
 		}
@@ -1536,7 +1541,8 @@ function resolve_group_members(g, comp, extracted, warnings) {
 		for (let out_id in sp_refs) {
 			if (!exists(out_lookup, out_id)) {
 				if (type(warnings) == 'array')
-					push(warnings, sprintf('outbound group "%s" references unknown standalone outbound "%s"', g.tag, out_id));
+					push(warnings, state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+						sprintf('outbound group "%s" references unknown standalone outbound "%s"', g.tag, out_id)));
 				continue;
 			}
 			let o = out_lookup[out_id];
@@ -1544,8 +1550,9 @@ function resolve_group_members(g, comp, extracted, warnings) {
 				continue;
 			if (!is_standalone_proxy_type(o)) {
 				if (type(warnings) == 'array')
-					push(warnings, sprintf('outbound group "%s" skipped non-proxy standalone outbound "%s" (%s)',
-						g.tag, o.tag || out_id, o.type || 'unknown'));
+					push(warnings, state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+						sprintf('outbound group "%s" skipped non-proxy standalone outbound "%s" (%s)',
+							g.tag, o.tag || out_id, o.type || 'unknown')));
 				continue;
 			}
 			add_member(o.tag, false);
@@ -1559,7 +1566,8 @@ function resolve_group_members(g, comp, extracted, warnings) {
 		for (let ns_id in (g.node_sets || [])) {
 			if (!exists(extracted.node_set_lookup, ns_id)) {
 				if (type(warnings) == 'array')
-					push(warnings, sprintf('outbound group "%s" references unknown node set "%s"', g.tag, ns_id));
+					push(warnings, state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+						sprintf('outbound group "%s" references unknown node set "%s"', g.tag, ns_id)));
 				continue;
 			}
 			if (exists(extracted.per_set_nodes, ns_id))
@@ -1621,8 +1629,9 @@ function compose(uci_cfg, opts) {
 
 		if (g.type == 'selector' && type(gobj.default) == 'string' && length(gobj.default) > 0 &&
 			index(members, gobj.default) < 0) {
-			push(warnings, sprintf('outbound group "%s" default "%s" is not in resolved members and was removed',
-				g.tag, gobj.default));
+			push(warnings, state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+				sprintf('outbound group "%s" default "%s" is not in resolved members and was removed',
+					g.tag, gobj.default)));
 			delete gobj.default;
 		}
 
@@ -1796,7 +1805,8 @@ function query_nodes(uci_cfg, opts) {
 			let ns = extracted.node_set_lookup[ns_id];
 			if (ns.enabled !== true) {
 				per_set_counts[ns_id] = 0;
-				push(warnings, sprintf('node set "%s" is disabled', ns.name || ns_id));
+				push(warnings, state_store.make_warning(state_store.W_COMPOSER_NODE, state_store.SCOPE_CONFIG,
+					sprintf('node set "%s" is disabled', ns.name || ns_id)));
 				continue;
 			}
 			push(target_ids, ns_id);
@@ -1847,7 +1857,8 @@ function sanitize_imported_rule(rule, auto_tags, rule_path, warnings) {
 	if (type(rc.inbound) == 'string') {
 		let itag = trim(rc.inbound);
 		if (index(auto_tags, itag) >= 0) {
-			push(warnings, sprintf('excluded %s targeting auto-injected inbound "%s"', rule_path, itag));
+			push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+				sprintf('excluded %s targeting auto-injected inbound "%s"', rule_path, itag)));
 			return null;
 		}
 	} else if (type(rc.inbound) == 'array') {
@@ -1862,13 +1873,15 @@ function sanitize_imported_rule(rule, auto_tags, rule_path, warnings) {
 		}
 		if (length(removed) > 0) {
 			if (length(kept) == 0) {
-				push(warnings, sprintf('excluded %s targeting auto-injected inbound(s) only: %s',
-					rule_path, join(', ', removed)));
+				push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+					sprintf('excluded %s targeting auto-injected inbound(s) only: %s',
+						rule_path, join(', ', removed))));
 				return null;
 			}
 			rc.inbound = kept;
-			push(warnings, sprintf('stripped auto-injected inbound(s) (%s) from %s',
-				join(', ', removed), rule_path));
+			push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+				sprintf('stripped auto-injected inbound(s) (%s) from %s',
+					join(', ', removed), rule_path)));
 		}
 	}
 
@@ -1881,7 +1894,8 @@ function sanitize_imported_rule(rule, auto_tags, rule_path, warnings) {
 				push(new_subs, sub);
 		}
 		if (had_sub && length(new_subs) == 0) {
-			push(warnings, sprintf('excluded empty logical %s after stripping auto-injected inbound sub-rules', rule_path));
+			push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+				sprintf('excluded empty logical %s after stripping auto-injected inbound sub-rules', rule_path)));
 			return null;
 		}
 		rc.rules = new_subs;
@@ -1938,7 +1952,8 @@ function import_from_singbox(raw_cfg) {
 
 			let itag = (type(inb.tag) == 'string') ? trim(inb.tag) : '';
 			if (index(auto_tags, itag) >= 0) {
-				push(warnings, sprintf('excluded auto-injected inbound "%s"', itag));
+				push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+					sprintf('excluded auto-injected inbound "%s"', itag)));
 				continue;
 			}
 
@@ -1949,7 +1964,8 @@ function import_from_singbox(raw_cfg) {
 
 			if (length(itype) > 0 && length(itag) == 0) {
 				itag = sprintf('%s-%d', itype, length(comp.inbounds) + 1);
-				push(warnings, sprintf('inbound[%d] ("%s") had no tag; assigned "%s"', i, itype, itag));
+				push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+					sprintf('inbound[%d] ("%s") had no tag; assigned "%s"', i, itype, itag)));
 			}
 
 			push(comp.inbounds, {
@@ -1977,7 +1993,8 @@ function import_from_singbox(raw_cfg) {
 
 			if (length(otype) > 0 && length(otag) == 0) {
 				otag = sprintf('%s-%d', otype, i + 1);
-				push(warnings, sprintf('outbound[%d] ("%s") had no tag; assigned "%s"', i, otype, otag));
+				push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+					sprintf('outbound[%d] ("%s") had no tag; assigned "%s"', i, otype, otag)));
 			}
 
 			if (otype == 'selector' || otype == 'urltest') {
@@ -2035,10 +2052,12 @@ function import_from_singbox(raw_cfg) {
 				delete sc.tag;
 
 				if (length(stype) == 0)
-					push(warnings, sprintf('dns.servers[%d] ("%s") lacks "type" field and was imported disabled', i, stag || '?'));
+					push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+						sprintf('dns.servers[%d] ("%s") lacks "type" field and was imported disabled', i, stag || '?')));
 				else if (length(stag) == 0) {
 					stag = sprintf('dns-%d', length(comp.dns.servers) + 1);
-					push(warnings, sprintf('dns.servers[%d] had no tag; assigned "%s"', i, stag));
+					push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+						sprintf('dns.servers[%d] had no tag; assigned "%s"', i, stag)));
 				}
 
 				push(comp.dns.servers, {
@@ -2100,12 +2119,14 @@ function import_from_singbox(raw_cfg) {
 				delete rsc.format;
 
 				if (length(rstype) == 0) {
-					push(warnings, sprintf('route.rule_set[%d] ("%s") lacks "type" field and was skipped', i, rstag || '?'));
+					push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+						sprintf('route.rule_set[%d] ("%s") lacks "type" field and was skipped', i, rstag || '?')));
 					continue;
 				}
 				if (length(rstag) == 0) {
 					rstag = sprintf('rs-%d', length(comp.rule_sets) + 1);
-					push(warnings, sprintf('route.rule_set[%d] had no tag; assigned "%s"', i, rstag));
+					push(warnings, state_store.make_warning(state_store.W_COMPOSER_IMPORT, state_store.SCOPE_CONFIG,
+						sprintf('route.rule_set[%d] had no tag; assigned "%s"', i, rstag)));
 				}
 
 				push(comp.rule_sets, {

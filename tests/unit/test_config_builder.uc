@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as cb from 'config_builder';
 
 let passed = 0;
@@ -291,7 +292,7 @@ check(secrets.singbox_api_secret == 'sb-secret-115' && secrets.clash_api_secret 
 	'extract_api_secrets recovers secrets from runtime config');
 
 let state_path = work_dir + '/state.json';
-check(common.write_state({ state: 'running', apis: res_api.context.apis }, state_path), 'write_state succeeds');
+check(state_store.write({ state: 'running', apis: res_api.context.apis }, state_path), 'write_state succeeds');
 let state_disk = fs.readfile(state_path);
 check(index(state_disk, 'sb-secret-115') < 0 && index(state_disk, 'clash-secret-115') < 0,
 	'state.json contains zero plaintext API secrets');
@@ -461,7 +462,7 @@ let side_dns_res = cb.transform_config(local_dns_cfg, make_uci({
 check(side_dns_res.ok === true &&
 	side_dns_res.config.dns.servers[0].server == '10.11.1.1' &&
 	side_dns_res.context.local_dns_interface == 'lan' &&
-	length(filter(side_dns_res.context.warnings, (w) => index(w, 'side-router mode') >= 0)) > 0,
+	length(filter(side_dns_res.context.warnings, (w) => index(w.message, 'side-router mode') >= 0)) > 0,
 	'side-router mode detects lan upstream DNS and emits cross-device loop warning when inside LAN subnet');
 
 let local_dns_build_chk = cb.build_config({
@@ -548,8 +549,8 @@ let fakeip_warn_res = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, fakeip_warn_uci);
 check(fakeip_warn_res.ok === true &&
-	length(filter(fakeip_warn_res.context.warnings, (w) => index(w, 'kernel port rules or non-proxy default policy') >= 0)) == 1 &&
-	length(filter(fakeip_warn_res.context.warnings, (w) => index(w, 'direct-bypass LAN device policy') >= 0)) == 1,
+	length(filter(fakeip_warn_res.context.warnings, (w) => w.code == state_store.W_ACL_FAKEIP_CONFLICT)) == 1 &&
+	length(filter(fakeip_warn_res.context.warnings, (w) => w.code == state_store.W_ACL_FAKEIP_BYPASS)) == 1,
 	'emits diagnostic warnings when Fake-IP coexists with kernel port rules or direct-bypass LAN devices');
 
 let hijack_none_uci = make_uci({ dns_mode: 'none' });
@@ -558,7 +559,7 @@ let hijack_none_res = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, hijack_none_uci);
 check(hijack_none_res.ok === true &&
-	length(filter(hijack_none_res.context.warnings, (w) => index(w, 'dns.hijack_lan_dns="1" is enabled while dns.mode="none"') >= 0)) == 1,
+	length(filter(hijack_none_res.context.warnings, (w) => index(w.message, 'dns.hijack_lan_dns="1" is enabled while dns.mode="none"') >= 0)) == 1,
 	'emits diagnostic warning when hijack_lan_dns=1 is paired with dns.mode=none');
 
 let empty_dns_err = cb.transform_config({
@@ -798,7 +799,7 @@ let rm_dec_ok = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct', routing_mark: '10' } ]
 }, make_uci({ proxy_mark: '0x10', proxy_local: '1' }));
 check(rm_dec_ok.ok === true &&
-	length(filter(rm_dec_ok.context.warnings, (w) => index(w, 'overrides routing_mark (0xa != 0xff)') >= 0)) == 1,
+	length(filter(rm_dec_ok.context.warnings, (w) => index(w.message, 'overrides routing_mark (0xa != 0xff)') >= 0)) == 1,
 	'parses decimal routing_mark "10" as 0xa (not 0x10) and emits mismatch warning under proxy_local=1');
 
 let pl_domain_nodns = cb.transform_config({
@@ -808,7 +809,7 @@ let pl_domain_nodns = cb.transform_config({
 	]
 }, make_uci({ dns_mode: 'none', proxy_local: '1' }));
 check(pl_domain_nodns.ok === true &&
-	length(filter(pl_domain_nodns.context.warnings, (w) => index(w, 'domain-based outbounds/endpoints') >= 0)) == 1,
+	length(filter(pl_domain_nodns.context.warnings, (w) => index(w.message, 'domain-based outbounds/endpoints') >= 0)) == 1,
 	'emits bootstrap DNS loop warning when proxy_local=1 has domain outbound without dns.servers');
 
 let pl_ip_nodns = cb.transform_config({
@@ -818,7 +819,7 @@ let pl_ip_nodns = cb.transform_config({
 	]
 }, make_uci({ dns_mode: 'none', proxy_local: '1' }));
 check(pl_ip_nodns.ok === true &&
-	length(filter(pl_ip_nodns.context.warnings, (w) => index(w, 'domain-based outbounds/endpoints') >= 0)) == 0,
+	length(filter(pl_ip_nodns.context.warnings, (w) => index(w.message, 'domain-based outbounds/endpoints') >= 0)) == 0,
 	'omits bootstrap DNS loop warning when all outbounds use literal IPs');
 
 let fakeip_local_off = cb.transform_config({
@@ -832,7 +833,7 @@ let fakeip_local_off = cb.transform_config({
 }, make_uci({ dns_mode: 'dnsmasq_singbox', proxy_local: '0' }));
 check(fakeip_local_off.ok === true &&
 	fakeip_local_off.context.proxy_local === false &&
-	length(filter(fakeip_local_off.context.warnings, (w) => index(w, 'while global.proxy_local="0"') >= 0)) == 1,
+	length(filter(fakeip_local_off.context.warnings, (w) => index(w.message, 'while global.proxy_local="0"') >= 0)) == 1,
 	'emits diagnostic warning when Fake-IP + dns.mode=dnsmasq_singbox coexists with proxy_local=0');
 
 let fakeip_local_on = cb.transform_config({
@@ -846,7 +847,7 @@ let fakeip_local_on = cb.transform_config({
 }, make_uci({ dns_mode: 'dnsmasq_singbox', proxy_local: '1' }));
 check(fakeip_local_on.ok === true &&
 	fakeip_local_on.context.proxy_local === true &&
-	length(filter(fakeip_local_on.context.warnings, (w) => index(w, 'while global.proxy_local="0"') >= 0)) == 0,
+	length(filter(fakeip_local_on.context.warnings, (w) => index(w.message, 'while global.proxy_local="0"') >= 0)) == 0,
 	'omits Fake-IP router blackhole warning when proxy_local=1');
 
 let pl_override_uci = make_uci({ dns_mode: 'none', proxy_local: '0' });
@@ -865,7 +866,7 @@ let dual_mismatch = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({ dns_mode: 'none' }), { kernel_ipv6: true });
 check(dual_mismatch.ok === true &&
-	length(filter(dual_mismatch.context.warnings, (w) => index(w, 'IPv6 UDP tproxy is not covered') >= 0)) == 1,
+	length(filter(dual_mismatch.context.warnings, (w) => index(w.message, 'IPv6 UDP tproxy is not covered') >= 0)) == 1,
 	'emits IPv6 UDP warning when secondary IPv6 tproxy inbound uses a different listen_port');
 
 let spec_tproxy = cb.transform_config({
@@ -875,7 +876,7 @@ let spec_tproxy = cb.transform_config({
 	outbounds: [ { type: 'direct', tag: 'direct' } ]
 }, make_uci({ dns_mode: 'none' }));
 check(spec_tproxy.ok === true &&
-	length(filter(spec_tproxy.context.warnings, (w) => index(w, 'requires wildcard "::" or "0.0.0.0"') >= 0)) == 1,
+	length(filter(spec_tproxy.context.warnings, (w) => index(w.message, 'requires wildcard "::" or "0.0.0.0"') >= 0)) == 1,
 	'warns when reused tproxy inbound binds a specific non-wildcard address');
 
 let v6_only_dns = cb.transform_config({
@@ -1020,7 +1021,7 @@ let cf_rel = cb.transform_config({
 }, make_uci());
 check(cf_rel.ok === true &&
 	cf_rel.config.experimental.cache_file.path == common.CACHE_DB_NAME &&
-	length(filter(cf_rel.context.warnings, (w) => index(w, 'experimental.cache_file.path "custom.db" normalized to "cache.db"') >= 0)) == 1,
+	length(filter(cf_rel.context.warnings, (w) => index(w.message, 'experimental.cache_file.path "custom.db" normalized to "cache.db"') >= 0)) == 1,
 	'normalizes relative cache_file.path to cache.db with warning');
 
 let cf_abs = cb.transform_config({

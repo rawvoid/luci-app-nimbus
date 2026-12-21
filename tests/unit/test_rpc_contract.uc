@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as uci from 'uci';
 import * as uloop from 'uloop';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as cb from 'config_builder';
 
 let passed = 0;
@@ -236,7 +237,7 @@ let clash_secret_val = dual_api_json.experimental.clash_api.secret;
 check(length(sb_secret_val) > 0 && length(clash_secret_val) > 0, 'dual_api fixture has non-empty secrets');
 
 let probed_apis = cb.probe_apis(dual_api_json);
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	enabled: true,
 	topology: 'main',
@@ -311,7 +312,7 @@ check(index(st_raw_str, sb_secret_val) < 0 && index(st_raw_str, clash_secret_val
 	!exists(st_res.apis.singbox_api, 'secret') && !exists(st_res.apis.clash_api, 'secret'),
 	'status strictly isolates and never leaks plaintext API secrets');
 
-let prev_state_snapshot = common.read_state(state_file);
+let prev_state_snapshot = state_store.read(state_file);
 let legacy_state = {
 	...prev_state_snapshot,
 	effective: {
@@ -320,7 +321,7 @@ let legacy_state = {
 		inbound_sources: { redirect: 'auto', tproxy: 'user', tun: 'auto' }
 	}
 };
-check(common.write_state(legacy_state, state_file), 'seed legacy state.json with deprecated tun keys');
+check(state_store.write(legacy_state, state_file), 'seed legacy state.json with deprecated tun keys');
 let st_legacy_res = call_rpc('status', {});
 check(st_legacy_res.ok === true &&
 	!exists(st_legacy_res.effective, 'tun_iface') &&
@@ -329,7 +330,7 @@ check(st_legacy_res.ok === true &&
 	st_legacy_res.effective.inbound_sources.tproxy == 'user' &&
 	!exists(st_legacy_res.counters, 'tun_packets') && !exists(st_legacy_res.counters, 'tun_bytes'),
 	'status strips deprecated tun keys from legacy state.json');
-check(common.write_state(prev_state_snapshot, state_file), 'restore clean state.json');
+check(state_store.write(prev_state_snapshot, state_file), 'restore clean state.json');
 
 let sec_res = call_rpc('api_secret', {});
 check(sec_res.ok === true &&
@@ -915,7 +916,7 @@ check(common.atomic_write(mock_nft_bin,
 	'#!/bin/sh\n' +
 	'printf \'{"nftables":[{"counter":{"table":"nimbus","name":"tcp_proxied","packets":77,"bytes":8888}},{"counter":{"table":"nimbus","name":"udp_proxied","packets":11,"bytes":222}}]}\n\'\n',
 	0755), 'write mock_nft_bin');
-check(common.write_state({ state: 'running', core: { bin_path: installed_target, version: null }, warnings: [], last_error: null }, state_file),
+check(state_store.write({ state: 'running', core: { bin_path: installed_target, version: null }, warnings: [], last_error: null }, state_file),
 	'seed state without core version for async status_probe');
 rpc_cfg.mock_counters = null;
 rpc_cfg.skip_nft = false;
@@ -952,14 +953,14 @@ check(ps_nocheck.ok === true && ps_nocheck.checked === false &&
 	'profile_save with validate=false saves valid JSON without running sing-box check');
 
 // Test status exposes static_guard boolean and normalizes unknown state -> "stopped"
-check(common.write_state({ state: 'lockdown', static_guard: true, last_error: 'boot guard error', warnings: [] }, state_file),
+check(state_store.write({ state: 'lockdown', static_guard: true, last_error: 'boot guard error', warnings: [] }, state_file),
 	'seed static_guard lockdown state');
 rpc_cfg.skip_nft = true;
 let st_sg = call_rpc('status', {});
 check(st_sg.ok === true && st_sg.state == 'lockdown' && st_sg.static_guard === true && st_sg.last_error == 'boot guard error',
 	'status exposes static_guard=true in lockdown state');
 
-check(common.write_state({ state: 'error', last_error: 'crash exhausted', warnings: [] }, state_file),
+check(state_store.write({ state: 'error', last_error: 'crash exhausted', warnings: [] }, state_file),
 	'seed unknown state=error');
 let st_err = call_rpc('status', {});
 check(st_err.ok === true && st_err.state == 'stopped' && st_err.static_guard === false && st_err.last_error == 'crash exhausted',
@@ -1079,7 +1080,7 @@ check(ps_comp_b.ok === true && ps_comp_b.checked === false &&
 
 // Activate main_router via UCI (Settings flow)
 set_active_profile(cc_main.section_id);
-check(common.write_state({ state: 'running', warnings: [], last_error: null }, state_file),
+check(state_store.write({ state: 'running', warnings: [], last_error: null }, state_file),
 	'seed running state for active composer tests');
 
 let lock_probe_flag = work_dir + '/reload_lock_probe.txt';
@@ -1374,7 +1375,7 @@ let cs_warn_nocheck = call_rpc('composer_save', {
 });
 check(cs_warn_nocheck.ok === true && cs_warn_nocheck.checked === false &&
 	type(cs_warn_nocheck.warnings) == 'array' &&
-	length(filter(cs_warn_nocheck.warnings, (w) => index(w, 'missing_src') >= 0)) == 1,
+	length(filter(cs_warn_nocheck.warnings, (w) => index(w.message, 'missing_src') >= 0)) == 1,
 	'composer_save({ validate: false }) still returns Stage A warnings');
 
 // Test profile_save reload_required in lockdown (active composer source & active standalone profile)
@@ -1459,7 +1460,7 @@ check(ar_big.ok === true, 'create access_rule referencing big_custom.txt');
 let access_cache_file = run_dir + '/access_cache.json';
 fs.unlink(access_cache_file);
 check(fs.stat(access_cache_file) == null, 'evict access_cache.json before stopped status probe');
-check(common.write_state({
+check(state_store.write({
 	state: 'stopped',
 	core: { bin_path: singbox_bin, version: '1.14.4' },
 	warnings: [],
@@ -1597,7 +1598,7 @@ check(common.atomic_write(live_nft_bin, sprintf(
 	live_table_flag, live_table_flag, live_last_nft, live_apply_log, live_table_flag
 ), 0755), 'write mock live nft binary');
 
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	effective: {
 		outbound_mark: '0xff',
@@ -1719,7 +1720,7 @@ let ar_dom_byp = call_rpc('access_rule_save', {
 let st_no_nftset = call_rpc('status', {});
 let astat_no_nftset = call_rpc('access_status', {});
 check(ar_dom_byp.ok === true &&
-	length(filter(ar_dom_byp.warnings || [], (w) => index(w, 'lacks nftset support') >= 0)) == 1 &&
+	length(filter(ar_dom_byp.warnings || [], (w) => w.code == state_store.W_ACL_DNSMASQ_NO_NFTSET)) == 1 &&
 	st_no_nftset.access.dnsmasq_nftset === false &&
 	astat_no_nftset.capabilities.dnsmasq_nftset === false,
 	'minimal dnsmasq binary is probed as nftset=false across reload_access_async, status, and access_status');
@@ -1745,7 +1746,7 @@ let acl_conf_txt = fs.readfile(acl_conf_dir + '/' + common.DNSMASQ_ACL_FILENAME)
 let st_with_nftset = call_rpc('status', {});
 let astat_with_nftset = call_rpc('access_status', {});
 check(ap_after_upgrade.ok === true &&
-	length(filter(ap_after_upgrade.warnings || [], (w) => index(w, 'lacks nftset support') >= 0)) == 0 &&
+	length(filter(ap_after_upgrade.warnings || [], (w) => w.code == state_store.W_ACL_DNSMASQ_NO_NFTSET)) == 0 &&
 	index(acl_conf_txt, 'nftset=/nftset-probe.example.com/') >= 0 &&
 	st_with_nftset.access.dnsmasq_nftset === true &&
 	astat_with_nftset.capabilities.dnsmasq_nftset === true,
@@ -1793,7 +1794,7 @@ check(call_rpc('access_policy_save', {
 	update_cron: '15 3 * * *'
 }).ok === true, 'set access.enabled=false and default_policy=bypass');
 fs.unlink(access_cache_file);
-check(common.write_state({ state: 'stopped', warnings: [], last_error: null }, state_file),
+check(state_store.write({ state: 'stopped', warnings: [], last_error: null }, state_file),
 	'seed stopped state without access summary');
 
 let saved_ucode_for_fb = rpc_cfg.ucode_bin;
@@ -1809,7 +1810,7 @@ check(st_fb.ok === true &&
 // Verify status reuses st.composer synchronously when running, and computes composer_summary in status_probe when stopped
 set_active_profile(cc_main.section_id);
 rpc_cfg.skip_nft = true;
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	active_profile: cc_main.section_id,
 	core: { bin_path: singbox_bin, version: '1.14.4' },
@@ -1848,7 +1849,7 @@ check(type(st_cached_comp) == 'object' && st_cached_comp.ok === true &&
 	st_cached_comp.composer?.extracted_nodes == 99,
 	'status reuses st.composer synchronously on rpcd without re-running compose() or spawning worker');
 
-check(common.write_state({
+check(state_store.write({
 	state: 'stopped',
 	core: { bin_path: singbox_bin, version: '1.14.4' },
 	warnings: [],
@@ -1938,7 +1939,7 @@ check(sw_init_st.ok === true && sw_init_st.managed === true && sw_init_st.channe
 	'core_switch commits core.active_bin when switching to stable slot');
 
 // When service is running, core_switch precheck catches check failure without switching UCI or triggering lockdown
-check(common.write_state({
+check(state_store.write({
 	state: 'running',
 	core: { managed: true, channel: 'stable', bin_path: rpc_dual_dir + '/sing-box-stable', version: '1.14.4' }
 }, state_file), 'seed running state for core_switch precheck test');
@@ -1974,7 +1975,7 @@ check(rm_inactive.ok === true && rm_inactive.cleared_active === false && fs.stat
 	'core_remove deletes inactive slot binary with cleared_active=false');
 
 // Stopped state.json but live sing-box.pid still blocks active core_remove with E_CONFLICT
-check(common.write_state({
+check(state_store.write({
 	state: 'stopped',
 	core: {
 		managed: true,
@@ -1991,7 +1992,7 @@ check(rm_active_live_pid.ok === false && rm_active_live_pid.code == common.ERR_C
 fs.unlink(pid_file);
 
 let rm_active_stopped = call_rpc('core_remove', { channel: 'prerelease' });
-let st_after_rm = common.read_state(state_file);
+let st_after_rm = state_store.read(state_file);
 check(rm_active_stopped.ok === true &&
 	rm_active_stopped.cleared_active === true &&
 	fs.stat(rpc_dual_dir + '/sing-box-prerelease') == null &&
@@ -2044,7 +2045,7 @@ check(cg_up.ok === true && type(cg_up.upstream_dns) == 'object' &&
 	cg_up.upstream_dns.side_lan_risk === false,
 	'composer_get returns upstream_dns summary with server, interface, and side_lan_risk');
 
-check(common.write_state({
+check(state_store.write({
 	state: 'waiting',
 	fail_open: false,
 	effective: {
@@ -2053,7 +2054,7 @@ check(common.write_state({
 		local_dns_server: null,
 		local_dns_interface: null
 	},
-	warnings: [ 'No upstream DNS detected from OpenWrt network interfaces yet' ],
+	warnings: [ state_store.make_warning(state_store.W_UPSTREAM_DNS_PENDING, state_store.SCOPE_CONFIG, 'No upstream DNS detected from OpenWrt network interfaces yet') ],
 	last_error: null
 }, state_file), 'seed waiting state for status/service_action check');
 
@@ -2071,7 +2072,7 @@ let sa_wait = call_rpc('service_action', { action: 'start' });
 check(sa_wait.ok === true && sa_wait.state == 'waiting',
 	'service_action(start) returns ok=true with state=waiting when upstream DNS is not ready');
 
-check(common.write_state({
+check(state_store.write({
 	state: 'waiting',
 	fail_open: true,
 	effective: { dns_mode: 'none', local_dns_source: 'pending', local_dns_server: null, local_dns_interface: null },
@@ -2104,7 +2105,7 @@ rpc_cfg.runtime_cache_file = rpc_run_cache;
 rpc_cfg.persist_cache_file = rpc_persist_cache;
 check(common.atomic_write(rpc_run_cache, '1234567890', 0600), 'seed runtime cache.db for status/clear_cache');
 check(common.atomic_write(rpc_persist_cache, '123456', 0600), 'seed persisted cache.db for status/clear_cache');
-check(common.write_state({ state: 'stopped', last_error: null, warnings: [] }, state_file), 'seed stopped state for cache tests');
+check(state_store.write({ state: 'stopped', last_error: null, warnings: [] }, state_file), 'seed stopped state for cache tests');
 fs.unlink(pid_file);
 
 let st_cache1 = call_rpc('status', {});
@@ -2132,7 +2133,7 @@ check(st_cache2.ok === true &&
 // Active state: clear_cache unlinks both files first, then releases nimbus.lock and invokes init_script restart asynchronously
 check(common.atomic_write(rpc_run_cache, 'ACTIVE_CACHE_DATA', 0600), 're-seed runtime cache.db');
 check(common.atomic_write(rpc_persist_cache, 'PERSIST_CACHE_DATA', 0600), 're-seed persisted cache.db');
-check(common.write_state({ state: 'running', last_error: null, warnings: [] }, state_file), 'seed running state for active clear_cache');
+check(state_store.write({ state: 'running', last_error: null, warnings: [] }, state_file), 'seed running state for active clear_cache');
 let clear_cache_init_log = work_dir + '/clear_cache_init.log';
 check(common.atomic_write(init_script, sprintf(
 	'#!/bin/sh\n' +
@@ -2149,7 +2150,7 @@ check(cc_active.ok === true && cc_active.restarted === true && cc_active.state =
 	'clear_cache unlinks both cache files and asynchronously invokes init.d/nimbus restart when service is active');
 
 // Auto-detected topology & LAN/WAN interfaces in stopped state (both main and side)
-check(common.write_state({ state: 'stopped', last_error: null, warnings: [] }, state_file), 'seed stopped state for auto-detect RPC check');
+check(state_store.write({ state: 'stopped', last_error: null, warnings: [] }, state_file), 'seed stopped state for auto-detect RPC check');
 rpc_cfg.ubus_dump = {
 	interface: [
 		{ interface: 'lan', up: true, l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] },

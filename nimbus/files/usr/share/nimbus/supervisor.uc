@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as uloop from 'uloop';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as rctx from 'runtime_ctx';
 import * as net from 'network';
 import * as cb from 'config_builder';
@@ -354,15 +355,9 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		fs.unlink(paths.pid_file);
 
 	let uci_cfg = extra.uci_cfg || common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
-	let old_state = extra.old_state || common.read_state(paths.state_file) || {};
+	let old_state = extra.old_state || state_store.read(paths.state_file) || {};
 	let fail_open = (uci_cfg?.global?.fail_open == '1');
-	let warnings = [];
-	if (type(extra.warnings) == 'array') {
-		for (let w in extra.warnings) {
-			if (index(warnings, w) < 0)
-				push(warnings, w);
-		}
-	}
+	let warnings = state_store.dedupe_warnings(extra.warnings || []);
 
 	if (is_waiting)
 		common.log_msg('info', sprintf('entering waiting state (fail_open=%s): %s', fail_open ? '1' : '0', reason), paths.log_file);
@@ -456,12 +451,8 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		);
 
 		if (keep_in_place) {
-			if (type(extra.warnings) != 'array' && type(old_state.warnings) == 'array') {
-				for (let w in old_state.warnings) {
-					if (index(warnings, w) < 0)
-						push(warnings, w);
-				}
-			}
+			if (type(extra.warnings) != 'array' && type(old_state.warnings) == 'array')
+				warnings = state_store.merge_warnings(warnings, old_state.warnings);
 			let live_eff = (type(old_state.effective) == 'object')
 				? { ...old_state.effective }
 				: { ...next_effective };
@@ -470,19 +461,21 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			if (type(live_eff.proxy_local) != 'bool')
 				live_eff.proxy_local = common.is_proxy_local(uci_cfg);
 			if (live_eff.dns_mode == 'dnsmasq_singbox') {
-				let dns_warn = 'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq';
-				if (index(warnings, dns_warn) < 0)
-					push(warnings, dns_warn);
+				warnings = state_store.merge_warnings(warnings, [
+					state_store.make_warning(state_store.W_LOCKDOWN_DNS, state_store.SCOPE_RUNTIME,
+						'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq')
+				]);
 			}
 			if (live_eff.proxy_local) {
-				let pl_warn = 'LOCKDOWN active while global.proxy_local="1": router-local proxied outbound traffic is blocked to prevent IP leaks; stop service to restore direct router outbound';
-				if (index(warnings, pl_warn) < 0)
-					push(warnings, pl_warn);
+				warnings = state_store.merge_warnings(warnings, [
+					state_store.make_warning(state_store.W_LOCKDOWN_PROXY_LOCAL, state_store.SCOPE_RUNTIME,
+						'LOCKDOWN active while global.proxy_local="1": router-local proxied outbound traffic is blocked to prevent IP leaks; stop service to restore direct router outbound')
+				]);
 			}
 			let live_topo = (old_state.topology == 'side' || old_state.topology == 'main')
 				? old_state.topology
 				: net_ctx.topology;
-			common.write_state({
+			state_store.write({
 				...base_state,
 				state: 'lockdown',
 				static_guard: false,
@@ -513,8 +506,9 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				if (type(dns_res) == 'object' && dns_res.ok === false) {
 					let dns_err = sprintf('failed to restore dnsmasq while entering static guard: %s', dns_res.error || 'dns error');
 					common.log_msg('warn', dns_err, paths.log_file);
-					if (index(warnings, dns_err) < 0)
-						push(warnings, dns_err);
+					warnings = state_store.merge_warnings(warnings, [
+						state_store.make_warning(state_store.W_LOCKDOWN_DNS_RESTORE, state_store.SCOPE_RUNTIME, dns_err)
+					]);
 				}
 			} else {
 				final_error = sprintf(
@@ -525,7 +519,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 				common.log_msg('error', final_error, paths.log_file);
 			}
 
-			common.write_state({
+			state_store.write({
 				...base_state,
 				state: guard_ok ? (is_waiting ? 'waiting' : 'lockdown') : 'stopped',
 				static_guard: guard_ok,
@@ -545,8 +539,9 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		if (!del_res.ok) {
 			let del_warn = sprintf('failed to delete table inet nimbus during fail-open recovery: %s', del_res.error || 'nft error');
 			common.log_msg('error', del_warn, paths.log_file);
-			if (index(warnings, del_warn) < 0)
-				push(warnings, del_warn);
+			warnings = state_store.merge_warnings(warnings, [
+				state_store.make_warning(state_store.W_LOCKDOWN_NFT_DELETE, state_store.SCOPE_RUNTIME, del_warn)
+			]);
 		}
 
 		if (!paths.skip_routes)
@@ -556,11 +551,12 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		if (type(dns_res) == 'object' && dns_res.ok === false) {
 			let dns_err = sprintf('failed to restore dnsmasq during fail-open recovery: %s', dns_res.error || 'dns error');
 			common.log_msg('error', dns_err, paths.log_file);
-			if (index(warnings, dns_err) < 0)
-				push(warnings, dns_err);
+			warnings = state_store.merge_warnings(warnings, [
+				state_store.make_warning(state_store.W_LOCKDOWN_DNS_RESTORE, state_store.SCOPE_RUNTIME, dns_err)
+			]);
 		}
 
-		common.write_state({
+		state_store.write({
 			...base_state,
 			state: is_waiting ? 'waiting' : 'stopped',
 			static_guard: false,
@@ -600,7 +596,7 @@ function record_preserved_live_error(reason, paths, old_state) {
 		last_error: reason,
 		updated_at: time()
 	};
-	common.write_state(next_state, paths.state_file);
+	state_store.write(next_state, paths.state_file);
 	return PRESERVE_LIVE_FAIL_EXIT_CODE;
 }
 
@@ -617,7 +613,7 @@ function cmd_boot_guard(paths) {
 		return 0;
 	}
 
-	let old_state = common.read_state(paths.state_file) || {};
+	let old_state = state_store.read(paths.state_file) || {};
 	if (old_state.state == 'running' && common.is_pid_alive(paths.pid_file)) {
 		common.release_lock(lock_fh);
 		return 0;
@@ -634,7 +630,7 @@ function cmd_boot_guard(paths) {
 	if (gres.ok) {
 		let st = build_state_payload('preparing', uci_cfg, {}, null, [], null, null, old_state, paths);
 		st.static_guard = true;
-		common.write_state(st, paths.state_file);
+		state_store.write(st, paths.state_file);
 	} else {
 		common.log_msg('error', sprintf('boot guard failed to load static rules: %s', gres.error || 'nft error'), paths.log_file);
 	}
@@ -654,7 +650,7 @@ function cmd_prepare_start(paths, mode) {
 	}
 
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
-	let old_state = common.read_state(paths.state_file) || {};
+	let old_state = state_store.read(paths.state_file) || {};
 	if (is_reload && getenv('NIMBUS_HOTPLUG_WAKEUP') == '1' && old_state.state != 'waiting') {
 		common.release_lock(lock_fh);
 		return 10;
@@ -690,7 +686,7 @@ function cmd_prepare_start(paths, mode) {
 			bin_sha256: old_state?.core?.bin_sha256 ?? null
 		}, old_hash, [], null, null, old_state, paths);
 		prep_state.static_guard = (old_state.static_guard === true);
-		common.write_state(prep_state, paths.state_file);
+		state_store.write(prep_state, paths.state_file);
 	}
 
 	let build_opts = {
@@ -725,7 +721,7 @@ function cmd_prepare_start(paths, mode) {
 			build_opts.net_ctx = net_ctx;
 			let recheck_post = cb.resolve_wan_upstream_dns(uci_cfg, build_opts);
 			if (recheck_post.server) {
-				old_state = common.read_state(paths.state_file) || old_state;
+				old_state = state_store.read(paths.state_file) || old_state;
 				bres = cb.build_config(build_opts);
 			}
 		}
@@ -733,7 +729,7 @@ function cmd_prepare_start(paths, mode) {
 
 	if (!bres.ok) {
 		if (bres.waiting_upstream === true) {
-			if (common.read_state(paths.state_file)?.state != 'waiting')
+			if (state_store.read(paths.state_file)?.state != 'waiting')
 				enter_waiting_upstream(bres, paths, lock_fh, uci_cfg, old_state, core_bin, is_live_transition, net_ctx);
 			common.release_lock(lock_fh);
 			return WAIT_UPSTREAM_EXIT_CODE;
@@ -764,20 +760,18 @@ function cmd_prepare_start(paths, mode) {
 	let new_hash = common.sha256_file(paths.config_file);
 	let proxy_local = common.is_proxy_local(uci_cfg);
 	let expected_skgid = common.resolve_group_gid(common.NIMBUS_GROUP, paths.group_file);
-	let warnings = [ ...(bres.context?.warnings || []) ];
+	let warnings = state_store.dedupe_warnings(bres.context?.warnings || []);
 	if (proxy_local && expected_skgid == null) {
-		let gid_warn = 'system group "nimbus" not found; router outbound proxy relies solely on SO_MARK anti-loop protection';
-		if (index(warnings, gid_warn) < 0)
-			push(warnings, gid_warn);
+		warnings = state_store.merge_warnings(warnings, [
+			state_store.make_warning(state_store.W_NO_NIMBUS_GROUP, state_store.SCOPE_RUNTIME,
+				'system group "nimbus" not found; router outbound proxy relies solely on SO_MARK anti-loop protection')
+		]);
 	}
-	for (let fw_w in nft.check_fw4_lan_input(uci_cfg, {
+	warnings = state_store.merge_warnings(warnings, nft.check_fw4_lan_input(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		net_ctx: net_ctx
-	})) {
-		if (index(warnings, fw_w) < 0)
-			push(warnings, fw_w);
-	}
+	}));
 
 	let acc_model = lu.collect_access_model(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
@@ -852,12 +846,8 @@ function cmd_prepare_start(paths, mode) {
 		common.release_lock(lock_fh);
 		return 1;
 	}
-	if (type(dns_res?.warnings) == 'array') {
-		for (let dw in dns_res.warnings) {
-			if (index(warnings, dw) < 0)
-				push(warnings, dw);
-		}
-	}
+	if (type(dns_res?.warnings) == 'array')
+		warnings = state_store.merge_warnings(warnings, dns_res.warnings);
 
 	if (!paths.skip_cron_sync) {
 		lu.sync_cron(uci_cfg, {
@@ -902,7 +892,7 @@ function cmd_prepare_start(paths, mode) {
 		dnsmasq_nftset: (nftset_cap === true)
 	};
 	let running_state = build_state_payload('running', uci_cfg, state_ctx, new_hash, warnings, null, acc_for_state, old_state, paths);
-	common.write_state(running_state, paths.state_file);
+	state_store.write(running_state, paths.state_file);
 
 	let skip_restart = false;
 	if (is_reload) {
@@ -936,7 +926,7 @@ function cmd_stop(paths) {
 	let lock_ms = env_int('NIMBUS_LOCK_TIMEOUT_MS', LOCK_STOP_TIMEOUT_MS);
 	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
-	let old_state = common.read_state(paths.state_file) || {};
+	let old_state = state_store.read(paths.state_file) || {};
 	let stop_warnings = [];
 	let last_error = null;
 	let had_error = false;
@@ -945,7 +935,7 @@ function cmd_stop(paths) {
 		let lock_err = sprintf('timed out acquiring nimbus lock after %dms during stop; proceeding with forced teardown', lock_ms);
 		common.log_msg('error', lock_err, paths.log_file);
 		warn(lock_err + '\n');
-		push(stop_warnings, lock_err);
+		push(stop_warnings, state_store.make_warning(state_store.W_STOP_LOCK_TIMEOUT, state_store.SCOPE_RUNTIME, lock_err));
 		last_error = lock_err;
 		had_error = true;
 	}
@@ -965,7 +955,7 @@ function cmd_stop(paths) {
 		: old_state?.effective;
 
 	function write_stopped_state(warnings_list, err_text) {
-		common.write_state({
+		state_store.write({
 			...old_state,
 			state: 'stopped',
 			static_guard: false,
@@ -1002,7 +992,7 @@ function cmd_stop(paths) {
 		let del_err = sprintf('failed to delete table inet nimbus on stop: %s', del_res.error || 'nft error');
 		common.log_msg('error', del_err, paths.log_file);
 		warn(del_err + '\n');
-		push(stop_warnings, del_err);
+		push(stop_warnings, state_store.make_warning(state_store.W_STOP_NFT_DELETE, state_store.SCOPE_RUNTIME, del_err));
 		last_error = del_err;
 		had_error = true;
 	}
@@ -1015,7 +1005,7 @@ function cmd_stop(paths) {
 		let dns_err = sprintf('failed to restore dnsmasq on stop: %s', dns_res.error || 'dns error');
 		common.log_msg('error', dns_err, paths.log_file);
 		warn(dns_err + '\n');
-		push(stop_warnings, dns_err);
+		push(stop_warnings, state_store.make_warning(state_store.W_STOP_DNS_RESTORE, state_store.SCOPE_RUNTIME, dns_err));
 		if (!last_error)
 			last_error = dns_err;
 		had_error = true;
@@ -1046,7 +1036,7 @@ function cmd_hotplug(paths, hotplug_action) {
 	if (!lock_fh)
 		return 0;
 
-	let st = common.read_state(paths.state_file);
+	let st = state_store.read(paths.state_file);
 	if (type(st) != 'object' || (st.state != 'running' && st.state != 'lockdown' && st.state != 'waiting')) {
 		common.release_lock(lock_fh);
 		return 0;
@@ -1177,7 +1167,7 @@ function cmd_hotplug(paths, hotplug_action) {
 				...extract_net_effective(live_net_ctx)
 			};
 			st.updated_at = time();
-			common.write_state(st, paths.state_file);
+			state_store.write(st, paths.state_file);
 		}
 	}
 

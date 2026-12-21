@@ -95,8 +95,10 @@ function from_env(overrides) {
 	let ov = (type(overrides) == 'object') ? overrides : {};
 	let env_work = common.normalize_dir(ov.work_dir ?? getenv('NIMBUS_WORK_DIR'));
 	let env_runtime = common.normalize_dir(ov.runtime_dir ?? getenv('NIMBUS_RUNTIME_DIR'));
-	let explicit_state = ov.state_file ?? getenv('NIMBUS_STATE_FILE') ?? null;
-	let runtime_dir = env_runtime || env_work || (explicit_state ? fs.dirname(explicit_state) : common.RUN_DIR);
+	let raw_state = ov.state_file ?? getenv('NIMBUS_STATE_FILE');
+	let explicit_state = (type(raw_state) == 'string' && length(trim(raw_state)) > 0) ? trim(raw_state) : null;
+	let runtime_dir = env_runtime || env_work ||
+		((explicit_state && substr(explicit_state, 0, 1) == '/') ? fs.dirname(explicit_state) : common.RUN_DIR);
 	let work_dir = env_work || runtime_dir;
 	let uci_confdir = ov.uci_confdir ?? getenv('NIMBUS_UCI_CONFDIR') ?? null;
 	let uci_savedir = ov.uci_savedir ?? getenv('NIMBUS_UCI_SAVEDIR') ??
@@ -173,15 +175,19 @@ function from_env(overrides) {
 		same_fs: ov.same_fs ?? null,
 		nft_dry_run: (ov.nft_dry_run != null) ? (ov.nft_dry_run === true) : (getenv('NIMBUS_NFT_DRY_RUN') == '1'),
 		nft_check_only: (ov.nft_check_only != null) ? (ov.nft_check_only === true) : (getenv('NIMBUS_NFT_CHECK_ONLY') == '1'),
-		skip_nft: (ov.skip_nft === true || getenv('NIMBUS_SKIP_NFT') == '1'),
+		skip_nft: (ov.skip_nft != null) ? (ov.skip_nft === true) : (getenv('NIMBUS_SKIP_NFT') == '1'),
 		skip_core_probe: (ov.skip_core_probe === true),
-		skip_cron_reload: (ov.skip_cron_reload === true || getenv('NIMBUS_SKIP_CRON_RELOAD') == '1'),
-		skip_reload: (ov.skip_reload === true || getenv('NIMBUS_SKIP_RELOAD') == '1'),
+		skip_cron_reload: (ov.skip_cron_reload != null) ? (ov.skip_cron_reload === true) : (getenv('NIMBUS_SKIP_CRON_RELOAD') == '1'),
+		skip_reload: (ov.skip_reload != null) ? (ov.skip_reload === true) : (getenv('NIMBUS_SKIP_RELOAD') == '1'),
 		skip_routes: skip_routes,
-		skip_hotplug_reload: (getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') == '1' ||
-			(getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') != '0' && skip_routes)),
-		skip_cron_sync: (getenv('NIMBUS_SKIP_CRON_SYNC') == '1' ||
-			(getenv('NIMBUS_SKIP_CRON_SYNC') != '0' && !getenv('NIMBUS_CRONTAB_FILE') && skip_routes)),
+		skip_hotplug_reload: (ov.skip_hotplug_reload != null)
+			? (ov.skip_hotplug_reload === true)
+			: (getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') == '1' ||
+				(getenv('NIMBUS_SKIP_HOTPLUG_RELOAD') != '0' && skip_routes)),
+		skip_cron_sync: (ov.skip_cron_sync != null)
+			? (ov.skip_cron_sync === true)
+			: (getenv('NIMBUS_SKIP_CRON_SYNC') == '1' ||
+				(getenv('NIMBUS_SKIP_CRON_SYNC') != '0' && !ov.crontab_file && !getenv('NIMBUS_CRONTAB_FILE') && skip_routes)),
 		disable_ubus: (ov.disable_ubus === true),
 		mock_counters: ov.mock_counters ?? null,
 		mock_core_info: ov.mock_core_info ?? null,
@@ -198,11 +204,11 @@ function from_env(overrides) {
 function to_worker_opts(ctx) {
 	let opts = {};
 	for (let k in WORKER_COPY_KEYS) {
-		if (ctx[k] != null)
+		if (ctx[k] != null && ctx[k] !== '')
 			opts[k] = ctx[k];
 	}
 	for (let pair in WORKER_RENAME_KEYS) {
-		if (ctx[pair[0]] != null)
+		if (ctx[pair[0]] != null && ctx[pair[0]] !== '')
 			opts[pair[1]] = ctx[pair[0]];
 	}
 	for (let pair in WORKER_TRUE_FLAG_KEYS) {

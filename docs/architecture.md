@@ -113,7 +113,7 @@
 
 ## 4. 服务生命周期与状态机
 
-状态机运行态上下文记录于 `/var/run/nimbus/state.json`。
+状态机运行态上下文记录于 `/var/run/nimbus/state.json`（由 `state_store.uc` 统一读写、密钥剥离与分域补丁；`warnings` 为 `{ code, scope, message }` 结构化数组，支持按 `scope` 精确替换与按 `code` 过滤）。
 
 ```text
                  [开机 S18 nimbus-guard (enabled=1 & fail_open=0): 先挂极简静态护栏]

@@ -381,56 +381,6 @@ function resolve_lock_path(opts) {
 		(options.state_file ? run_path(fs.dirname(options.state_file), LOCK_FILE) : LOCK_FILE);
 }
 
-function merge_meta_updates(existing_meta, updates) {
-	let merged = (type(existing_meta) == 'object') ? { ...existing_meta } : {};
-	for (let id, upd in (updates || {})) {
-		if (upd._merge) {
-			let prev = (type(merged[id]) == 'object') ? merged[id] : {};
-			merged[id] = {
-				...prev,
-				status: upd.status,
-				error: upd.error,
-				updated_at: upd.updated_at
-			};
-		} else {
-			merged[id] = upd;
-		}
-	}
-	return merged;
-}
-
-function strip_secrets_recursive(val) {
-	if (type(val) == 'array') {
-		let arr = [];
-		for (let item in val)
-			push(arr, strip_secrets_recursive(item));
-		return arr;
-	}
-
-	if (type(val) == 'object') {
-		let copy = {};
-		for (let k, v in val) {
-			if (k == 'secret' || k == 'singbox_api_secret' || k == 'clash_api_secret')
-				continue;
-			copy[k] = strip_secrets_recursive(v);
-		}
-		return copy;
-	}
-
-	return val;
-}
-
-function read_state(state_path) {
-	return read_json(state_path || STATE_FILE);
-}
-
-function write_state(state_obj, state_path) {
-	if (type(state_obj) != 'object')
-		return false;
-
-	return write_json_atomic(state_path || STATE_FILE, strip_secrets_recursive(state_obj), 0600);
-}
-
 function uci_get_all(package_name, confdir, savedir) {
 	let pkg = package_name || 'nimbus';
 	let cur = (confdir || savedir) ? uci.cursor(confdir, savedir) : uci.cursor();
@@ -897,7 +847,7 @@ function run_cmd_capture(argv, timeout_ms, runner_fn) {
 		let r = runner_fn(argv);
 		if (type(r) == 'int')
 			return { rc: r, output: '' };
-		if (type(r) == 'object' && exists(r, 'rc'))
+		if (type(r) == 'object' && type(r.rc) == 'int')
 			return { rc: r.rc, output: r.output || '' };
 		return { rc: -1, output: 'invalid runner return value' };
 	}
@@ -1092,7 +1042,7 @@ function detect_local_proxy_url(opts) {
 
 	let custom_cfg = (options.config_file != null);
 	if (options.state_file != null || !custom_cfg) {
-		let st = read_state(options.state_file || STATE_FILE);
+		let st = read_json(options.state_file || STATE_FILE);
 		if (st?.state != 'running')
 			return null;
 	}
@@ -1766,9 +1716,6 @@ export {
 	normalize_dir,
 	run_path,
 	resolve_lock_path,
-	merge_meta_updates,
-	read_state,
-	write_state,
 	uci_get_all,
 	collect_ordered_sections,
 	split_tokens,

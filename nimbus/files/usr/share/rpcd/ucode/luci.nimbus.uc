@@ -5,6 +5,7 @@ import * as uci from 'uci';
 import * as ubus from 'ubus';
 import * as uloop from 'uloop';
 import * as common from 'nimbus.common';
+import * as state_store from 'nimbus.state_store';
 import * as rctx from 'nimbus.runtime_ctx';
 import * as net from 'nimbus.network';
 import * as cb from 'nimbus.config_builder';
@@ -390,7 +391,7 @@ function spawn_init_reload_reply(cfg, reply_once, ok_payload, make_err_extra) {
 		delete active_jobs[jid];
 		in_flight_write = false;
 		try {
-			let st_after = common.read_state(cfg.state_file) || {};
+			let st_after = state_store.read(cfg.state_file) || {};
 			let next_state = normalize_state_name(st_after.state);
 			let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
 			let err = format_init_action_error(st_after, 'reload', rc, extra);
@@ -965,7 +966,7 @@ const methods = {
 		call: function(req) {
 			let cfg = get_cfg();
 			let uci_cfg = read_uci(cfg);
-			let st = common.read_state(cfg.state_file) || {};
+			let st = state_store.read(cfg.state_file) || {};
 			let proc_info = read_process_status(cfg.pid_file);
 
 			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
@@ -1128,7 +1129,7 @@ const methods = {
 
 				let ar = run_async(req, cfg, cfg.init_script, [ action ], (rc) => {
 					in_flight_write = false;
-					let st = common.read_state(cfg.state_file) || {};
+					let st = state_store.read(cfg.state_file) || {};
 					let next_state = normalize_state_name(st.state);
 					let err = format_init_action_error(st, action, rc, { state: next_state });
 					if (err)
@@ -1235,7 +1236,7 @@ const methods = {
 				if (run_st != null && run_st.type == 'file' && !fs.unlink(cfg.runtime_cache_file))
 					return fail(common.ERR_INTERNAL, 'failed to remove runtime cache.db');
 
-				let st = common.read_state(cfg.state_file) || {};
+				let st = state_store.read(cfg.state_file) || {};
 				let st_name = normalize_state_name(st.state);
 				let active = (st_name == 'running' || st_name == 'preparing' || common.is_pid_alive(cfg.pid_file));
 
@@ -1247,7 +1248,7 @@ const methods = {
 
 				let ar = run_async(req, cfg, cfg.init_script, [ 'restart' ], (rc) => {
 					in_flight_write = false;
-					let st_after = common.read_state(cfg.state_file) || {};
+					let st_after = state_store.read(cfg.state_file) || {};
 					let next_state = normalize_state_name(st_after.state);
 					let err = format_init_action_error(st_after, 'restart', rc, { state: next_state });
 					if (err)
@@ -1424,7 +1425,7 @@ const methods = {
 					cleanup_upload(input.from_upload, cfg.upload_profile_path);
 
 					let st_file = fs.stat(target);
-					let st_run = common.read_state(cfg.state_file);
+					let st_run = state_store.read(cfg.state_file);
 					let active_svc = (st_run?.state == 'running' || st_run?.state == 'lockdown' || st_run?.state == 'waiting');
 					let reload_required = (active_svc && (used_as_active_profile || used_by_active_composer));
 
@@ -2619,27 +2620,22 @@ const methods = {
 						return;
 					}
 
-					let st_before = common.read_state(cfg.state_file) || {};
+					let st_before = state_store.read(cfg.state_file) || {};
 					let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
 					let svc_enabled = (cur_uci?.global?.enabled == '1');
 					let need_reload = (!cfg.skip_reload && svc_active && svc_enabled);
 
 					if (!need_reload) {
-						if (type(st_before) == 'object' && exists(st_before, 'state')) {
-							let prev_core = (type(st_before.core) == 'object') ? st_before.core : {};
-							st_before.core = {
-								...prev_core,
-								bin_path: res.bin_path,
-								managed: (res.managed === true),
-								channel: res.channel ?? null,
-								release_type: res.release_type || 'unknown',
-								version: res.version,
-								bin_sha256: null,
-								bin_size: res.bin_size,
-								bin_mtime: res.bin_mtime
-							};
-							common.write_state(st_before, cfg.state_file);
-						}
+						state_store.patch_core(cfg.state_file, {
+							bin_path: res.bin_path,
+							managed: (res.managed === true),
+							channel: res.channel ?? null,
+							release_type: res.release_type || 'unknown',
+							version: res.version,
+							bin_sha256: null,
+							bin_size: res.bin_size,
+							bin_mtime: res.bin_mtime
+						}, { require_state: true });
 						in_flight_write = false;
 						release_once();
 						reply_once({
@@ -2709,21 +2705,16 @@ const methods = {
 					if (!uci_res.ok)
 						return uci_res;
 
-					let st = common.read_state(cfg.state_file);
-					if (type(st) == 'object' && type(st.core) == 'object') {
-						st.core = {
-							...st.core,
-							managed: false,
-							channel: null,
-							release_type: null,
-							bin_path: null,
-							version: null,
-							bin_sha256: null,
-							bin_size: null,
-							bin_mtime: null
-						};
-						common.write_state(st, cfg.state_file);
-					}
+					state_store.patch_core(cfg.state_file, {
+						managed: false,
+						channel: null,
+						release_type: null,
+						bin_path: null,
+						version: null,
+						bin_sha256: null,
+						bin_size: null,
+						bin_mtime: null
+					}, { require_core: true });
 				}
 
 				return {
@@ -2802,7 +2793,7 @@ const methods = {
 				}
 
 				let new_bin_ok = (fs.stat(remapped_bin)?.type == 'file' && fs.access(remapped_bin, 'x'));
-				let st_before = common.read_state(cfg.state_file) || {};
+				let st_before = state_store.read(cfg.state_file) || {};
 				let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
 				let svc_enabled = (uci_cfg?.global?.enabled == '1');
 
@@ -2818,7 +2809,7 @@ const methods = {
 				release_once();
 				let ar = run_async(req, cfg, cfg.init_script, [ 'reload' ], (rc) => {
 					in_flight_write = false;
-					let st_after = common.read_state(cfg.state_file) || {};
+					let st_after = state_store.read(cfg.state_file) || {};
 					let err = format_init_action_error(st_after, 'reload', rc, null);
 					if (err)
 						return err;
@@ -3185,7 +3176,7 @@ const methods = {
 						}
 					}
 
-					let st_before = common.read_state(cfg.state_file) || {};
+					let st_before = state_store.read(cfg.state_file) || {};
 					let active_svc = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
 					let need_reload = (want_reload && active_svc && is_active);
 

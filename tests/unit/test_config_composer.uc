@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as uloop from 'uloop';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as cc from 'config_composer';
 import * as cb from 'config_builder';
 import * as pu from 'profile_updater';
@@ -604,8 +605,8 @@ check(rs_imp.ok && length(rs_imp.composer.rule_sets) == 1 &&
 	rs_imp.composer.rule_sets[0].tag == 'ok-rs' &&
 	!exists(rs_imp.composer.rule_sets[0], 'enabled'),
 	'import_from_singbox skips rule_set missing type and omits enabled');
-check(length(filter(full_build.context.warnings, (w) => index(w, 'NonExistentDefault') >= 0)) == 1 &&
-	length(filter(full_build.context.warnings, (w) => index(w, 'missing UCI profile section') >= 0)) == 1,
+check(length(filter(full_build.context.warnings, (w) => index(w.message, 'NonExistentDefault') >= 0)) == 1 &&
+	length(filter(full_build.context.warnings, (w) => index(w.message, 'missing UCI profile section') >= 0)) == 1,
 	'compose emits warnings for pruned selector default and missing UCI profile section');
 
 // Multi-composer helpers: list_composers, resolve_composer_path, find_composers_using_profile
@@ -681,7 +682,7 @@ check(imp_res.ok === true &&
 	length(imp_res.composer.outbounds) == 5 &&
 	!exists(imp_res.composer.override, 'log') &&
 	length(imp_res.composer.override.services || []) == 1 &&
-	length(filter(imp_res.warnings, (w) => index(w, 'nimbus-redirect-in') >= 0)) >= 1,
+	length(filter(imp_res.warnings, (w) => index(w.message, 'nimbus-redirect-in') >= 0)) >= 1,
 	'import_from_singbox excludes auto-injected inbounds and log, splits groups/outbounds, and preserves override');
 
 // 8. profile_updater with active composer (array & object, unused vs enabled source, bad protocol rejection)
@@ -718,7 +719,7 @@ common.atomic_write(pu_conf_dir + '/nimbus',
 	"\toption filename 'sub_unused.json'\n" +
 	"\toption url 'https://example.com/unused.json'\n",
 	0644);
-common.write_state({ state: 'running', warnings: [], last_error: null }, pu_state);
+state_store.write({ state: 'running', warnings: [], last_error: null }, pu_state);
 
 let pu_comp = cc.create_standard_preset();
 pu_comp.node_sets = [
@@ -841,7 +842,7 @@ let run_sup = (arg) => {
 };
 
 check(run_sup('--prepare-start') == 0, 'supervisor --prepare-start succeeds for active composer');
-let st_sup = common.read_state(sup_state);
+let st_sup = state_store.read(sup_state);
 check(st_sup.state == 'running' && st_sup.active_kind == 'composer' &&
 	st_sup.active_name == 'PU Composer' &&
 	st_sup.composer?.initialized === true && st_sup.composer?.node_sets == 1 &&
@@ -975,7 +976,7 @@ check(exists(fix_outb_map, '[A] HK-01') &&
 	fix_outb_map['[A] SG-01'].type == 'anytls' &&
 	length(filter(fix_build.composed_config.outbounds, (o) => index(o.tag, '剩余流量') >= 0)) == 0,
 	'direct fixture compose verifies detour remap, cross-source deduplication, and info-node exclusion');
-check(length(filter(fix_build.context.warnings, (w) => index(w, '[A] HK-01 #2') >= 0)) == 1,
+check(length(filter(fix_build.context.warnings, (w) => index(w.message, '[A] HK-01 #2') >= 0)) == 1,
 	'direct fixture compose emits deduplication warning for colliding HK-01');
 check(length(fix_build.composed_config.services || []) == 2 &&
 	fix_build.config.services[0].type == 'hysteria-realm' &&
@@ -1138,7 +1139,7 @@ let coll_q_disabled = cc.query_nodes(uci_comp, {
 check(coll_q_disabled.ok === true &&
 	length(coll_q_disabled.nodes) == 0 &&
 	coll_q_disabled.per_set_counts.ns_b_all == 0 &&
-	length(filter(coll_q_disabled.warnings, (w) => index(w, 'disabled') >= 0)) == 1,
+	length(filter(coll_q_disabled.warnings, (w) => index(w.message, 'disabled') >= 0)) == 1,
 	'query_nodes reports disabled warning and 0 nodes when queried node set is disabled');
 
 // 14. Regression: import_from_singbox strips auto_tags inbound rules (including logical) & re-composes with dns.mode='none'
@@ -1178,8 +1179,8 @@ let imp_auto_recompose = cb.build_config({
 });
 check(imp_auto.ok === true &&
 	imp_auto_recompose.ok === true &&
-	length(filter(imp_auto.warnings, (w) => index(w, 'nimbus-dns-in') >= 0)) >= 2 &&
-	length(filter(imp_auto.warnings, (w) => index(w, 'nimbus-redirect-in') >= 0)) >= 1,
+	length(filter(imp_auto.warnings, (w) => index(w.message, 'nimbus-dns-in') >= 0)) >= 2 &&
+	length(filter(imp_auto.warnings, (w) => index(w.message, 'nimbus-redirect-in') >= 0)) >= 1,
 	'import_from_singbox strips auto-injected nimbus-dns-in/nimbus-redirect-in inbounds and rules so re-compose with dns.mode=none passes sing-box check');
 
 let eff_with_mixed = cc.deep_clone(auto_rules_build.config);
@@ -1536,9 +1537,9 @@ check(st_proxy_build.ok === true &&
 	join(',', st_proxy_groups[1]?.outbounds || []) == 'VPS-HK,VPS-JP' &&
 	join(',', st_proxy_groups[2]?.outbounds || []) == 'VPS-JP,VPS-HK' &&
 	join(',', st_proxy_groups[3]?.outbounds || []) == 'VPS-HK,VPS-JP' &&
-	length(filter(st_proxy_warnings, (w) => index(w, 'out_missing') >= 0)) == 1 &&
-	length(filter(st_proxy_warnings, (w) => index(w, 'non-proxy') >= 0 && index(w, '🎯 Direct') >= 0)) == 1 &&
-	length(filter(st_proxy_warnings, (w) => index(w, 'VPS-Off') >= 0)) == 0,
+	length(filter(st_proxy_warnings, (w) => index(w.message, 'out_missing') >= 0)) == 1 &&
+	length(filter(st_proxy_warnings, (w) => index(w.message, 'non-proxy') >= 0 && index(w.message, '🎯 Direct') >= 0)) == 1 &&
+	length(filter(st_proxy_warnings, (w) => index(w.message, 'VPS-Off') >= 0)) == 0,
 	'standalone_proxies supports "*" and selected IDs (preserving selected order and deduplicating explicit tags), skips disabled silently, warns on unknown/non-proxy refs, preserves whitespace in subscription tags, and passes real sing-box check');
 
 let st_proxy_q = cc.query_nodes(uci_comp, {

@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as cb from 'config_builder';
 
 const DEFAULT_BIN_DIR = common.BIN_DIR;
@@ -429,7 +430,7 @@ function format_mib(bytes) {
 
 function is_service_active(opts) {
 	let options = opts || {};
-	let st = common.read_state(options.state_file || common.STATE_FILE);
+	let st = state_store.read(options.state_file || common.STATE_FILE);
 	if (type(st) == 'object' &&
 		(st.state == 'preparing' || st.state == 'waiting' || st.state == 'running' || st.state == 'lockdown'))
 		return true;
@@ -1304,7 +1305,7 @@ function install_core(opts) {
 	cleanup_all();
 
 	let state_path = options.state_file || common.STATE_FILE;
-	let initial_st = common.read_state(state_path);
+	let initial_st = state_store.read(state_path);
 	let was_running = (options.service_running === true) || (initial_st?.state == 'running' || initial_st?.state == 'waiting');
 	let reloaded = false;
 	let reload_attempted = false;
@@ -1327,23 +1328,18 @@ function install_core(opts) {
 		}
 
 		if (options.skip_lock === true || lock_fh) {
-			let latest_st = common.read_state(state_path);
 			let final_st = fs.stat(bin_path);
-			if (type(latest_st) == 'object') {
-				let prev_core = (type(latest_st.core) == 'object') ? latest_st.core : {};
-				latest_st.core = {
-					...prev_core,
-					managed: true,
-					channel: target_channel,
-					release_type: rel_type,
-					bin_path: bin_path,
-					version: ver.version,
-					bin_sha256: reload_attempted ? (prev_core.bin_sha256 ?? null) : null,
-					bin_size: final_st?.size ?? null,
-					bin_mtime: final_st?.mtime ?? null
-				};
-				common.write_state(latest_st, state_path);
-			}
+			let prev_core = state_store.read(state_path)?.core;
+			state_store.patch_core(state_path, {
+				managed: true,
+				channel: target_channel,
+				release_type: rel_type,
+				bin_path: bin_path,
+				version: ver.version,
+				bin_sha256: reload_attempted ? (prev_core?.bin_sha256 ?? null) : null,
+				bin_size: final_st?.size ?? null,
+				bin_mtime: final_st?.mtime ?? null
+			});
 			if (lock_fh)
 				common.release_lock(lock_fh);
 		}
@@ -1412,7 +1408,7 @@ function precheck_switch_core(bin_path, opts) {
 		return ver;
 
 	let state_path = options.state_file || common.STATE_FILE;
-	let cur_state = common.read_state(state_path) || {};
+	let cur_state = state_store.read(state_path) || {};
 	let svc_active = (cur_state.state == 'running' || cur_state.state == 'lockdown' || cur_state.state == 'waiting');
 
 	if (svc_active && length(trim('' + (uci_data?.global?.active_profile || ''))) > 0) {

@@ -406,7 +406,7 @@ check(no_nftset_comp.domain_count == 2 &&
 	index(no_nftset_comp.content, 'server=/sub.ads.org/#\n') >= 0 &&
 	index(no_nftset_comp.content, 'local=/ads.org/\n') >= 0 &&
 	index(no_nftset_comp.content, 'nftset=') < 0 &&
-	length(filter(no_nftset_comp.warnings, (w) => index(w, 'lacks nftset support') >= 0)) == 1,
+	length(filter(no_nftset_comp.warnings, (w) => w.code == 'W_ACL_DNSMASQ_NO_NFTSET')) == 1,
 	'without nftset support, domain_count counts only emitted block + exempt domains (2) and skips unapplied bypass/proxy domains');
 
 // 9d. Line length batching <= 480 bytes for large domain list_source

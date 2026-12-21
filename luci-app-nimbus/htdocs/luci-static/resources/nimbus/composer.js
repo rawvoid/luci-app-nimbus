@@ -473,7 +473,7 @@ function showComposerPreviewModal(title, previewArgs) {
 			blocks.push(E('div', { 'class': 'alert-message warning' }, [
 				E('strong', {}, _('Warnings:')),
 				E('ul', {}, res.warnings.map(function(w) {
-					return E('li', {}, w);
+					return E('li', {}, nimbusApi.formatWarning(w));
 				}))
 			]));
 		}
@@ -1388,7 +1388,7 @@ function renderWorkspace(opts) {
 
 			var extraWarnings = (Array.isArray(res.warnings) ? res.warnings : []).filter(function(w) {
 				if (reload && res.reloaded && res.state === 'waiting' &&
-					String(w).indexOf('No upstream DNS detected from OpenWrt network interfaces yet') >= 0)
+					w && typeof w === 'object' && w.code === 'W_UPSTREAM_DNS_PENDING')
 					return false;
 				return true;
 			});
@@ -1781,7 +1781,7 @@ function renderWorkspace(opts) {
 		if (warnings.length > 0) {
 			blocks.push(E('div', { 'class': 'alert-message warning' }, [
 				E('ul', {}, warnings.map(function(w) {
-					return E('li', {}, w);
+					return E('li', {}, nimbusApi.formatWarning(w));
 				}))
 			]));
 		}

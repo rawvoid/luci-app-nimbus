@@ -3,6 +3,7 @@
 import * as fs from 'fs';
 import * as uci from 'uci';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as net from 'network';
 import * as nft from 'nft_manager';
 import * as cb from 'config_builder';
@@ -707,18 +708,18 @@ function compile_acl_dns(uci_cfg, opts) {
 	}
 
 	if (capped) {
-		push(warnings, sprintf(
+		push(warnings, state_store.make_warning(state_store.W_ACL_DOMAIN_LIMIT, state_store.SCOPE_ACL, sprintf(
 			'Access control domain count exceeded safety limit (%d); trailing domain entries were truncated to protect router memory',
 			max_domains
-		));
+		)));
 	}
 
 	let caps = want_nftset ? probe_dnsmasq_capabilities(options) : { available: true, nftset: true };
 	let can_nftset = (caps.nftset === true);
 	if (want_nftset && !can_nftset) {
-		push(warnings,
+		push(warnings, state_store.make_warning(state_store.W_ACL_DNSMASQ_NO_NFTSET, state_store.SCOPE_ACL,
 			'Installed dnsmasq binary lacks nftset support (no-nftset); domain bypass/proxy access rules are inactive until dnsmasq-full is installed'
-		);
+		));
 	}
 
 	let uses_direct_dns = (want_direct_dns && can_nftset);
@@ -726,9 +727,9 @@ function compile_acl_dns(uci_cfg, opts) {
 	if (uses_direct_dns) {
 		direct_dns = resolve_direct_dns_for_acl(uci_data, options);
 		if (!direct_dns) {
-			push(warnings,
+			push(warnings, state_store.make_warning(state_store.W_ACL_NO_DIRECT_DNS, state_store.SCOPE_ACL,
 				'dns.mode="dnsmasq_singbox" is active with domain bypass rules, but no valid non-loopback upstream DNS server was found; domain bypass rules may receive Fake-IPs'
-			);
+			));
 		}
 	}
 

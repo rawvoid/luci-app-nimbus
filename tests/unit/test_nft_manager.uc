@@ -1434,7 +1434,7 @@ let dns_redir_main = nft.check_fw4_lan_input(
 	}
 );
 check(length(dns_redir_main) == 1 &&
-	index(dns_redir_main[0], 'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4)') == 0,
+	index(dns_redir_main[0]?.message || '', 'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4)') == 0,
 	'check_fw4_lan_input detects enabled dnsmasq dns_redirect=1 even when hijack_lan_dns=0 on main router');
 
 let dns_redir_disabled = nft.check_fw4_lan_input(
@@ -1507,7 +1507,7 @@ let dns_partial_excl = nft.check_fw4_lan_input(
 		}
 	}
 );
-check(length(dns_partial_excl) == 1 && index(dns_partial_excl[0], 'localservice') >= 0,
+check(length(dns_partial_excl) == 1 && index(dns_partial_excl[0]?.message || '', 'localservice') >= 0,
 	'check_fw4_lan_input still warns when another LAN interface remains served after notinterface exclusion');
 
 let dns_multi_dedup = nft.check_fw4_lan_input(
@@ -1888,8 +1888,8 @@ let fw_unknown_lan = nft.check_fw4_lan_input(
 	}
 );
 check(length(fw_unknown_lan) == 1 &&
-	index(fw_unknown_lan[0], 'lan_typo') >= 0 &&
-	index(fw_unknown_lan[0], 'not found') >= 0,
+	index(fw_unknown_lan[0]?.message || '', 'lan_typo') >= 0 &&
+	index(fw_unknown_lan[0]?.message || '', 'not found') >= 0,
 	'check_fw4_lan_input warns when explicit global.lan_interfaces contains an unknown interface');
 
 let fw_multi_lan_dev = nft.check_fw4_lan_input(
@@ -1915,8 +1915,8 @@ let fw_multi_lan_dev = nft.check_fw4_lan_input(
 	}
 );
 check(length(fw_multi_lan_dev) == 1 &&
-	index(fw_multi_lan_dev[0], '"iot"') >= 0 &&
-	index(fw_multi_lan_dev[0], '"lan"') < 0,
+	index(fw_multi_lan_dev[0]?.message || '', '"iot"') >= 0 &&
+	index(fw_multi_lan_dev[0]?.message || '', '"lan"') < 0,
 	'check_fw4_lan_input resolves each LAN interface device independently without options.lan_ifaces pollution');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

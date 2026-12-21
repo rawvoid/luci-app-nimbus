@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 import * as cc from 'config_composer';
 import * as cb from 'config_builder';
 
@@ -452,17 +453,13 @@ function update_profiles(section_id, opts) {
 		});
 	}
 
-	let st = common.read_state(state_path) || {};
-	if (!st.state)
-		st.state = 'stopped';
-	if (type(st.sub_meta) == 'object') {
-		for (let mk in keys(st.sub_meta)) {
-			if (type(fresh_uci?.[mk]) != 'object' || fresh_uci[mk]['.type'] != 'profile')
-				delete st.sub_meta[mk];
-		}
+	let valid_profile_ids = {};
+	for (let mk, uci_sec in (fresh_uci || {})) {
+		if (type(uci_sec) == 'object' && uci_sec['.type'] == 'profile')
+			valid_profile_ids[mk] = true;
 	}
-	st.sub_meta = common.merge_meta_updates(st.sub_meta, sub_meta_updates);
-	common.write_state(st, state_path);
+	state_store.patch_meta(state_path, 'sub_meta', sub_meta_updates, valid_profile_ids);
+	let st = state_store.read(state_path) || {};
 
 	let is_running = (options.service_running === true) || (st.state == 'running' || st.state == 'waiting');
 

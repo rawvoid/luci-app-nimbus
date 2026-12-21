@@ -288,17 +288,16 @@ table inet nimbus {
     chain prerouting_tcp {
         type nat hook prerouting priority dstnat + 3; policy accept;
         meta l4proto != tcp return
-        iifname != @lan_ifaces return
         ct mark & 0x30 != 0x20 return
-        ct status dnat return
+        iifname != @lan_ifaces return
         meta l4proto tcp counter name "tcp_proxied" redirect to :7891
     }
     chain prerouting_tproxy {
         type filter hook prerouting priority dstnat + 4; policy accept;
         meta l4proto != udp return
-        iifname != @lan_ifaces return
         ct mark & 0x30 != 0x20 return
         ct state invalid,untracked return
+        iifname != @lan_ifaces return
         ct status dnat return
         ct direction reply return
         meta mark 0xff return

@@ -386,16 +386,77 @@ function rule_matches_output(r, l4) {
 	return (r.proto == 'all' || r.proto == 'tcp_udp' || r.proto == l4);
 }
 
+function emit_device_run(out, act, macs, v4_hosts, v4_cidrs, v6_hosts, v6_cidrs) {
+	if (length(macs) == 1)
+		push(out, sprintf('\t\tether saddr %s %s', macs[0], act));
+	else if (length(macs) > 1)
+		push(out, sprintf('\t\tether saddr { %s } %s', join(', ', macs), act));
+
+	if (length(v4_hosts) == 1)
+		push(out, sprintf('\t\tip saddr %s %s', v4_hosts[0], act));
+	else if (length(v4_hosts) > 1)
+		push(out, sprintf('\t\tip saddr { %s } %s', join(', ', v4_hosts), act));
+	for (let c4 in v4_cidrs)
+		push(out, sprintf('\t\tip saddr %s %s', c4, act));
+
+	if (length(v6_hosts) == 1)
+		push(out, sprintf('\t\tip6 saddr %s %s', v6_hosts[0], act));
+	else if (length(v6_hosts) > 1)
+		push(out, sprintf('\t\tip6 saddr { %s } %s', join(', ', v6_hosts), act));
+	for (let c6 in v6_cidrs)
+		push(out, sprintf('\t\tip6 saddr %s %s', c6, act));
+}
+
 function emit_device_rules(out, dev_rules, verdicts) {
+	let cur_act = null;
+	let macs = [], seen_mac = {};
+	let v4_hosts = [], seen_v4h = {}, v4_cidrs = [], seen_v4c = {};
+	let v6_hosts = [], seen_v6h = {}, v6_cidrs = [], seen_v6c = {};
+
+	function flush_run() {
+		if (cur_act == null)
+			return;
+		emit_device_run(out, cur_act, macs, v4_hosts, v4_cidrs, v6_hosts, v6_cidrs);
+		macs = []; seen_mac = {};
+		v4_hosts = []; seen_v4h = {}; v4_cidrs = []; seen_v4c = {};
+		v6_hosts = []; seen_v6h = {}; v6_cidrs = []; seen_v6c = {};
+	}
+
 	for (let dr in dev_rules) {
 		let act = verdicts[dr.policy] ?? verdicts.bypass;
-		for (let mac in dr.macs)
-			push(out, sprintf('\t\tether saddr %s %s', mac, act));
-		for (let ip4 in dr.v4)
-			push(out, sprintf('\t\tip saddr %s %s', ip4, act));
-		for (let ip6 in dr.v6)
-			push(out, sprintf('\t\tip6 saddr %s %s', ip6, act));
+		if (cur_act != null && act != cur_act)
+			flush_run();
+		cur_act = act;
+		for (let mac in dr.macs) {
+			if (!exists(seen_mac, mac)) {
+				seen_mac[mac] = true;
+				push(macs, mac);
+			}
+		}
+		for (let ip4 in dr.v4) {
+			if (index(ip4, '/') >= 0) {
+				if (!exists(seen_v4c, ip4)) {
+					seen_v4c[ip4] = true;
+					push(v4_cidrs, ip4);
+				}
+			} else if (!exists(seen_v4h, ip4)) {
+				seen_v4h[ip4] = true;
+				push(v4_hosts, ip4);
+			}
+		}
+		for (let ip6 in dr.v6) {
+			if (index(ip6, '/') >= 0) {
+				if (!exists(seen_v6c, ip6)) {
+					seen_v6c[ip6] = true;
+					push(v6_cidrs, ip6);
+				}
+			} else if (!exists(seen_v6h, ip6)) {
+				seen_v6h[ip6] = true;
+				push(v6_hosts, ip6);
+			}
+		}
 	}
+	flush_run();
 }
 
 function emit_family_eval_rules(fam, spec, used_sets) {
@@ -476,41 +537,6 @@ function build_cached_mark_returns(has_lan_proxy, has_traffic_block) {
 	if (has_traffic_block)
 		return [ '\t\tct mark & 0x10 != 0 return' ];
 	return [ '\t\tct mark & 0x30 == 0x10 return' ];
-}
-
-function sanitize_host_ip(raw_val) {
-	if (type(raw_val) != 'string')
-		return null;
-	let s = trim(raw_val);
-	if (length(s) == 0 || index(s, '/') >= 0)
-		return null;
-	if (substr(s, 0, 1) == '[' && substr(s, -1) == ']')
-		s = substr(s, 1, length(s) - 2);
-	let b = iptoarr(s);
-	if (!b)
-		return null;
-	if (length(b) == 4) {
-		if (b[0] == 0 || b[0] == 127 || b[0] >= 224)
-			return null;
-		if (b[0] == 198 && (b[1] == 18 || b[1] == 19))
-			return null;
-		return { family: 4, ip: arrtoip(b) };
-	}
-	if (length(b) == 16) {
-		let all_zero = true;
-		for (let i = 0; i < 15; i++) {
-			if (b[i] != 0) {
-				all_zero = false;
-				break;
-			}
-		}
-		if (all_zero && (b[15] == 0 || b[15] == 1))
-			return null;
-		if (b[0] == 0xff || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) || (b[0] & 0xfe) == 0xfc)
-			return null;
-		return { family: 6, ip: arrtoip(b) };
-	}
-	return null;
 }
 
 function has_output_proxy_for(proxy_local, default_policy, fakeip_list, acl_rules, l4, fam) {
@@ -663,11 +689,10 @@ function emit_prerouting_dns_chain(chains, pctx, used_sets) {
 	push(chains, '');
 	push(chains, '\tchain prerouting_dns {');
 	push(chains, '\t\ttype nat hook prerouting priority dstnat + 1; policy accept;');
-	push(chains, '\t\tiifname != @lan_ifaces return');
 	push(chains, '\t\tmeta l4proto != { tcp, udp } return');
 	push(chains, '\t\tth dport != 53 return');
+	push(chains, '\t\tiifname != @lan_ifaces return');
 	push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
-	push(chains, '\t\tct status dnat return');
 	push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
 	push(chains, '\t\tip daddr @lan_v4 return');
 	push(chains, '\t\tip daddr @reserved_v4 return');
@@ -733,9 +758,8 @@ function emit_prerouting_chains(chains, pctx, tproxy_udp_lines, verdict_bypass, 
 		push(chains, '\tchain prerouting_tcp {');
 		push(chains, '\t\ttype nat hook prerouting priority dstnat + 3; policy accept;');
 		push(chains, '\t\tmeta l4proto != tcp return');
-		push(chains, '\t\tiifname != @lan_ifaces return');
 		push(chains, '\t\tct mark & 0x30 != 0x20 return');
-		push(chains, '\t\tct status dnat return');
+		push(chains, '\t\tiifname != @lan_ifaces return');
 		push(chains, sprintf('\t\tmeta l4proto tcp counter name "tcp_proxied" redirect to :%d', pctx.redirect_port));
 		push(chains, '\t}');
 	}
@@ -749,9 +773,9 @@ function emit_prerouting_chains(chains, pctx, tproxy_udp_lines, verdict_bypass, 
 		if (pctx.has_output_udp)
 			push(chains, sprintf('\t\tmeta mark %s iifname "lo" goto acl_proxy_udp', pctx.proxy_mark_hex));
 		if (pctx.has_lan_proxy) {
-			push(chains, '\t\tiifname != @lan_ifaces return');
 			push(chains, '\t\tct mark & 0x30 != 0x20 return');
 			push(chains, '\t\tct state invalid,untracked return');
+			push(chains, '\t\tiifname != @lan_ifaces return');
 			push(chains, '\t\tct status dnat return');
 			push(chains, '\t\tct direction reply return');
 			push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
@@ -820,7 +844,14 @@ function emit_output_chains(chains, pctx, used_sets, options, verdict_bypass) {
 	// Router-local outbound chains (only bypass vs proxy on destination IPs/domains; never self-blocks)
 	if (pctx.has_output_tcp || pctx.has_output_udp) {
 		let skgid = (options.skip_skgid === true) ? null : resolve_skgid(options);
-		let acl_direct_dns = sanitize_host_ip(options.acl_direct_dns);
+		let acl_direct_dns = net.validate_upstream_dns_ip(options.acl_direct_dns, null, true);
+		if (acl_direct_dns) {
+			let b = iptoarr(acl_direct_dns.ip);
+			let max_p = (acl_direct_dns.family == 4) ? 32 : 128;
+			let rtbl = (acl_direct_dns.family == 4) ? common.RESERVED_V4_TABLE : common.RESERVED_V6_TABLE;
+			if (b && common.cidr_overlaps_table(b, max_p, rtbl))
+				acl_direct_dns = null;
+		}
 
 		if (pctx.has_output_tcp) {
 			let out_tcp_redir = sprintf('meta l4proto tcp counter name "tcp_proxied" redirect to :%d', pctx.redirect_port);
@@ -855,7 +886,6 @@ function emit_output_chains(chains, pctx, used_sets, options, verdict_bypass) {
 			if (skgid != null)
 				push(chains, sprintf('\t\tmeta skgid %d return', skgid));
 			push(chains, '\t\toifname "lo" return');
-			push(chains, '\t\tct status dnat return');
 			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
 			if (pctx.out_tcp_v4 && pctx.out_tcp_v6) {
 				push(chains, '\t\tmeta nfproto ipv4 goto output_tcp_eval_v4');
@@ -901,14 +931,14 @@ function emit_output_chains(chains, pctx, used_sets, options, verdict_bypass) {
 			push(chains, '\t\toifname "lo" return');
 			push(chains, '\t\tct status dnat return');
 			push(chains, '\t\tct direction reply return');
+			push(chains, '\t\tct mark & 0x30 == 0x10 return');
+			push(chains, sprintf('\t\tct mark & 0x30 == 0x20 meta mark set %s accept', pctx.proxy_mark_hex));
 			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
 			if (pctx.out_udp_v4)
 				push(chains, '\t\tmeta nfproto ipv4 udp sport 68 udp dport 67 return');
 			if (pctx.out_udp_v6)
 				push(chains, '\t\tmeta nfproto ipv6 udp sport 546 udp dport 547 return');
 			push(chains, '\t\tudp dport 123 return');
-			push(chains, '\t\tct mark & 0x30 == 0x10 return');
-			push(chains, sprintf('\t\tct mark & 0x30 == 0x20 meta mark set %s accept', pctx.proxy_mark_hex));
 			if (pctx.out_udp_v4 && pctx.out_udp_v6) {
 				push(chains, '\t\tmeta nfproto ipv4 goto output_udp_eval_v4');
 				push(chains, '\t\tmeta nfproto ipv6 goto output_udp_eval_v6');

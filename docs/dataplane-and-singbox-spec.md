@@ -56,22 +56,22 @@
    - **按协议族拆分子链**：`acl_traffic_eval`、`output_tcp` 与 `output_udp` 均按地址族拆分为 `*_v4` / `*_v6` 子链，入口用 2 条内联 `meta nfproto ipv4/ipv6 goto ...` 分发（2–4 项小分支严禁使用 `vmap`，因为 Linux 6.12 内联 `nft_cmp_fast_eval` 严格快于构造匿名哈希 Set `__map%d` 的 `vmap` 查找），将首包异族错配开销降至零。
    - **省略无业务需求的空 Hook 链**：无对应业务路径时不注册对应基础 Hook 链（如 `short_circuit_bypass` 时省略 `prerouting_acl`/`prerouting_dns`/`prerouting_tcp`/`forward_acl`，即使 `has_output_udp` 为真也仅保留 `prerouting_tproxy` 承载 `lo` 回流；`!need_traffic_eval` 时省略 `prerouting_dns`；无 LAN 代理路径时省略 `prerouting_tcp`；仅 `has_lan_proxy || has_output_udp` 时生成 `prerouting_tproxy`，且仅 `has_output_udp` 时另行生成 3 行共享子链 `acl_proxy_udp`，无本机 UDP 代理时直接内联至 `prerouting_tproxy` 链尾），但始终保留 `lan_ifaces`/`lan_v4`/`lan_v6`（主路由含 `wan_v4`/`wan_v6`）、活跃非 `block` 域名规则的 `dom_<id>_v4/v6` 及 3 个主表具名计数器，保障 `hotplug` `reload_iface_sets()`、`dnsmasq` `nftset=`、`table_exists()` 与 `get_counters()` 始终正常。
    - **`prerouting_acl`（`type filter hook prerouting priority dstnat - 10`，`-110`）** 为局域网流量的**唯一访问控制求值链**（仅 `!short_circuit_bypass` 时生成），严格早于 `nf_nat_register_fn()` 注册 `-100` `nf_nat_inet_fn()` 调度器与 `fw4::dstnat`（`-100`）；在无活跃设备规则且 `lan_device_mode == 'default_proxy'` 时，将 4 态缓存 `ct mark` 放行规则直接前置到 `ct direction reply return` 之后、`meta mark $OUTBOUND_MARK return` 与 `ct state invalid,untracked return` 之前，使全部已标流（`0x10`/`0x20`/`0x30`）在链首提前返回（`ct == NULL` 经 `NFT_BREAK` 落入紧随其后的 `ct state invalid,untracked return`，避免无有效 conntrack 时跌入全表线性扫描 `acl_traffic_eval`）；链尾统一完成设备规则（若有）、Fake-IP 保护、保留段/LAN/WAN 绕行、用户有序 `access_rule` 与 `access.default_policy` 求值，并将裁决**内联**写入 `ct mark` 掩码 `0x30`（`0x10`=直连、`0x20`=代理、`0x30`=阻断，不触发 UDP TPROXY）。
-   - `prerouting_dns`（可选，仅 `hijack_lan_dns == '1' && need_traffic_eval` 时生成）位于 `dstnat + 1`（`-99`，在 `-100` `nf_nat_inet_fn()` 内位于 `fw4::dstnat` 之后、`prerouting_tcp` 之前）；一旦匹配外部 `:53` 并重定向至路由器 `:53`，即建立 NAT 绑定并自动短路后续 `prerouting_tcp` 与 `prerouting_tproxy`。
-   - **`prerouting_tcp`（`type nat hook prerouting priority dstnat + 3`，`-97`）** 仅在 `has_lan_proxy` 时生成，在 `-100` `nf_nat_inet_fn()` 内紧随 `fw4::dstnat`（`-100`）与 `prerouting_dns`（`-99`）执行，先以 `ct mark & 0x30 != 0x20 return` 早退非代理新建 TCP 流，再校验 `ct status dnat return`，最后以单条双栈规则 `meta l4proto tcp counter name "tcp_proxied" redirect to :$REDIRECT_PORT` 完成重定向。
-   - **`prerouting_tproxy`（`type filter hook prerouting priority dstnat + 4`，`-96`）** 仅在 `has_lan_proxy || has_output_udp` 时生成（运行于 `-100` NAT 合流及 `fw4::dstnat`/`prerouting_dns` 之后，因此首包 `ct status dnat` 已可靠置位）：链首第一条即执行 `meta l4proto != udp return` 单指令跳过全部 TCP/ICMP，随后按需承载 `lo` 本机 UDP 回流（`meta mark $PROXY_MARK iifname "lo" goto acl_proxy_udp`），再对 `has_lan_proxy` 流量依次校验 `iifname != @lan_ifaces`、`ct mark & 0x30 != 0x20 return`、`ct state invalid,untracked return`（防 `ct == NULL` 经 `NFT_BREAK` 穿透）、`ct status dnat`、`ct direction reply`、`meta mark $OUTBOUND_MARK`、`fib`、`@lan_v4`/`@lan_v6`，最后在 `has_output_udp` 时以 `goto acl_proxy_udp` 复用 3 行共享子链，在 `!has_output_udp` 时直接内联 3 行 IPv4/IPv6 `tproxy` + `drop` 序列（不生成额外子链）。
+   - `prerouting_dns`（可选，仅 `hijack_lan_dns == '1' && need_traffic_eval` 时生成）位于 `dstnat + 1`（`-99`，在 `-100` `nf_nat_inet_fn()` 内位于 `fw4::dstnat` 之后、`prerouting_tcp` 之前）；链首先以 `meta l4proto != { tcp, udp } return` -> `th dport != 53 return` -> `iifname != @lan_ifaces return` 快速过滤 95%+ 非 DNS 新连接；因属 `type nat` 链，前置 NAT 链建立绑定后内核 `nf_nat_inet_fn()` 直接跳过本链，故省略不可达的 `ct status dnat return`；一旦匹配外部 `:53` 并重定向至路由器 `:53`，即建立 NAT 绑定并自动短路后续 `prerouting_tcp` 与 `prerouting_tproxy`。
+   - **`prerouting_tcp`（`type nat hook prerouting priority dstnat + 3`，`-97`）** 仅在 `has_lan_proxy` 时生成，在 `-100` `nf_nat_inet_fn()` 内紧随 `fw4::dstnat`（`-100`）与 `prerouting_dns`（`-99`）执行，先以 `ct mark & 0x30 != 0x20 return` 早退非代理新建 TCP 流，再校验 `iifname != @lan_ifaces return`（`type nat` 链由内核 `nf_nat_inet_fn()` 跳过已 DNAT 流，省略不可达的 `ct status dnat return`），最后以单条双栈规则 `meta l4proto tcp counter name "tcp_proxied" redirect to :$REDIRECT_PORT` 完成重定向。
+   - **`prerouting_tproxy`（`type filter hook prerouting priority dstnat + 4`，`-96`）** 仅在 `has_lan_proxy || has_output_udp` 时生成（运行于 `-100` NAT 合流及 `fw4::dstnat`/`prerouting_dns` 之后，因此首包 `ct status dnat` 已可靠置位）：链首第一条即执行 `meta l4proto != udp return` 单指令跳过全部 TCP/ICMP，随后按需承载 `lo` 本机 UDP 回流（`meta mark $PROXY_MARK iifname "lo" goto acl_proxy_udp`），再对 `has_lan_proxy` 流量依次校验 `ct mark & 0x30 != 0x20 return`（让非代理 WAN/LAN UDP 免做 `@lan_ifaces` 查找）、`ct state invalid,untracked return`（防 `ct == NULL` / `invalid` 经 `NFT_BREAK` 穿透）、`iifname != @lan_ifaces`、`ct status dnat`、`ct direction reply`、`meta mark $OUTBOUND_MARK`、`fib`、`@lan_v4`/`@lan_v6`（保留 `fib`/`@lan_*` 保护以防 PPPoE 重连期间持久 UDP 流黑洞），最后在 `has_output_udp` 时以 `goto acl_proxy_udp` 复用 3 行共享子链，在 `!has_output_udp` 时直接内联 3 行 IPv4/IPv6 `tproxy` + `drop` 序列（不生成额外子链）。
    - **`forward_acl`（`type filter hook forward priority filter - 1`）** 利用 `0x00`/`0x10` 与 `0x20`/`0x30` 的 2-bit 位特性实现 1 条内联位测试早退（普通直连 `0x10` 与未标 `0x00` 转发包单条指令退出），并在 `ct mark` 早退之后立即执行 `ct state invalid,untracked return` 防止 `raw notrack`/`ct == NULL` 与 `invalid` 包跌穿 `NFT_BREAK` 误触发拒绝：
      - 同时存在代理与阻断路径时：链首执行 `ct mark & 0x20 == 0 return` + `ct state invalid,untracked return` + `ct mark & 0x10 != 0 goto forward_acl_block`，再在 `0x20` 防泄漏段首行执行 `ct status dnat return`，后接无冗余前缀的 `0x20` 防泄漏规则；
      - 仅有代理路径时：链首执行 `ct mark & 0x30 != 0x20 return` + `ct state invalid,untracked return` + `ct status dnat return`，后接 `0x20` 防泄漏规则；
      - 仅有阻断路径时：链首执行 `ct mark & 0x30 != 0x30 return` + `ct state invalid,untracked return`，后接 `acl_blocked` 两条 `reject`；
      - 两者均无时：省略 `forward_acl`。
      - 其中 `ct status dnat return` 严格置于 `forward_acl_block`（`0x30`）**之后**、`0x20` 防泄漏规则**之前**：既确保 `fw4::dstnat` 端口转发流量即使在 `-110` 的 `prerouting_acl` 首包被标为 `0x20` 也不会在 `forward_acl` 被误杀，又杜绝 `policy='block'` 设备借助外部 DNAT 绕过阻断。`0x20` 防泄漏规则按序承担：① `ct direction original ct state related drop` 静默丢弃 LAN 侧关联 ICMP/ICMPv6 差错报文（放行 `ct direction reply` 保障 `ping`/`mtr`）；② 仅当 `fakeip_v4`/`fakeip_v6` 非空时对命中 `@fakeip_v4`/`@fakeip_v6` 的报文执行 `reject with icmpx type admin-prohibited`；③ `meta l4proto tcp reject with tcp reset` 重置未命中 NAT `redirect` 的存量预建立 TCP 流；④ `meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited` 放行真实 IP `ICMP`/`ICMPv6` 探测并拦截漏入转发链的非 TCP 代理流；⑤ `forward_acl_block` 对 `0x30` 阻断流量计入 `acl_blocked` 并即时 `reject`（TCP 发 `tcp reset`、其余发 `icmpx type admin-prohibited`）。
-   - `output_tcp`（`type nat hook output priority -98`）与 `output_udp`（`type route hook output priority mangle`）仅在 `global.proxy_local == '1'` 且对应传输层协议与地址族实际存在本机代理目标（`default_policy != 'bypass'`、对应族非空 `fakeip_*` 或存在适用该协议/族的 `proxy` 规则）时按需生成，**仅参考目标 IP/域名的直连与代理规则，不应用局域网设备控制、端口过滤与 `block` 阻断规则**；仅启用单地址族时在链首紧跟 `meta l4proto != tcp/udp return` 之后立即插入 `meta nfproto != ipv4/ipv6 return`（同时省略异族子链与异族 DHCP 放行行，彻底阻断热重载后异族存量 `0x20` UDP 流被误劫持并跳过非活跃族全部检查）；生成 `output_udp` 时始终包含 `ct mark & 0x30 == 0x10 return` 与 `ct mark & 0x30 == 0x20 meta mark set $PROXY_MARK accept` 快路径（覆盖 `default_policy='bypass'` + Fake-IP 场景）。
+   - `output_tcp`（`type nat hook output priority -98`）与 `output_udp`（`type route hook output priority mangle`）仅在 `global.proxy_local == '1'` 且对应传输层协议与地址族实际存在本机代理目标（`default_policy != 'bypass'`、对应族非空 `fakeip_*` 或存在适用该协议/族的 `proxy` 规则）时按需生成，**仅参考目标 IP/域名的直连与代理规则，不应用局域网设备控制、端口过滤与 `block` 阻断规则**（`acl_direct_dns` 统一复用 `network.validate_upstream_dns_ip()` 校验，若已落入 `reserved_v4`/`reserved_v6` 覆盖范围则省略不可达的 `:53` 豁免行）；`output_tcp` 属 `type nat` 链，省略不可达的 `ct status dnat return`；`output_udp` 将两条 `ct mark` 缓存快路径前置到 `ct direction reply return` 之后、`fib daddr type` 之前，避免本机已建立 UDP 流每包重复执行 FIB 查找；仅启用单地址族时在链首紧跟 `meta l4proto != tcp/udp return` 之后立即插入 `meta nfproto != ipv4/ipv6 return`（同时省略异族子链与异族 DHCP 放行行，彻底阻断热重载后异族存量 `0x20` UDP 流被误劫持并跳过非活跃族全部检查）；生成 `output_udp` 时始终包含 `ct mark & 0x30 == 0x10 return` 与 `ct mark & 0x30 == 0x20 meta mark set $PROXY_MARK accept` 快路径（覆盖 `default_policy='bypass'` + Fake-IP 场景）。
 4. **`inet` 表中的 `redirect` / `tproxy` 与统一协议/端口匹配语法**：
    - 每条含 `redirect` 的规则显式携带 `meta l4proto tcp`（`prerouting_tcp` 与 `output_tcp_eval_v4/v6` 均采用单条双栈规则，无需冗余 `meta nfproto ipv4/ipv6` 前缀）；UDP TPROXY 统一使用 3 行隔离序列（IPv4 `tproxy ip ... accept`、IPv6 `tproxy ip6 ... accept`、尾随无条件 `drop`），在 `has_output_udp` 时放入共享子链 `acl_proxy_udp`，否则直接内联于 `prerouting_tproxy` 链尾，彻底隔断透明套接字缺失时的 `NFT_BREAK` 穿透。
    - `proto == 'tcp_udp'` 统一以单条规则表达：IP/列表规则使用 `meta l4proto { tcp, udp }` 前缀，端口/IP+端口规则使用 `meta l4proto { tcp, udp } th dport <expr>`（`tcp` / `udp` 单协议使用 `tcp dport` / `udp dport`）；单端口或单区间（`length(ports) == 1`）直接内联至规则（省略 `rule_<id>_ports` Set），多离散端口使用 `flags constant` 哈希查找，含区间（`-`）的多端口 Set 使用 `flags interval; auto-merge;`。
 5. **按流量频率排布、4 态缓存 `ct mark` 前置快路径与热重载残留 `ct mark` 闭环**：
    - `prerouting_acl` 链首按真实吞吐频率排布：`iifname != @lan_ifaces return` -> `ct status dnat return` -> `ct direction reply return` -> （无活跃设备规则且 `default_proxy` 时的 4 态缓存 `ct mark` 返回规则） -> `meta mark $OUTBOUND_MARK return` -> `ct state invalid,untracked return`；`prerouting_tproxy` 链首第一条即以 `meta l4proto != udp return` 跳过全量 TCP/ICMP，随后仅在 `has_output_udp` 时以 `meta mark $PROXY_MARK iifname "lo" goto acl_proxy_udp` 承接本机 UDP 回流（单次 4 字节整数 `cmp` 直接跳过普通 WAN/LAN UDP 流量）。
-   - **无活跃 `lan_device` 规则且 `lan_device_mode == 'default_proxy'` 时**：将 4 态缓存 `ct mark` 返回规则整体前置到 `ct direction reply return` 之后、`meta mark $OUTBOUND_MARK return` 与 `ct state invalid,untracked return` 之前，并在 `icmpv6` 之后直接以单条无条件 `goto acl_traffic_eval` 收尾（不生成 `acl_lan_proxy` 子链）；已标直连/代理/阻断流在链首单步返回，免去每包 `meta mark`/`ct state`/`fib_lookup` 与 `@lan_*` 区间树查找（`prerouting_acl` 仅标记不劫持，且 `prerouting_tproxy` 保留完整 `fib`/`@lan_*`/`meta mark` 保护、`prerouting_tcp` 仅处理新建连接、`ct == NULL` 经 `NFT_BREAK` 落入 `ct state invalid,untracked return`）。存在活跃 `lan_device` 规则或 `default_bypass` 时，保持 `meta mark $OUTBOUND_MARK` -> `ct state invalid,untracked` -> `fib -> @lan_* -> icmp* -> lan_device -> goto acl_lan_proxy` 顺序（`acl_lan_proxy` 复用同一 4 态缓存返回规则 + 无条件 `goto acl_traffic_eval`），确保修改设备策略为 `block`/`proxy` 重载后对存量长连接即时生效，且路由器 SSH/LuCI/DHCP/DNS 与局域网内部互访 100% 畅通。
+   - **无活跃 `lan_device` 规则且 `lan_device_mode == 'default_proxy'` 时**：将 4 态缓存 `ct mark` 返回规则整体前置到 `ct direction reply return` 之后、`meta mark $OUTBOUND_MARK return` 与 `ct state invalid,untracked return` 之前，并在 `icmpv6` 之后直接以单条无条件 `goto acl_traffic_eval` 收尾（不生成 `acl_lan_proxy` 子链）；已标直连/代理/阻断流在链首单步返回，免去每包 `meta mark`/`ct state`/`fib_lookup` 与 `@lan_*` 区间树查找（`prerouting_acl` 仅标记不劫持，且 `prerouting_tproxy` 保留完整 `fib`/`@lan_*`/`meta mark` 保护、`prerouting_tcp` 仅处理新建连接、`ct == NULL` 经 `NFT_BREAK` 落入 `ct state invalid,untracked return`）。存在活跃 `lan_device` 规则或 `default_bypass` 时，保持 `meta mark $OUTBOUND_MARK` -> `ct state invalid,untracked` -> `fib -> @lan_* -> icmp* -> lan_device -> goto acl_lan_proxy` 顺序（相邻同动作 `lan_device` 的多个 MAC 与纯主机 IP 去重后合并为匿名集合 `{ ... }`，CIDR 保持独立行防无 `auto-merge` 重叠报错；`acl_lan_proxy` 复用同一 4 态缓存返回规则 + 无条件 `goto acl_traffic_eval`），确保修改设备策略为 `block`/`proxy` 重载后对存量长连接即时生效，且路由器 SSH/LuCI/DHCP/DNS 与局域网内部互访 100% 畅通。
    - **热重载残留 `ct mark` 闭环**：缓存标记返回规则由 `build_cached_mark_returns(has_lan_proxy, has_traffic_block)` 按 `(has_lan_proxy, has_traffic_block)` 精确生成 4 态（注意 `has_traffic_block` 仅含流量级阻断、不含 `lan_device` 设备级阻断，确保解封单台设备时即使仍有其他被阻断设备，其存量 `0x30` 流也能立刻重入 `acl_traffic_eval` 评估）：
      - `has_lan_proxy && has_traffic_block`：`ct mark & 0x30 != 0 return`（单条放行 `0x10`/`0x20`/`0x30`）；
      - `has_lan_proxy && !has_traffic_block`：`ct mark & 0x30 == 0x10 return` + `ct mark & 0x30 == 0x20 return`（残留 `0x30` 落入重评）；
@@ -169,11 +169,10 @@ table inet nimbus {
     # 可选链：仅当 dns.hijack_lan_dns == '1' && need_traffic_eval 时生成
     chain prerouting_dns {
         type nat hook prerouting priority dstnat + 1; policy accept;
-        iifname != @lan_ifaces return
         meta l4proto != { tcp, udp } return
         th dport != 53 return
+        iifname != @lan_ifaces return
         meta mark $OUTBOUND_MARK return
-        ct status dnat return
         fib daddr type { local, broadcast, multicast, anycast } return
         ip daddr @lan_v4 return
         ip daddr @reserved_v4 return
@@ -228,9 +227,8 @@ table inet nimbus {
     chain prerouting_tcp {
         type nat hook prerouting priority dstnat + 3; policy accept;
         meta l4proto != tcp return
-        iifname != @lan_ifaces return
         ct mark & 0x30 != 0x20 return
-        ct status dnat return
+        iifname != @lan_ifaces return
         meta l4proto tcp counter name "tcp_proxied" redirect to :$REDIRECT_PORT
     }
 
@@ -241,9 +239,9 @@ table inet nimbus {
         # 仅 has_output_udp 时承接本机 UDP TPROXY 回流：
         # meta mark $PROXY_MARK iifname "lo" goto acl_proxy_udp
         # 以下仅 has_lan_proxy 时生成（先用 != 0x20 快速跳过非代理流，ct == NULL 经 NFT_BREAK 由 invalid,untracked 收口）：
-        iifname != @lan_ifaces return
         ct mark & 0x30 != 0x20 return
         ct state invalid,untracked return
+        iifname != @lan_ifaces return
         ct status dnat return
         ct direction reply return
         meta mark $OUTBOUND_MARK return
@@ -289,7 +287,6 @@ table inet nimbus {
         meta mark $OUTBOUND_MARK return
         meta skgid $NIMBUS_GID return
         oifname "lo" return
-        ct status dnat return
         fib daddr type { local, broadcast, multicast, anycast } return
         meta nfproto ipv4 goto output_tcp_eval_v4
         meta nfproto ipv6 goto output_tcp_eval_v6
@@ -305,12 +302,12 @@ table inet nimbus {
         oifname "lo" return
         ct status dnat return
         ct direction reply return
+        ct mark & 0x30 == 0x10 return
+        ct mark & 0x30 == 0x20 meta mark set $PROXY_MARK accept
         fib daddr type { local, broadcast, multicast, anycast } return
         meta nfproto ipv4 udp sport 68 udp dport 67 return    # 仅启用 IPv4 时生成
         meta nfproto ipv6 udp sport 546 udp dport 547 return  # 仅启用 IPv6 时生成
         udp dport 123 return
-        ct mark & 0x30 == 0x10 return
-        ct mark & 0x30 == 0x20 meta mark set $PROXY_MARK accept
         meta nfproto ipv4 goto output_udp_eval_v4
         meta nfproto ipv6 goto output_udp_eval_v6
     }
@@ -710,7 +707,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 
 1. **`tproxy` 的 `NFT_BREAK` 穿透效应**：Linux 内核 `nft_tproxy_eval()` 在透明套接字缺失时不会执行同规则后续动作，而是直接跳向链中下一条规则。严禁把 `tproxy` 与其他状态写入/兜底规则混写在同一主链；必须以独立的 3 行尾部序列（`meta nfproto ipv4 ... tproxy ip ... accept`、`meta nfproto ipv6 ... tproxy ip6 ... accept`、尾随无条件 `drop`；`has_output_udp` 时封装为共享子链 `acl_proxy_udp`，否则置于 `prerouting_tproxy` 链尾）彻底隔断穿透，杜绝 `@fakeip_v6` 落入 `@reserved_v6` 覆写 `ct mark=0x10` 或携带 `fwmark` 误入本机 `dnsmasq :53` / `WireGuard`。
 2. **`prerouting_acl` 必须早于 `-100`（`nf_nat_inet_fn()`），且 `prerouting_tproxy` 必须在 `fw4::dstnat` 之后**：Linux 内核 `nf_nat_register_fn()` 会把全部 `type nat` 链（无论声明 `-99`/`dstnat`/`-97`）合并挂入优先度固定为 `NF_IP_PRI_NAT_DST = -100` 的单一调度器 `nf_nat_inet_fn()` 中按优先级顺序求值并短路，因此所有依赖 `prerouting_acl` 写入 `ct mark` 再在 `prerouting_tcp`（`type nat`）读取的架构，必须将 `prerouting_acl` 置于 `dstnat - 10`（`-110`，晚于 `mwan3`/`pbr` 的 `-150` 且严格早于 `-100`）；反之 UDP TPROXY 若放在 `dstnat` 之前会导致 `fw4` UDP DNAT / `prerouting_dns` 的第 1 包在 `ct status dnat` 置位前被抢走（首包脑裂），故将 `prerouting_tproxy`（`type filter`）放在 `dstnat + 4`（`-96`，在 `-100` `nf_nat_inet_fn()` 之后），并在 `forward_acl` 的 `0x20` 防泄漏段前置 `ct status dnat return`（严格置于 `0x30` 阻断之后），同时对 `prerouting_acl`、`prerouting_tproxy` 与 `forward_acl` 补齐 `ct state invalid,untracked return` 保护，防止 `ct == NULL` / `invalid` 穿透及旁路由非对称 TCP 跌入线性扫描退化。
-3. **`prerouting_tproxy` 必须保留 `fib daddr type ... return` 保护，而 `prerouting_acl` 可安全前置缓存 `ct mark` 快路径**：若在执行 UDP TPROXY 前省略 `fib daddr type local return`，当 PPPoE 重连期间 WAN IP 暂未就绪而 LAN 侧持久化 UDP 流（如 WireGuard 保活）率先缓存 `ct mark 0x20` 后，WAN IP 恢复后该 5 元组仍会被永久劫持黑洞；因此 `prerouting_tproxy` 必须始终在 TPROXY 之前保留 `fib daddr type { local, broadcast, multicast, anycast } return` 与 `@lan_v4`/`@lan_v6` 绕行。而 `prerouting_acl` 仅负责首包裁决写 `ct mark`、不执行劫持动作，且 `prerouting_tcp` 仅对新建连接生效，因此在无活跃 `lan_device` 规则且 `lan_device_mode == 'default_proxy'` 时，将全部有效缓存 `ct mark` 返回规则前置至 `ct direction reply return` 之后（`meta mark`/`ct state invalid,untracked`/`fib` 之前）完全安全。
+3. **`prerouting_tproxy` 必须保留 `fib daddr type ... return` 保护，而 `prerouting_acl` 与 `output_udp` 可前置缓存 `ct mark` 快路径**：若在执行 LAN UDP TPROXY 前省略 `fib daddr type local return`，当 PPPoE 重连期间 WAN IP 暂未就绪而 LAN 侧持久化 UDP 流（如 WireGuard 保活）率先缓存 `ct mark 0x20` 后，WAN IP 恢复后该 5 元组仍会被永久劫持黑洞；因此 `prerouting_tproxy` 必须始终在 TPROXY 之前保留 `fib daddr type { local, broadcast, multicast, anycast } return` 与 `@lan_v4`/`@lan_v6` 绕行。而 `prerouting_acl` 仅负责首包裁决写 `ct mark`、不执行劫持动作，且 `prerouting_tcp` 仅对新建连接生效，因此在无活跃 `lan_device` 规则且 `lan_device_mode == 'default_proxy'` 时，将全部有效缓存 `ct mark` 返回规则前置至 `ct direction reply return` 之后（`meta mark`/`ct state invalid,untracked`/`fib` 之前）完全安全；`output_udp` 将两条 `ct mark` 快路径前移至 `fib` 之前以消除本机已建立 UDP 流的每包 FIB 查找（接受本机进程向从远端变为本机新 WAN IP 复用同一 UDP 五元组的极低概率边缘权衡）。
 4. **启动/重载永远“先路由、后规则”**：若先装 `table inet nimbus` 再建 `ip rule`/`table 100`，或重载时先删正在生效的 `ip rule`，未命中 TPROXY 或 `output_udp` 打标包将沿 `main` 表直接漏出 WAN。
 5. **OpenWrt `dnsmasq` 默认 `rebind_protection='1'` 会 100% 吞掉 `fc00::/18`**：`dnsmasq` 将 RFC 4193 `fc00::/7` 视作私有重绑定空间且无 IP 前缀白名单选项；`dns.mode='dnsmasq_singbox'` 仅当生效 Fake-IP 与私有/ULA 网段重叠时按需关闭 `rebind_protection` 并支持旧备份补录无损还原。
 6. **旁路由 IPv6 无 `send_redirects` sysctl 且 `all.rp_filter=0` 有副作用**：IPv6 必须靠 `nft` 丢弃发往 `@lan_ifaces` 的 `icmpv6 type nd-redirect` 防止客户端绕过旁路由；IPv4 严禁修改 `all.rp_filter`（会削弱 WAN 侧严格 RPF），利用 Linux `max(all, dev) = max(1, 2) = 2` 仅在开启严格 RPF 时为 LAN 设备设宽松值 `2`。

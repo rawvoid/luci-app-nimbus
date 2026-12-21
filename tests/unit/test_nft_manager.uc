@@ -654,13 +654,39 @@ let pl_fakeip_ula = nft.apply_rules({
 	fakeip_v4: [ '198.18.0.0/15' ],
 	fakeip_v6: [ 'fc00::/18' ]
 });
+let pl_rfc1918_dns = nft.generate_rules({
+	uci: {},
+	mode: 'tproxy_redirect',
+	proxy_local: '1',
+	acl_direct_dns: '192.168.1.1'
+});
+let pl_linklocal_dns = nft.generate_rules({
+	uci: {},
+	mode: 'tproxy_redirect',
+	proxy_local: '1',
+	acl_direct_dns: '169.254.1.1'
+});
+let pl_bench_dns = nft.apply_rules({
+	nft_bin: nft_bin,
+	check_only: true,
+	output_path: work_dir + '/pl_bench_dns.nft',
+	uci: {},
+	mode: 'tproxy_redirect',
+	proxy_local: '1',
+	acl_direct_dns: '198.18.0.5'
+});
 let ula_fwd_blk = substr(pl_fakeip_ula.rules, index(pl_fakeip_ula.rules, 'chain forward_acl {'));
 check(pl_fakeip_ula.ok === true &&
 	index(pl_fakeip_ula.rules, 'fd12:3456::1') < 0 &&
+	index(pl_rfc1918_dns, '192.168.1.1') < 0 &&
+	index(pl_linklocal_dns, '169.254.1.1') < 0 &&
+	pl_bench_dns.ok === true &&
+	index(pl_bench_dns.rules, 'ip daddr 198.18.0.5 tcp dport 53 return') >= 0 &&
+	index(pl_bench_dns.rules, 'ip daddr 198.18.0.5 udp dport 53 ct mark set ct mark & 0xffffffcf | 0x10 return') >= 0 &&
 	index(ula_fwd_blk, 'ct mark & 0x30 != 0x20 return') >= 0 &&
 	index(ula_fwd_blk, 'ip daddr @fakeip_v4 reject with icmpx type admin-prohibited') >= 0 &&
 	index(ula_fwd_blk, 'ip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited') >= 0,
-	'forward_acl rejects Fake-IP non-TCP/UDP packets when Fake-IP is active and sanitize_host_ip rejects fd00::/7 ULA');
+	'forward_acl rejects Fake-IP non-TCP/UDP packets; acl_direct_dns uses validate_upstream_dns_ip (rejecting 169.254.x, allowing 198.18.x) and omits reserved-shadowed ULA/RFC1918 rules');
 
 let exp_snap = nft.parse_dynamic_dom_snapshot({
 	nftables: [
@@ -1092,9 +1118,9 @@ let p_eval = index(fam_pre, '\t\tgoto acl_traffic_eval\n\t}');
 let fam_tp = extract_chain(fam_res.rules, 'prerouting_tproxy');
 let tp_udp = index(fam_tp, 'meta l4proto != udp return');
 let tp_lo = index(fam_tp, 'meta mark 0x1 iifname "lo" goto acl_proxy_udp');
-let tp_iif = index(fam_tp, 'iifname != @lan_ifaces return');
 let tp_neq = index(fam_tp, 'ct mark & 0x30 != 0x20 return');
 let tp_inv = index(fam_tp, 'ct state invalid,untracked return');
+let tp_iif = index(fam_tp, 'iifname != @lan_ifaces return');
 let tp_dnat = index(fam_tp, 'ct status dnat return');
 let tp_rep = index(fam_tp, 'ct direction reply return');
 let tp_outm = index(fam_tp, 'meta mark 0xff return');
@@ -1106,11 +1132,11 @@ check(p_iif >= 0 && p_dnat > p_iif && p_rep > p_dnat && p_0x10 > p_rep &&
 	p_0x20 > p_0x10 && p_outm > p_0x20 && p_inv > p_outm && p_fib > p_inv && p_eval > p_fib &&
 	index(fam_pre, 'iifname "lo"') < 0 &&
 	index(fam_pre, 'ct mark & 0x30 == 0x00') < 0 &&
-	tp_udp >= 0 && tp_lo > tp_udp && tp_iif > tp_lo && tp_neq > tp_iif &&
-	tp_inv > tp_neq && tp_dnat > tp_inv && tp_rep > tp_dnat && tp_outm > tp_rep &&
+	tp_udp >= 0 && tp_lo > tp_udp && tp_neq > tp_lo && tp_inv > tp_neq &&
+	tp_iif > tp_inv && tp_dnat > tp_iif && tp_rep > tp_dnat && tp_outm > tp_rep &&
 	tp_fib > tp_outm && tp_lan4 > tp_fib && tp_lan6 > tp_lan4 && tp_go > tp_lan6 &&
 	index(fam_tp, 'ct mark & 0x30 == 0x20 goto acl_proxy_udp') < 0,
-	'prerouting_acl (dstnat - 10) hoists cached ct mark returns before outbound_mark/invalid and prerouting_tproxy (dstnat + 4) checks != 0x20 before invalid/untracked while preserving fib/@lan_*');
+	'prerouting_acl (dstnat - 10) hoists cached ct mark returns before outbound_mark/invalid and prerouting_tproxy (dstnat + 4) checks != 0x20 + invalid/untracked before @lan_ifaces while preserving fib/@lan_*');
 
 // fakeip_* must no longer be accepted by reload_sets / build_set_reload_script
 check(nft.build_set_reload_script({ fakeip_v4: [ '198.18.0.0/15' ], fakeip_v6: [ 'fc00::/18' ] }) == '',
@@ -1800,23 +1826,22 @@ check(lan_only_tp.ok === true &&
 	index(lan_only_tp.rules, 'chain acl_proxy_udp {') < 0 &&
 	index(lan_only_tp.rules, 'chain tproxy_udp_v4 {') < 0 &&
 	index(lan_only_tp.rules, 'chain tproxy_udp_v6 {') < 0 &&
-	index(lan_tp_blk, 'iifname != @lan_ifaces return\n\t\tct mark & 0x30 != 0x20 return\n\t\tct state invalid,untracked return\n\t\tct status dnat return\n\t\tct direction reply return\n\t\tmeta mark 0xff return\n\t\tfib daddr type { local, broadcast, multicast, anycast } return\n\t\tip daddr @lan_v4 return\n\t\tip6 daddr @lan_v6 return\n\t\tmeta nfproto ipv4 meta l4proto udp tproxy ip to :7892 meta mark set 0x1 counter name "udp_proxied" accept\n\t\tmeta nfproto ipv6 meta l4proto udp tproxy ip6 to :7892 meta mark set 0x1 counter name "udp_proxied" accept\n\t\tdrop\n\t}') >= 0,
-	'LAN-only (!has_output_udp) omits acl_proxy_udp/tproxy_udp_*, swaps ct mark before invalid/untracked, preserves fib/@lan_*/meta mark, and inlines 3-line TPROXY+drop');
+	index(lan_tp_blk, 'ct mark & 0x30 != 0x20 return\n\t\tct state invalid,untracked return\n\t\tiifname != @lan_ifaces return\n\t\tct status dnat return\n\t\tct direction reply return\n\t\tmeta mark 0xff return\n\t\tfib daddr type { local, broadcast, multicast, anycast } return\n\t\tip daddr @lan_v4 return\n\t\tip6 daddr @lan_v6 return\n\t\tmeta nfproto ipv4 meta l4proto udp tproxy ip to :7892 meta mark set 0x1 counter name "udp_proxied" accept\n\t\tmeta nfproto ipv6 meta l4proto udp tproxy ip6 to :7892 meta mark set 0x1 counter name "udp_proxied" accept\n\t\tdrop\n\t}') >= 0,
+	'LAN-only (!has_output_udp) omits acl_proxy_udp/tproxy_udp_*, checks ct mark + invalid/untracked before @lan_ifaces, preserves fib/@lan_*/meta mark, and inlines 3-line TPROXY+drop');
 
-// 13c. 4E single-rule prerouting_tcp (ct mark before ct status dnat) & clean output_tcp_eval_v4/v6 default redirect
+// 13c. 4E single-rule prerouting_tcp (ct mark before @lan_ifaces, no dead ct status dnat) & clean output_tcp_eval_v4/v6 default redirect
 check(lan_tcp_blk ==
 	'\tchain prerouting_tcp {\n' +
 	'\t\ttype nat hook prerouting priority dstnat + 3; policy accept;\n' +
 	'\t\tmeta l4proto != tcp return\n' +
-	'\t\tiifname != @lan_ifaces return\n' +
 	'\t\tct mark & 0x30 != 0x20 return\n' +
-	'\t\tct status dnat return\n' +
+	'\t\tiifname != @lan_ifaces return\n' +
 	'\t\tmeta l4proto tcp counter name "tcp_proxied" redirect to :7891\n\t}' &&
 	index(out_tcp_v4_blk, '\t\tmeta l4proto tcp counter name "tcp_proxied" redirect to :7891\n\t}') >= 0 &&
 	index(out_tcp_v6_blk, '\t\tmeta l4proto tcp counter name "tcp_proxied" redirect to :7891\n\t}') >= 0 &&
 	index(out_tcp_v4_blk, 'meta nfproto ipv4') < 0 &&
 	index(out_tcp_v6_blk, 'meta nfproto ipv6') < 0,
-	'prerouting_tcp orders ct mark before ct status dnat with single-rule redirect, and output_tcp_eval_v4/v6 omit redundant meta nfproto prefix');
+	'prerouting_tcp orders ct mark before @lan_ifaces without dead ct status dnat return, and output_tcp_eval_v4/v6 omit redundant meta nfproto prefix');
 
 // 13d. 4A+4B unified tcp_udp single-rule matching, inline single port/range, and flags constant vs flags interval multi-port sets
 let lean_ports = nft.apply_rules({
@@ -2122,5 +2147,70 @@ for (let tc in eq_cases) {
 		sprintf('get_declared_src_sets matches generate_rules (%s): got=[%s] gen=[%s] want=[%s]',
 			tc.name, decl_s, gen_s, tc.expected));
 }
+
+// 16. Dataplane optimization regressions: dead NAT dnat removal, prerouting_dns proto/port-first order,
+//     output_udp hoisted ct mark fastpath, and consecutive same-verdict device rule grouping
+let dp_opt_res = nft.apply_rules({
+	nft_bin: nft_bin,
+	check_only: true,
+	output_path: work_dir + '/dp_opt_rules.nft',
+	mode: 'tproxy_redirect',
+	uci: {
+		global: { proxy_local: '1' },
+		dns: { hijack_lan_dns: '1' },
+		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
+	},
+	lan_devices: [
+		{ enabled: '1', mac: 'AA:BB:CC:DD:EE:01', ip: [ '192.168.1.10', '192.168.1.0/24', 'fd00::10' ], policy: 'bypass' },
+		{ enabled: '1', mac: 'AA:BB:CC:DD:EE:02', ip: [ '192.168.1.10', '192.168.1.11', '192.168.1.0/24', 'fd00::11' ], policy: 'bypass' },
+		{ enabled: '1', mac: 'AA:BB:CC:DD:EE:03', ip: '192.168.1.20', policy: 'proxy' },
+		{ enabled: '1', mac: 'AA:BB:CC:DD:EE:04', policy: 'bypass' },
+		{ enabled: '1', mac: 'AA:BB:CC:DD:EE:05', policy: 'block' }
+	]
+});
+check(dp_opt_res.ok === true, 'dataplane optimization rules pass nft -c -f' + (dp_opt_res.error ? (': ' + dp_opt_res.error) : ''));
+
+let opt_pdns = extract_chain(dp_opt_res.rules, 'prerouting_dns');
+let opt_ptcp = extract_chain(dp_opt_res.rules, 'prerouting_tcp');
+let opt_otcp = extract_chain(dp_opt_res.rules, 'output_tcp');
+let opt_pacl = extract_chain(dp_opt_res.rules, 'prerouting_acl');
+let opt_ptpx = extract_chain(dp_opt_res.rules, 'prerouting_tproxy');
+let opt_fwd = extract_chain(dp_opt_res.rules, 'forward_acl');
+let opt_oudp = extract_chain(dp_opt_res.rules, 'output_udp');
+
+check(index(opt_pdns, 'ct status dnat return') < 0 &&
+	index(opt_ptcp, 'ct status dnat return') < 0 &&
+	index(opt_otcp, 'ct status dnat return') < 0 &&
+	index(opt_pacl, 'ct status dnat return') >= 0 &&
+	index(opt_ptpx, 'ct status dnat return') >= 0 &&
+	index(opt_fwd, 'ct status dnat return') >= 0 &&
+	index(opt_oudp, 'ct status dnat return') >= 0,
+	'type nat chains omit dead ct status dnat return while filter/route chains preserve it');
+
+let dns_l4 = index(opt_pdns, 'meta l4proto != { tcp, udp } return');
+let dns_port = index(opt_pdns, 'th dport != 53 return');
+let dns_iif = index(opt_pdns, 'iifname != @lan_ifaces return');
+check(dns_l4 >= 0 && dns_port > dns_l4 && dns_iif > dns_port,
+	'prerouting_dns filters non-TCP/UDP and non-53 before @lan_ifaces lookup');
+
+let oudp_rep = index(opt_oudp, 'ct direction reply return');
+let oudp_10 = index(opt_oudp, 'ct mark & 0x30 == 0x10 return');
+let oudp_20 = index(opt_oudp, 'ct mark & 0x30 == 0x20 meta mark set 0x1 accept');
+let oudp_fib = index(opt_oudp, 'fib daddr type { local, broadcast, multicast, anycast } return');
+check(oudp_rep >= 0 && oudp_10 > oudp_rep && oudp_20 > oudp_10 && oudp_fib > oudp_20,
+	'output_udp checks cached ct mark fastpaths after ct direction reply and before fib daddr type');
+
+let pos_byp_macs = index(opt_pacl, 'ether saddr { aa:bb:cc:dd:ee:01, aa:bb:cc:dd:ee:02 } ct mark set ct mark & 0xffffffcf | 0x10 return');
+let pos_byp_v4h = index(opt_pacl, 'ip saddr { 192.168.1.10, 192.168.1.11 } ct mark set ct mark & 0xffffffcf | 0x10 return');
+let pos_byp_v4c = index(opt_pacl, 'ip saddr 192.168.1.0/24 ct mark set ct mark & 0xffffffcf | 0x10 return');
+let pos_byp_v6h = index(opt_pacl, 'ip6 saddr { fd00::10, fd00::11 } ct mark set ct mark & 0xffffffcf | 0x10 return');
+let pos_prx_mac = index(opt_pacl, 'ether saddr aa:bb:cc:dd:ee:03 goto acl_lan_proxy');
+let pos_byp2_mac = index(opt_pacl, 'ether saddr aa:bb:cc:dd:ee:04 ct mark set ct mark & 0xffffffcf | 0x10 return');
+let pos_blk_mac = index(opt_pacl, 'ether saddr aa:bb:cc:dd:ee:05 ct mark set ct mark & 0xffffffcf | 0x30 return');
+check(pos_byp_macs >= 0 && pos_byp_v4h > pos_byp_macs && pos_byp_v4c > pos_byp_v4h &&
+	pos_byp_v6h > pos_byp_v4c && pos_prx_mac > pos_byp_v6h &&
+	pos_byp2_mac > pos_prx_mac && pos_blk_mac > pos_byp2_mac &&
+	index(opt_pdns, 'ether saddr { aa:bb:cc:dd:ee:04, aa:bb:cc:dd:ee:05 } return') >= 0,
+	'emit_device_rules merges consecutive same-verdict MACs/host IPs with dedup, keeps CIDRs separate, preserves First-Match Wins, and merges bypass+block in prerouting_dns');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

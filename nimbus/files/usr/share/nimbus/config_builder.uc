@@ -597,22 +597,14 @@ function normalize_cache_file(cfg, warnings) {
 	cf.path = common.CACHE_DB_NAME;
 }
 
-function transform_config(raw_cfg, uci_cfg, opts) {
-	if (type(raw_cfg) != 'object')
-		return fail(common.ERR_VALIDATE_FAILED, 'source configuration top-level must be a JSON object');
-
-	let options = opts || {};
-	let cfg = common.deep_clone(raw_cfg);
+function parse_transform_params(uci_cfg, options) {
 	let g = uci_cfg?.global || {};
 	let p = uci_cfg?.proxy || {};
 	let d = uci_cfg?.dns || {};
-	let warnings = [];
 
 	let proxy_mode = g.proxy_mode || 'tproxy_redirect';
 	if (proxy_mode != 'tproxy_redirect')
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('unsupported proxy_mode "%s"', '' + proxy_mode));
-
-	let kernel_ipv6 = common.has_kernel_ipv6(options);
 
 	let outbound_mark = common.hex_u32_parse(p.outbound_mark ?? common.DEFAULT_OUTBOUND_MARK);
 	if (outbound_mark == null)
@@ -637,14 +629,26 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	if (cfg_dns_port == null)
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid dns.singbox_dns_port: %s', '' + d.singbox_dns_port));
 
-	// Step 2: logging, route.default_mark, route.final
-	let log_level = (type(g.log_level) == 'string' && index(VALID_LOG_LEVELS, g.log_level) >= 0)
-		? g.log_level
-		: 'warn';
+	return {
+		ok: true,
+		kernel_ipv6: common.has_kernel_ipv6(options),
+		outbound_mark: outbound_mark,
+		proxy_mark: proxy_mark,
+		cfg_redirect_port: cfg_redirect_port,
+		cfg_tproxy_port: cfg_tproxy_port,
+		cfg_dns_port: cfg_dns_port,
+		log_level: (type(g.log_level) == 'string' && index(VALID_LOG_LEVELS, g.log_level) >= 0) ? g.log_level : 'warn',
+		proxy_local: common.is_proxy_local(uci_cfg),
+		dns_mode: d.mode || 'none',
+		hijack_lan_dns: (d.hijack_lan_dns == '1' || d.hijack_lan_dns === 1 || d.hijack_lan_dns === true)
+	};
+}
+
+function apply_log_and_route_marks(cfg, params, warnings) {
 	if (type(cfg.log) != 'object')
 		cfg.log = {};
 	cfg.log.disabled = false;
-	cfg.log.level = log_level;
+	cfg.log.level = params.log_level;
 	cfg.log.output = common.LOG_FILE;
 	cfg.log.timestamp = true;
 
@@ -653,25 +657,23 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 	if (type(cfg.route.rules) != 'array')
 		cfg.route.rules = [];
 
-	let proxy_local = common.is_proxy_local(uci_cfg);
-
-	let effective_outbound_mark = outbound_mark;
+	let effective_outbound_mark = params.outbound_mark;
 	let raw_default_mark = cfg.route.default_mark;
 
 	if (!is_unset_mark_val(raw_default_mark)) {
 		let parsed_dm = parse_singbox_mark(raw_default_mark);
 		if (parsed_dm == null)
 			return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid route.default_mark: %s', '' + raw_default_mark));
-		if (parsed_dm == proxy_mark)
+		if (parsed_dm == params.proxy_mark)
 			return fail(common.ERR_VALIDATE_FAILED,
 				sprintf('route.default_mark (%s) collides with proxy.proxy_mark (%s)',
-					common.format_hex_u32(parsed_dm), common.format_hex_u32(proxy_mark)));
+					common.format_hex_u32(parsed_dm), common.format_hex_u32(params.proxy_mark)));
 		effective_outbound_mark = parsed_dm;
 	} else {
-		cfg.route.default_mark = outbound_mark;
+		cfg.route.default_mark = params.outbound_mark;
 	}
 
-	let rm_err = audit_config_routing_marks(cfg, proxy_mark, effective_outbound_mark, proxy_local, warnings);
+	let rm_err = audit_config_routing_marks(cfg, params.proxy_mark, effective_outbound_mark, params.proxy_local, warnings);
 	if (rm_err)
 		return fail(common.ERR_VALIDATE_FAILED, rm_err, warnings);
 
@@ -683,8 +685,11 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		}
 	}
 
-	// Step 3: transparent inbound reuse / auto-fill & tun conflict isolation
-	let default_listen = kernel_ipv6 ? '::' : '0.0.0.0';
+	return { ok: true, effective_outbound_mark: effective_outbound_mark };
+}
+
+function configure_transparent_inbounds(cfg, params, warnings) {
+	let default_listen = params.kernel_ipv6 ? '::' : '0.0.0.0';
 	let raw_inbounds = (type(cfg.inbounds) == 'array') ? cfg.inbounds : [];
 	let surviving_inbounds = [];
 	let stripped_tags = [];
@@ -739,31 +744,31 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" loopback listen "%s" rewritten to "%s"',
 				redirect_tag, r_inb.listen, default_listen)));
 			r_inb.listen = default_listen;
-		} else if (!kernel_ipv6 && is_ipv6_listen(r_inb.listen)) {
+		} else if (!params.kernel_ipv6 && is_ipv6_listen(r_inb.listen)) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
 				redirect_tag, r_inb.listen)));
-		} else if (kernel_ipv6 && r_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'redirect', redir_idx, r_port)) {
+		} else if (params.kernel_ipv6 && r_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'redirect', redir_idx, r_port)) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" listens on "0.0.0.0"; IPv6 TCP redirect is not covered',
 				redirect_tag)));
-		} else if (proxy_local && !is_wildcard_listen(r_inb.listen)) {
+		} else if (params.proxy_local && !is_wildcard_listen(r_inb.listen)) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('redirect inbound "%s" binds specific address "%s" while global.proxy_local="1"; router-local TCP redirect to loopback may fail',
 				redirect_tag, r_inb.listen)));
 		}
 	} else {
-		if (exists(used_ports, '' + cfg_redirect_port))
+		if (exists(used_ports, '' + params.cfg_redirect_port))
 			return fail(common.ERR_VALIDATE_FAILED,
 				sprintf('proxy.redirect_port (%d) collides with existing inbound "%s"',
-					cfg_redirect_port, used_ports['' + cfg_redirect_port]));
+					params.cfg_redirect_port, used_ports['' + params.cfg_redirect_port]));
 
 		push(cfg.inbounds, {
 			type: 'redirect',
 			tag: common.TAG_REDIRECT_IN,
 			listen: default_listen,
-			listen_port: cfg_redirect_port
+			listen_port: params.cfg_redirect_port
 		});
-		used_ports['' + cfg_redirect_port] = common.TAG_REDIRECT_IN;
+		used_ports['' + params.cfg_redirect_port] = common.TAG_REDIRECT_IN;
 		redirect_tag = common.TAG_REDIRECT_IN;
-		effective_redirect_port = cfg_redirect_port;
+		effective_redirect_port = params.cfg_redirect_port;
 		inbound_sources.redirect = 'auto';
 	}
 
@@ -793,10 +798,10 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('tproxy inbound "%s" loopback listen "%s" rewritten to "%s"',
 				tproxy_tag, t_inb.listen, default_listen)));
 			t_inb.listen = default_listen;
-		} else if (!kernel_ipv6 && is_ipv6_listen(t_inb.listen)) {
+		} else if (!params.kernel_ipv6 && is_ipv6_listen(t_inb.listen)) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('tproxy inbound "%s" listens on IPv6 "%s" while kernel IPv6 is disabled; binding may fail',
 				tproxy_tag, t_inb.listen)));
-		} else if (kernel_ipv6 && t_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'tproxy', tp_idx, t_port)) {
+		} else if (params.kernel_ipv6 && t_inb.listen == '0.0.0.0' && !has_other_ipv6_inbound(cfg.inbounds, 'tproxy', tp_idx, t_port)) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG, sprintf('tproxy inbound "%s" listens on "0.0.0.0"; IPv6 UDP tproxy is not covered',
 				tproxy_tag)));
 		} else if (!is_wildcard_listen(t_inb.listen)) {
@@ -804,21 +809,21 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 				tproxy_tag, t_inb.listen)));
 		}
 	} else {
-		if (exists(used_ports, '' + cfg_tproxy_port))
+		if (exists(used_ports, '' + params.cfg_tproxy_port))
 			return fail(common.ERR_VALIDATE_FAILED,
 				sprintf('proxy.tproxy_port (%d) collides with existing inbound "%s"',
-					cfg_tproxy_port, used_ports['' + cfg_tproxy_port]));
+					params.cfg_tproxy_port, used_ports['' + params.cfg_tproxy_port]));
 
 		push(cfg.inbounds, {
 			type: 'tproxy',
 			tag: common.TAG_TPROXY_IN,
 			listen: default_listen,
-			listen_port: cfg_tproxy_port,
+			listen_port: params.cfg_tproxy_port,
 			network: 'udp'
 		});
-		used_ports['' + cfg_tproxy_port] = common.TAG_TPROXY_IN;
+		used_ports['' + params.cfg_tproxy_port] = common.TAG_TPROXY_IN;
 		tproxy_tag = common.TAG_TPROXY_IN;
-		effective_tproxy_port = cfg_tproxy_port;
+		effective_tproxy_port = params.cfg_tproxy_port;
 		inbound_sources.tproxy = 'auto';
 	}
 
@@ -829,24 +834,32 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			cfg.dns.rules = remap_rules_recursive(cfg.dns.rules, stripped_tags, rep_tags);
 	}
 
-	// Step 4: local DNS inbound & automatic upstream DNS resolution (all dns.mode)
+	return {
+		ok: true,
+		used_ports: used_ports,
+		effective_redirect_port: effective_redirect_port,
+		effective_tproxy_port: effective_tproxy_port,
+		inbound_sources: inbound_sources
+	};
+}
+
+function resolve_dns_and_inbound(cfg, uci_cfg, params, used_ports, options, warnings) {
 	let effective_dns_port = null;
 	let local_dns_source = 'none';
 	let local_dns_server = null;
 	let local_dns_interface = null;
 	let waiting_upstream = false;
-	let dns_mode = d.mode || 'none';
-	let hijack_lan_dns = (d.hijack_lan_dns == '1' || d.hijack_lan_dns === 1 || d.hijack_lan_dns === true);
-	if (hijack_lan_dns && dns_mode == 'none') {
+
+	if (params.hijack_lan_dns && params.dns_mode == 'none') {
 		push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG,
 			'dns.hijack_lan_dns="1" is enabled while dns.mode="none": intercepted LAN DNS queries go to system dnsmasq using unproxied upstream resolvers unless dnsmasq is externally configured'
 		));
 	}
 	let dns_servers = cfg?.dns?.servers;
-	if (dns_mode == 'dnsmasq_singbox' && (type(dns_servers) != 'array' || length(dns_servers) == 0))
+	if (params.dns_mode == 'dnsmasq_singbox' && (type(dns_servers) != 'array' || length(dns_servers) == 0))
 		return fail(common.ERR_VALIDATE_FAILED, 'dns.servers must be non-empty when dns.mode is "dnsmasq_singbox"', warnings);
 
-	if (proxy_local && (type(dns_servers) != 'array' || length(dns_servers) == 0) && has_domain_server_target(cfg)) {
+	if (params.proxy_local && (type(dns_servers) != 'array' || length(dns_servers) == 0) && has_domain_server_target(cfg)) {
 		push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG,
 			'global.proxy_local="1" is enabled with domain-based outbounds/endpoints but no dns.servers configured; Go fallback to /etc/resolv.conf (dnsmasq) may cause a bootstrap DNS loop'
 		));
@@ -887,7 +900,7 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		}
 	}
 
-	if (dns_mode == 'dnsmasq_singbox') {
+	if (params.dns_mode == 'dnsmasq_singbox') {
 		let reused_dns = null;
 		for (let inb in cfg.inbounds) {
 			if (inb.type != 'direct')
@@ -908,50 +921,97 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 				return fail(common.ERR_VALIDATE_FAILED, 'existing direct DNS inbound has invalid listen_port', warnings);
 			effective_dns_port = d_port;
 		} else {
-			if (exists(used_ports, '' + cfg_dns_port))
+			if (exists(used_ports, '' + params.cfg_dns_port))
 				return fail(common.ERR_VALIDATE_FAILED,
 					sprintf('dns.singbox_dns_port (%d) collides with existing inbound "%s"',
-						cfg_dns_port, used_ports['' + cfg_dns_port]),
+						params.cfg_dns_port, used_ports['' + params.cfg_dns_port]),
 					warnings);
 
 			push(cfg.inbounds, {
 				type: 'direct',
 				tag: common.TAG_DNS_IN,
 				listen: '127.0.0.1',
-				listen_port: cfg_dns_port
+				listen_port: params.cfg_dns_port
 			});
-			used_ports['' + cfg_dns_port] = common.TAG_DNS_IN;
+			used_ports['' + params.cfg_dns_port] = common.TAG_DNS_IN;
 			splice(cfg.route.rules, 0, 0, {
 				inbound: [ common.TAG_DNS_IN ],
 				action: 'hijack-dns'
 			});
-			effective_dns_port = cfg_dns_port;
+			effective_dns_port = params.cfg_dns_port;
 		}
 	}
 
-	// Step 5: extract Fake-IP ranges & emit Fake-IP interaction warnings
+	return {
+		ok: true,
+		effective_dns_port: effective_dns_port,
+		local_dns_source: local_dns_source,
+		local_dns_server: local_dns_server,
+		local_dns_interface: local_dns_interface,
+		waiting_upstream: waiting_upstream
+	};
+}
+
+function check_fakeip_warnings(cfg, uci_cfg, params, warnings) {
 	let fakeip_res = extract_fakeip(cfg);
 	if (!fakeip_res.ok)
 		return fail(common.ERR_VALIDATE_FAILED, fakeip_res.error, warnings);
 
 	let has_active_fakeip = (length(fakeip_res.ipv4) > 0) || (length(fakeip_res.ipv6) > 0);
 	if (has_active_fakeip) {
-		if (dns_mode == 'dnsmasq_singbox' && !proxy_local) {
+		if (params.dns_mode == 'dnsmasq_singbox' && !params.proxy_local) {
 			push(warnings, state_store.make_warning(state_store.W_CONFIG_SYNTH, state_store.SCOPE_CONFIG,
 				'Fake-IP is active with dns.mode="dnsmasq_singbox" while global.proxy_local="0": direct router connections to Fake-IP domains will blackhole unless routed through a local mixed/http/socks inbound or enabling proxy_local'
 			));
 		}
 		for (let w in compute_fakeip_acl_warnings(uci_cfg, fakeip_res, {
-			dns_mode: dns_mode
+			dns_mode: params.dns_mode
 		})) {
 			push(warnings, w);
 		}
 	}
 
+	return {
+		ok: true,
+		fakeip: {
+			ipv4: fakeip_res.ipv4,
+			ipv6: fakeip_res.ipv6
+		}
+	};
+}
+
+function transform_config(raw_cfg, uci_cfg, opts) {
+	if (type(raw_cfg) != 'object')
+		return fail(common.ERR_VALIDATE_FAILED, 'source configuration top-level must be a JSON object');
+
+	let options = opts || {};
+	let cfg = common.deep_clone(raw_cfg);
+	let warnings = [];
+
+	let params = parse_transform_params(uci_cfg, options);
+	if (!params.ok)
+		return params;
+
+	let mark_res = apply_log_and_route_marks(cfg, params, warnings);
+	if (!mark_res.ok)
+		return mark_res;
+
+	let inb_res = configure_transparent_inbounds(cfg, params, warnings);
+	if (!inb_res.ok)
+		return inb_res;
+
+	let dns_res = resolve_dns_and_inbound(cfg, uci_cfg, params, inb_res.used_ports, options, warnings);
+	if (!dns_res.ok)
+		return dns_res;
+
+	let fip_res = check_fakeip_warnings(cfg, uci_cfg, params, warnings);
+	if (!fip_res.ok)
+		return fip_res;
+
 	// Normalize experimental.cache_file.path for deterministic tmpfs persistence
 	normalize_cache_file(cfg, warnings);
 
-	// Step 6: dual API & dashboard probe
+	// Dual API & dashboard probe
 	let apis = probe_apis(cfg);
 
 	return {
@@ -960,20 +1020,17 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 		context: {
 			core_version: options.core_version || null,
 			core_release_type: options.core_release_type || null,
-			proxy_local: proxy_local,
-			effective_outbound_mark: effective_outbound_mark,
-			effective_redirect_port: effective_redirect_port,
-			effective_tproxy_port: effective_tproxy_port,
-			effective_dns_port: effective_dns_port,
-			local_dns_source: local_dns_source,
-			local_dns_server: local_dns_server,
-			local_dns_interface: local_dns_interface,
-			waiting_upstream: waiting_upstream,
-			inbound_sources: inbound_sources,
-			fakeip: {
-				ipv4: fakeip_res.ipv4,
-				ipv6: fakeip_res.ipv6
-			},
+			proxy_local: params.proxy_local,
+			effective_outbound_mark: mark_res.effective_outbound_mark,
+			effective_redirect_port: inb_res.effective_redirect_port,
+			effective_tproxy_port: inb_res.effective_tproxy_port,
+			effective_dns_port: dns_res.effective_dns_port,
+			local_dns_source: dns_res.local_dns_source,
+			local_dns_server: dns_res.local_dns_server,
+			local_dns_interface: dns_res.local_dns_interface,
+			waiting_upstream: dns_res.waiting_upstream,
+			inbound_sources: inb_res.inbound_sources,
+			fakeip: fip_res.fakeip,
 			apis: apis,
 			warnings: warnings
 		}

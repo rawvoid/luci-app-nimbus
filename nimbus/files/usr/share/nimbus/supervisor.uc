@@ -341,25 +341,7 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 	return payload;
 }
 
-function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts) {
-	let is_waiting = (mode_kind == 'waiting');
-	let extra = extra_opts || {};
-	let lock_fh = existing_lock || common.acquire_lock(LOCK_TIMEOUT_MS, paths.lock_file);
-	if (!(extra.preserve_live_pid === true && common.is_pid_alive(paths.pid_file)))
-		fs.unlink(paths.pid_file);
-
-	let uci_cfg = extra.uci_cfg || common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
-	let old_state = extra.old_state || state_store.read(paths.state_file) || {};
-	let fail_open = (uci_cfg?.global?.fail_open == '1');
-	let warnings = state_store.dedupe_warnings(extra.warnings || []);
-
-	if (is_waiting)
-		common.log_msg('info', sprintf('entering waiting state (fail_open=%s): %s', fail_open ? '1' : '0', reason), paths.log_file);
-	else
-		common.log_msg('error', sprintf('fail handler triggered (fail_open=%s): %s', fail_open ? '1' : '0', reason), paths.log_file);
-
-	let bctx = (type(extra.context) == 'object') ? extra.context : null;
-	let net_ctx = extra.net_ctx || resolve_runtime_network(uci_cfg, paths, null);
+function build_standby_base_state(is_waiting, uci_cfg, old_state, net_ctx, bctx, extra, paths, fail_open) {
 	let eff_fakeip = bctx?.fakeip || old_state?.effective?.fakeip;
 	let eff_dns_port = bctx?.effective_dns_port ?? old_state?.effective?.dns_port;
 	let out_mark = bctx?.outbound_mark || uci_cfg?.proxy?.outbound_mark || old_state?.effective?.outbound_mark || '0xff';
@@ -418,7 +400,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		profiles_dir: paths.profiles_dir
 	});
 	let active_kind = active_target.ok ? active_target.kind : null;
-	let base_state = {
+	return {
 		...old_state,
 		enabled: (uci_cfg?.global?.enabled == '1'),
 		topology: net_ctx.topology,
@@ -434,6 +416,165 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 		fail_open: fail_open,
 		updated_at: time()
 	};
+}
+
+function apply_lockdown_in_place(sctx) {
+	let merged_warnings = sctx.warnings;
+	if (type(sctx.extra.warnings) != 'array' && type(sctx.old_state.warnings) == 'array')
+		merged_warnings = state_store.merge_warnings(merged_warnings, sctx.old_state.warnings);
+
+	let live_eff = (type(sctx.old_state.effective) == 'object')
+		? { ...sctx.old_state.effective }
+		: { ...sctx.base_state.effective };
+	if (type(live_eff.dns_mode) != 'string' || length(live_eff.dns_mode) == 0)
+		live_eff.dns_mode = sctx.uci_cfg?.dns?.mode || 'none';
+	if (type(live_eff.proxy_local) != 'bool')
+		live_eff.proxy_local = common.is_proxy_local(sctx.uci_cfg);
+	if (live_eff.dns_mode == 'dnsmasq_singbox') {
+		merged_warnings = state_store.merge_warnings(merged_warnings, [
+			state_store.make_warning(state_store.W_LOCKDOWN_DNS, state_store.SCOPE_RUNTIME,
+				'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq')
+		]);
+	}
+	if (live_eff.proxy_local) {
+		merged_warnings = state_store.merge_warnings(merged_warnings, [
+			state_store.make_warning(state_store.W_LOCKDOWN_PROXY_LOCAL, state_store.SCOPE_RUNTIME,
+				'LOCKDOWN active while global.proxy_local="1": router-local proxied outbound traffic is blocked to prevent IP leaks; stop service to restore direct router outbound')
+		]);
+	}
+	let live_topo = (sctx.old_state.topology == 'side' || sctx.old_state.topology == 'main')
+		? sctx.old_state.topology
+		: sctx.net_ctx.topology;
+	state_store.write({
+		...sctx.base_state,
+		state: 'lockdown',
+		static_guard: false,
+		topology: live_topo,
+		effective: live_eff,
+		access: sctx.old_state.access || default_access_summary(sctx.uci_cfg, sctx.old_state.access),
+		dom_rule_sigs: (type(sctx.old_state.dom_rule_sigs) == 'object') ? sctx.old_state.dom_rule_sigs : {},
+		warnings: merged_warnings,
+		last_error: sctx.reason
+	}, sctx.paths.state_file);
+}
+
+function apply_static_guard_standby(sctx) {
+	let merged_warnings = sctx.warnings;
+	let paths = sctx.paths;
+	let guard_res = nft.apply_static_guard({
+		output_path: paths.rules_file,
+		list_sets_file: paths.list_sets_file,
+		wan_sets_file: paths.wan_sets_file,
+		nft_bin: paths.nft_bin,
+		dry_run: paths.nft_dry_run,
+		check_only: paths.nft_check_only
+	});
+	let guard_ok = (guard_res.ok === true);
+	let final_error = sctx.is_waiting ? null : sctx.reason;
+
+	if (!paths.skip_routes)
+		route.cleanup_routes(make_route_opts(sctx.uci_cfg, paths));
+
+	if (guard_ok) {
+		let dns_res = maybe_restore_dns(paths);
+		if (type(dns_res) == 'object' && dns_res.ok === false) {
+			let dns_err = sprintf('failed to restore dnsmasq while entering static guard: %s', dns_res.error || 'dns error');
+			common.log_msg('warn', dns_err, paths.log_file);
+			merged_warnings = state_store.merge_warnings(merged_warnings, [
+				state_store.make_warning(state_store.W_LOCKDOWN_DNS_RESTORE, state_store.SCOPE_RUNTIME, dns_err)
+			]);
+		}
+	} else {
+		final_error = sprintf(
+			'%s (CRITICAL: failed to apply static guard rules: %s)',
+			sctx.reason,
+			guard_res.error || 'nft error'
+		);
+		common.log_msg('error', final_error, paths.log_file);
+	}
+
+	state_store.write({
+		...sctx.base_state,
+		state: guard_ok ? (sctx.is_waiting ? 'waiting' : 'lockdown') : 'stopped',
+		static_guard: guard_ok,
+		access: default_access_summary(sctx.uci_cfg, sctx.old_state.access),
+		dom_rule_sigs: {},
+		warnings: merged_warnings,
+		last_error: final_error
+	}, paths.state_file);
+}
+
+function apply_fail_open_standby(sctx) {
+	let merged_warnings = sctx.warnings;
+	let paths = sctx.paths;
+	fs.unlink(paths.list_sets_file);
+	fs.unlink(paths.wan_sets_file);
+	let del_res = nft.delete_table({
+		nft_bin: paths.nft_bin,
+		dry_run: paths.nft_dry_run
+	});
+	if (!del_res.ok) {
+		let del_warn = sprintf('failed to delete table inet nimbus during fail-open recovery: %s', del_res.error || 'nft error');
+		common.log_msg('error', del_warn, paths.log_file);
+		merged_warnings = state_store.merge_warnings(merged_warnings, [
+			state_store.make_warning(state_store.W_LOCKDOWN_NFT_DELETE, state_store.SCOPE_RUNTIME, del_warn)
+		]);
+	}
+
+	if (!paths.skip_routes)
+		route.cleanup_routes(make_route_opts(sctx.uci_cfg, paths));
+
+	let dns_res = maybe_restore_dns(paths);
+	if (type(dns_res) == 'object' && dns_res.ok === false) {
+		let dns_err = sprintf('failed to restore dnsmasq during fail-open recovery: %s', dns_res.error || 'dns error');
+		common.log_msg('error', dns_err, paths.log_file);
+		merged_warnings = state_store.merge_warnings(merged_warnings, [
+			state_store.make_warning(state_store.W_LOCKDOWN_DNS_RESTORE, state_store.SCOPE_RUNTIME, dns_err)
+		]);
+	}
+
+	state_store.write({
+		...sctx.base_state,
+		state: sctx.is_waiting ? 'waiting' : 'stopped',
+		static_guard: false,
+		access: default_access_summary(sctx.uci_cfg, sctx.old_state.access),
+		dom_rule_sigs: {},
+		warnings: merged_warnings,
+		last_error: sctx.is_waiting ? null : sctx.reason
+	}, paths.state_file);
+}
+
+function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts) {
+	let is_waiting = (mode_kind == 'waiting');
+	let extra = extra_opts || {};
+	let lock_fh = existing_lock || common.acquire_lock(LOCK_TIMEOUT_MS, paths.lock_file);
+	if (!(extra.preserve_live_pid === true && common.is_pid_alive(paths.pid_file)))
+		fs.unlink(paths.pid_file);
+
+	let uci_cfg = extra.uci_cfg || common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
+	let old_state = extra.old_state || state_store.read(paths.state_file) || {};
+	let fail_open = (uci_cfg?.global?.fail_open == '1');
+	let warnings = state_store.dedupe_warnings(extra.warnings || []);
+
+	if (is_waiting)
+		common.log_msg('info', sprintf('entering waiting state (fail_open=%s): %s', fail_open ? '1' : '0', reason), paths.log_file);
+	else
+		common.log_msg('error', sprintf('fail handler triggered (fail_open=%s): %s', fail_open ? '1' : '0', reason), paths.log_file);
+
+	let bctx = (type(extra.context) == 'object') ? extra.context : null;
+	let net_ctx = extra.net_ctx || resolve_runtime_network(uci_cfg, paths, null);
+	let base_state = build_standby_base_state(is_waiting, uci_cfg, old_state, net_ctx, bctx, extra, paths, fail_open);
+	let sctx = {
+		base_state: base_state,
+		uci_cfg: uci_cfg,
+		old_state: old_state,
+		net_ctx: net_ctx,
+		is_waiting: is_waiting,
+		reason: reason,
+		warnings: warnings,
+		extra: extra,
+		paths: paths
+	};
 
 	if (!fail_open) {
 		let keep_in_place = (
@@ -444,121 +585,12 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			(paths.nft_dry_run || paths.nft_check_only || nft.table_exists({ nft_bin: paths.nft_bin }))
 		);
 
-		if (keep_in_place) {
-			if (type(extra.warnings) != 'array' && type(old_state.warnings) == 'array')
-				warnings = state_store.merge_warnings(warnings, old_state.warnings);
-			let live_eff = (type(old_state.effective) == 'object')
-				? { ...old_state.effective }
-				: { ...next_effective };
-			if (type(live_eff.dns_mode) != 'string' || length(live_eff.dns_mode) == 0)
-				live_eff.dns_mode = uci_cfg?.dns?.mode || 'none';
-			if (type(live_eff.proxy_local) != 'bool')
-				live_eff.proxy_local = common.is_proxy_local(uci_cfg);
-			if (live_eff.dns_mode == 'dnsmasq_singbox') {
-				warnings = state_store.merge_warnings(warnings, [
-					state_store.make_warning(state_store.W_LOCKDOWN_DNS, state_store.SCOPE_RUNTIME,
-						'LOCKDOWN active while dns.mode="dnsmasq_singbox": router local DNS resolution is blocked to prevent DNS leaks; stop service to restore dnsmasq')
-				]);
-			}
-			if (live_eff.proxy_local) {
-				warnings = state_store.merge_warnings(warnings, [
-					state_store.make_warning(state_store.W_LOCKDOWN_PROXY_LOCAL, state_store.SCOPE_RUNTIME,
-						'LOCKDOWN active while global.proxy_local="1": router-local proxied outbound traffic is blocked to prevent IP leaks; stop service to restore direct router outbound')
-				]);
-			}
-			let live_topo = (old_state.topology == 'side' || old_state.topology == 'main')
-				? old_state.topology
-				: net_ctx.topology;
-			state_store.write({
-				...base_state,
-				state: 'lockdown',
-				static_guard: false,
-				topology: live_topo,
-				effective: live_eff,
-				access: old_state.access || default_access_summary(uci_cfg, old_state.access),
-				dom_rule_sigs: (type(old_state.dom_rule_sigs) == 'object') ? old_state.dom_rule_sigs : {},
-				warnings: warnings,
-				last_error: reason
-			}, paths.state_file);
-		} else {
-			let guard_res = nft.apply_static_guard({
-				output_path: paths.rules_file,
-				list_sets_file: paths.list_sets_file,
-				wan_sets_file: paths.wan_sets_file,
-				nft_bin: paths.nft_bin,
-				dry_run: paths.nft_dry_run,
-				check_only: paths.nft_check_only
-			});
-			let guard_ok = (guard_res.ok === true);
-			let final_error = is_waiting ? null : reason;
-
-			if (!paths.skip_routes)
-				route.cleanup_routes(make_route_opts(uci_cfg, paths));
-
-			if (guard_ok) {
-				let dns_res = maybe_restore_dns(paths);
-				if (type(dns_res) == 'object' && dns_res.ok === false) {
-					let dns_err = sprintf('failed to restore dnsmasq while entering static guard: %s', dns_res.error || 'dns error');
-					common.log_msg('warn', dns_err, paths.log_file);
-					warnings = state_store.merge_warnings(warnings, [
-						state_store.make_warning(state_store.W_LOCKDOWN_DNS_RESTORE, state_store.SCOPE_RUNTIME, dns_err)
-					]);
-				}
-			} else {
-				final_error = sprintf(
-					'%s (CRITICAL: failed to apply static guard rules: %s)',
-					reason,
-					guard_res.error || 'nft error'
-				);
-				common.log_msg('error', final_error, paths.log_file);
-			}
-
-			state_store.write({
-				...base_state,
-				state: guard_ok ? (is_waiting ? 'waiting' : 'lockdown') : 'stopped',
-				static_guard: guard_ok,
-				access: default_access_summary(uci_cfg, old_state.access),
-				dom_rule_sigs: {},
-				warnings: warnings,
-				last_error: final_error
-			}, paths.state_file);
-		}
+		if (keep_in_place)
+			apply_lockdown_in_place(sctx);
+		else
+			apply_static_guard_standby(sctx);
 	} else {
-		fs.unlink(paths.list_sets_file);
-		fs.unlink(paths.wan_sets_file);
-		let del_res = nft.delete_table({
-			nft_bin: paths.nft_bin,
-			dry_run: paths.nft_dry_run
-		});
-		if (!del_res.ok) {
-			let del_warn = sprintf('failed to delete table inet nimbus during fail-open recovery: %s', del_res.error || 'nft error');
-			common.log_msg('error', del_warn, paths.log_file);
-			warnings = state_store.merge_warnings(warnings, [
-				state_store.make_warning(state_store.W_LOCKDOWN_NFT_DELETE, state_store.SCOPE_RUNTIME, del_warn)
-			]);
-		}
-
-		if (!paths.skip_routes)
-			route.cleanup_routes(make_route_opts(uci_cfg, paths));
-
-		let dns_res = maybe_restore_dns(paths);
-		if (type(dns_res) == 'object' && dns_res.ok === false) {
-			let dns_err = sprintf('failed to restore dnsmasq during fail-open recovery: %s', dns_res.error || 'dns error');
-			common.log_msg('error', dns_err, paths.log_file);
-			warnings = state_store.merge_warnings(warnings, [
-				state_store.make_warning(state_store.W_LOCKDOWN_DNS_RESTORE, state_store.SCOPE_RUNTIME, dns_err)
-			]);
-		}
-
-		state_store.write({
-			...base_state,
-			state: is_waiting ? 'waiting' : 'stopped',
-			static_guard: false,
-			access: default_access_summary(uci_cfg, old_state.access),
-			dom_rule_sigs: {},
-			warnings: warnings,
-			last_error: is_waiting ? null : reason
-		}, paths.state_file);
+		apply_fail_open_standby(sctx);
 	}
 
 	if (!existing_lock && lock_fh)

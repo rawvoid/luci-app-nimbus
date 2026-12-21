@@ -513,49 +513,23 @@ function sanitize_host_ip(raw_val) {
 	return null;
 }
 
-function build_rules_plan(uci_cfg, opts) {
-	let options = opts || {};
-	let g = uci_cfg?.global || {};
-	let p = uci_cfg?.proxy || {};
-	let d = uci_cfg?.dns || {};
-	let acc = uci_cfg?.access || {};
-	let ctx = options.context || {};
+function has_output_proxy_for(proxy_local, default_policy, fakeip_list, acl_rules, l4, fam) {
+	if (!proxy_local)
+		return false;
+	if (default_policy != 'bypass')
+		return true;
+	if (length(fakeip_list) > 0)
+		return true;
+	for (let r in acl_rules) {
+		if (r.policy != 'proxy' || !rule_matches_output(r, l4))
+			continue;
+		if (((fam == 4) ? r.set_v4 : r.set_v6) != null)
+			return true;
+	}
+	return false;
+}
 
-	let topology = (options.topology == 'side' || options.topology == 'main')
-		? options.topology
-		: net.resolve_context(uci_cfg, options).topology;
-
-	let proxy_local_raw = options.proxy_local ?? g.proxy_local ?? '0';
-	let proxy_local = (proxy_local_raw == '1' || proxy_local_raw === 1 || proxy_local_raw === true);
-
-	let hijack_dns_raw = options.hijack_lan_dns ?? d.hijack_lan_dns ?? '0';
-	let hijack_lan_dns = (hijack_dns_raw == '1' || hijack_dns_raw === 1 || hijack_dns_raw === true);
-
-	let lan_mode = ac.normalize_lan_mode(options.lan_device_mode ?? acc.lan_device_mode ?? 'default_proxy');
-	let default_policy = ac.normalize_policy(options.default_policy ?? acc.default_policy, 'proxy');
-
-	let outbound_mark_int = common.hex_u32_parse(
-		options.outbound_mark ?? ctx.effective_outbound_mark ?? p.outbound_mark ?? common.DEFAULT_OUTBOUND_MARK
-	) ?? common.DEFAULT_OUTBOUND_MARK;
-	let proxy_mark_int = common.hex_u32_parse(
-		options.proxy_mark ?? p.proxy_mark ?? common.DEFAULT_PROXY_MARK
-	) ?? common.DEFAULT_PROXY_MARK;
-
-	let outbound_mark_hex = common.format_hex_u32(outbound_mark_int);
-	let proxy_mark_hex = common.format_hex_u32(proxy_mark_int);
-
-	let redirect_port = parse_port_num(
-		'' + (options.redirect_port ?? ctx.effective_redirect_port ?? p.redirect_port ?? common.DEFAULT_REDIRECT_PORT)
-	) ?? common.DEFAULT_REDIRECT_PORT;
-	let tproxy_port = parse_port_num(
-		'' + (options.tproxy_port ?? ctx.effective_tproxy_port ?? p.tproxy_port ?? common.DEFAULT_TPROXY_PORT)
-	) ?? common.DEFAULT_TPROXY_PORT;
-
-	let dev_rules = parse_device_rules(uci_cfg, options);
-	let acl_rules = parse_access_rules(uci_cfg, options);
-	let fakeip_v4 = net.filter_ip_list(options.fakeip_v4 ?? ctx?.fakeip?.ipv4, 4);
-	let fakeip_v6 = net.filter_ip_list(options.fakeip_v6 ?? ctx?.fakeip?.ipv6, 6);
-
+function compute_eval_flags(proxy_local, lan_mode, default_policy, dev_rules, acl_rules, fakeip_v4, fakeip_v6) {
 	let has_proxy_dev = false;
 	let has_block_dev = false;
 	for (let dr in dev_rules) {
@@ -567,34 +541,11 @@ function build_rules_plan(uci_cfg, opts) {
 
 	let need_traffic_eval = (lan_mode == 'default_proxy') || has_proxy_dev;
 	let short_circuit_bypass = (!need_traffic_eval && !has_block_dev);
-	let lan_bypass_prefixes = (topology == 'main') ? [ 'reserved', 'wan' ] : [ 'reserved' ];
 
-	let chains = [];
-	let used_sets = {};
-
-	// === Running state: tproxy_redirect ===
-	function has_output_proxy_for(l4, fam) {
-		if (!proxy_local)
-			return false;
-		if (default_policy != 'bypass')
-			return true;
-		if (length((fam == 4) ? fakeip_v4 : fakeip_v6) > 0)
-			return true;
-		for (let r in acl_rules) {
-			if (r.policy != 'proxy' || !rule_matches_output(r, l4))
-				continue;
-			if (((fam == 4) ? r.set_v4 : r.set_v6) != null)
-				return true;
-		}
-		return false;
-	}
-
-	let out_tcp_v4 = has_output_proxy_for('tcp', 4);
-	let out_tcp_v6 = has_output_proxy_for('tcp', 6);
-	let out_udp_v4 = has_output_proxy_for('udp', 4);
-	let out_udp_v6 = has_output_proxy_for('udp', 6);
-	let has_output_tcp = out_tcp_v4 || out_tcp_v6;
-	let has_output_udp = out_udp_v4 || out_udp_v6;
+	let out_tcp_v4 = has_output_proxy_for(proxy_local, default_policy, fakeip_v4, acl_rules, 'tcp', 4);
+	let out_tcp_v6 = has_output_proxy_for(proxy_local, default_policy, fakeip_v6, acl_rules, 'tcp', 6);
+	let out_udp_v4 = has_output_proxy_for(proxy_local, default_policy, fakeip_v4, acl_rules, 'udp', 4);
+	let out_udp_v6 = has_output_proxy_for(proxy_local, default_policy, fakeip_v6, acl_rules, 'udp', 6);
 
 	let has_lan_proxy = need_traffic_eval && (
 		default_policy == 'proxy' ||
@@ -610,77 +561,141 @@ function build_rules_plan(uci_cfg, opts) {
 				has_traffic_block = true;
 		}
 	}
-	let has_any_block = has_block_dev || has_traffic_block;
 
-	let tproxy_udp_lines = (has_lan_proxy || has_output_udp) ? [
-		sprintf('\t\tmeta nfproto ipv4 meta l4proto udp tproxy ip to :%d meta mark set %s counter name "udp_proxied" accept', tproxy_port, proxy_mark_hex),
-		sprintf('\t\tmeta nfproto ipv6 meta l4proto udp tproxy ip6 to :%d meta mark set %s counter name "udp_proxied" accept', tproxy_port, proxy_mark_hex),
-		'\t\tdrop'
-	] : null;
-	if (has_output_udp)
-		append_subchain(chains, 'acl_proxy_udp', tproxy_udp_lines);
+	return {
+		has_proxy_dev: has_proxy_dev,
+		has_block_dev: has_block_dev,
+		need_traffic_eval: need_traffic_eval,
+		short_circuit_bypass: short_circuit_bypass,
+		out_tcp_v4: out_tcp_v4,
+		out_tcp_v6: out_tcp_v6,
+		out_udp_v4: out_udp_v4,
+		out_udp_v6: out_udp_v6,
+		has_output_tcp: out_tcp_v4 || out_tcp_v6,
+		has_output_udp: out_udp_v4 || out_udp_v6,
+		has_lan_proxy: has_lan_proxy,
+		has_traffic_block: has_traffic_block,
+		has_any_block: has_block_dev || has_traffic_block
+	};
+}
 
-	let verdict_bypass = 'ct mark set ct mark & 0xffffffcf | 0x10 return';
-	let verdict_block = 'ct mark set ct mark & 0xffffffcf | 0x30 return';
-	let verdict_proxy = 'ct mark set ct mark & 0xffffffcf | 0x20 return';
+function prepare_eval_inputs(uci_cfg, options) {
+	let g = uci_cfg?.global || {};
+	let acc = uci_cfg?.access || {};
+	let ctx = options.context || {};
 
-	if (need_traffic_eval) {
-		let acl_verdicts = { bypass: verdict_bypass, proxy: verdict_proxy, block: verdict_block };
-		append_eval_dispatch_chains(chains, 'acl_traffic_eval', fakeip_v4, fakeip_v6, {
-			fakeip_verdict: verdict_proxy,
-			bypass_prefixes: lan_bypass_prefixes,
-			bypass_verdict: verdict_bypass,
-			acl_rules: acl_rules,
-			verdicts: acl_verdicts,
-			default_verdict: acl_verdicts[default_policy]
-		}, used_sets);
+	let proxy_local_raw = options.proxy_local ?? g.proxy_local ?? '0';
+	let proxy_local = (proxy_local_raw == '1' || proxy_local_raw === 1 || proxy_local_raw === true);
+	let lan_mode = ac.normalize_lan_mode(options.lan_device_mode ?? acc.lan_device_mode ?? 'default_proxy');
+	let default_policy = ac.normalize_policy(options.default_policy ?? acc.default_policy, 'proxy');
+
+	let dev_rules = parse_device_rules(uci_cfg, options);
+	let acl_rules = parse_access_rules(uci_cfg, options);
+	let fakeip_v4 = net.filter_ip_list(options.fakeip_v4 ?? ctx?.fakeip?.ipv4, 4);
+	let fakeip_v6 = net.filter_ip_list(options.fakeip_v6 ?? ctx?.fakeip?.ipv6, 6);
+	let flags = compute_eval_flags(proxy_local, lan_mode, default_policy, dev_rules, acl_rules, fakeip_v4, fakeip_v6);
+
+	return {
+		lan_mode: lan_mode,
+		default_policy: default_policy,
+		dev_rules: dev_rules,
+		acl_rules: acl_rules,
+		fakeip_v4: fakeip_v4,
+		fakeip_v6: fakeip_v6,
+		...flags
+	};
+}
+
+function prepare_rules_plan_ctx(uci_cfg, options) {
+	let p = uci_cfg?.proxy || {};
+	let d = uci_cfg?.dns || {};
+	let ctx = options.context || {};
+
+	let topology = (options.topology == 'side' || options.topology == 'main')
+		? options.topology
+		: net.resolve_context(uci_cfg, options).topology;
+
+	let hijack_dns_raw = options.hijack_lan_dns ?? d.hijack_lan_dns ?? '0';
+	let hijack_lan_dns = (hijack_dns_raw == '1' || hijack_dns_raw === 1 || hijack_dns_raw === true);
+
+	let outbound_mark_int = common.hex_u32_parse(
+		options.outbound_mark ?? ctx.effective_outbound_mark ?? p.outbound_mark ?? common.DEFAULT_OUTBOUND_MARK
+	) ?? common.DEFAULT_OUTBOUND_MARK;
+	let proxy_mark_int = common.hex_u32_parse(
+		options.proxy_mark ?? p.proxy_mark ?? common.DEFAULT_PROXY_MARK
+	) ?? common.DEFAULT_PROXY_MARK;
+
+	let redirect_port = parse_port_num(
+		'' + (options.redirect_port ?? ctx.effective_redirect_port ?? p.redirect_port ?? common.DEFAULT_REDIRECT_PORT)
+	) ?? common.DEFAULT_REDIRECT_PORT;
+	let tproxy_port = parse_port_num(
+		'' + (options.tproxy_port ?? ctx.effective_tproxy_port ?? p.tproxy_port ?? common.DEFAULT_TPROXY_PORT)
+	) ?? common.DEFAULT_TPROXY_PORT;
+
+	let eval_in = prepare_eval_inputs(uci_cfg, options);
+
+	return {
+		topology: topology,
+		hijack_lan_dns: hijack_lan_dns,
+		outbound_mark_hex: common.format_hex_u32(outbound_mark_int),
+		proxy_mark_hex: common.format_hex_u32(proxy_mark_int),
+		redirect_port: redirect_port,
+		tproxy_port: tproxy_port,
+		lan_bypass_prefixes: (topology == 'main') ? [ 'reserved', 'wan' ] : [ 'reserved' ],
+		out_bypass_prefixes: (topology == 'main') ? [ 'reserved', 'lan', 'wan' ] : [ 'reserved', 'lan' ],
+		...eval_in
+	};
+}
+
+function emit_prerouting_dns_chain(chains, pctx, used_sets) {
+	if (!pctx.hijack_lan_dns || !pctx.need_traffic_eval)
+		return;
+
+	used_sets.reserved_v4 = true;
+	used_sets.reserved_v6 = true;
+	let dns_tail = [
+		'\t\tmeta l4proto tcp redirect to :53',
+		'\t\tmeta l4proto udp redirect to :53'
+	];
+	if (pctx.has_proxy_dev)
+		append_subchain(chains, 'prerouting_dns_hijack', dns_tail);
+
+	push(chains, '');
+	push(chains, '\tchain prerouting_dns {');
+	push(chains, '\t\ttype nat hook prerouting priority dstnat + 1; policy accept;');
+	push(chains, '\t\tiifname != @lan_ifaces return');
+	push(chains, '\t\tmeta l4proto != { tcp, udp } return');
+	push(chains, '\t\tth dport != 53 return');
+	push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
+	push(chains, '\t\tct status dnat return');
+	push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
+	push(chains, '\t\tip daddr @lan_v4 return');
+	push(chains, '\t\tip daddr @reserved_v4 return');
+	push(chains, '\t\tip6 daddr @lan_v6 return');
+	push(chains, '\t\tip6 daddr @reserved_v6 return');
+	emit_device_rules(chains, pctx.dev_rules, {
+		bypass: 'return',
+		proxy: 'goto prerouting_dns_hijack',
+		block: 'return'
+	});
+	if (pctx.lan_mode == 'default_bypass') {
+		push(chains, '\t\treturn');
+	} else if (pctx.has_proxy_dev) {
+		push(chains, '\t\tgoto prerouting_dns_hijack');
+	} else {
+		for (let line in dns_tail)
+			push(chains, line);
 	}
+	push(chains, '\t}');
+}
 
-	if (hijack_lan_dns && need_traffic_eval) {
-		used_sets.reserved_v4 = true;
-		used_sets.reserved_v6 = true;
-		let dns_tail = [
-			'\t\tmeta l4proto tcp redirect to :53',
-			'\t\tmeta l4proto udp redirect to :53'
-		];
-		if (has_proxy_dev)
-			append_subchain(chains, 'prerouting_dns_hijack', dns_tail);
-
-		push(chains, '');
-		push(chains, '\tchain prerouting_dns {');
-		push(chains, '\t\ttype nat hook prerouting priority dstnat + 1; policy accept;');
-		push(chains, '\t\tiifname != @lan_ifaces return');
-		push(chains, '\t\tmeta l4proto != { tcp, udp } return');
-		push(chains, '\t\tth dport != 53 return');
-		push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
-		push(chains, '\t\tct status dnat return');
-		push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-		push(chains, '\t\tip daddr @lan_v4 return');
-		push(chains, '\t\tip daddr @reserved_v4 return');
-		push(chains, '\t\tip6 daddr @lan_v6 return');
-		push(chains, '\t\tip6 daddr @reserved_v6 return');
-		emit_device_rules(chains, dev_rules, {
-			bypass: 'return',
-			proxy: 'goto prerouting_dns_hijack',
-			block: 'return'
-		});
-		if (lan_mode == 'default_bypass') {
-			push(chains, '\t\treturn');
-		} else if (has_proxy_dev) {
-			push(chains, '\t\tgoto prerouting_dns_hijack');
-		} else {
-			for (let line in dns_tail)
-				push(chains, line);
-		}
-		push(chains, '\t}');
-	}
-
-	let promote_direct_fastpath = (length(dev_rules) == 0 && lan_mode == 'default_proxy');
-	if (need_traffic_eval && !promote_direct_fastpath)
-		append_subchain(chains, 'acl_lan_proxy', [ ...build_cached_mark_returns(has_lan_proxy, has_traffic_block), '\t\tgoto acl_traffic_eval' ]);
+function emit_prerouting_chains(chains, pctx, tproxy_udp_lines, verdict_bypass, verdict_block) {
+	let promote_direct_fastpath = (length(pctx.dev_rules) == 0 && pctx.lan_mode == 'default_proxy');
+	if (pctx.need_traffic_eval && !promote_direct_fastpath)
+		append_subchain(chains, 'acl_lan_proxy', [ ...build_cached_mark_returns(pctx.has_lan_proxy, pctx.has_traffic_block), '\t\tgoto acl_traffic_eval' ]);
 
 	// prerouting_acl: unified LAN decision chain (dstnat - 10 executes strictly before kernel nf_nat_inet_fn @ -100)
-	if (!short_circuit_bypass) {
+	if (!pctx.short_circuit_bypass) {
 		push(chains, '');
 		push(chains, '\tchain prerouting_acl {');
 		push(chains, '\t\ttype filter hook prerouting priority dstnat - 10; policy accept;');
@@ -688,10 +703,10 @@ function build_rules_plan(uci_cfg, opts) {
 		push(chains, '\t\tct status dnat return');
 		push(chains, '\t\tct direction reply return');
 		if (promote_direct_fastpath) {
-			for (let line in build_cached_mark_returns(has_lan_proxy, has_traffic_block))
+			for (let line in build_cached_mark_returns(pctx.has_lan_proxy, pctx.has_traffic_block))
 				push(chains, line);
 		}
-		push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
+		push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
 		push(chains, '\t\tct state invalid,untracked return');
 		push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
 		push(chains, '\t\tip daddr @lan_v4 return');
@@ -702,18 +717,18 @@ function build_rules_plan(uci_cfg, opts) {
 		if (promote_direct_fastpath) {
 			push(chains, '\t\tgoto acl_traffic_eval');
 		} else {
-			emit_device_rules(chains, dev_rules, {
+			emit_device_rules(chains, pctx.dev_rules, {
 				bypass: verdict_bypass,
 				proxy: 'goto acl_lan_proxy',
 				block: verdict_block
 			});
-			push(chains, (lan_mode == 'default_bypass') ? ('\t\t' + verdict_bypass) : '\t\tgoto acl_lan_proxy');
+			push(chains, (pctx.lan_mode == 'default_bypass') ? ('\t\t' + verdict_bypass) : '\t\tgoto acl_lan_proxy');
 		}
 		push(chains, '\t}');
 	}
 
 	// prerouting_tcp: minimal NAT redirect stub for ct mark == 0x20 (runs in -100 nf_nat_inet_fn after fw4::dstnat & prerouting_dns)
-	if (has_lan_proxy) {
+	if (pctx.has_lan_proxy) {
 		push(chains, '');
 		push(chains, '\tchain prerouting_tcp {');
 		push(chains, '\t\ttype nat hook prerouting priority dstnat + 3; policy accept;');
@@ -721,29 +736,29 @@ function build_rules_plan(uci_cfg, opts) {
 		push(chains, '\t\tiifname != @lan_ifaces return');
 		push(chains, '\t\tct mark & 0x30 != 0x20 return');
 		push(chains, '\t\tct status dnat return');
-		push(chains, sprintf('\t\tmeta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port));
+		push(chains, sprintf('\t\tmeta l4proto tcp counter name "tcp_proxied" redirect to :%d', pctx.redirect_port));
 		push(chains, '\t}');
 	}
 
 	// prerouting_tproxy: post-NAT UDP TPROXY & loopback local UDP sink (dstnat + 4 runs after fw4::dstnat & prerouting_dns)
-	if (has_lan_proxy || has_output_udp) {
+	if (pctx.has_lan_proxy || pctx.has_output_udp) {
 		push(chains, '');
 		push(chains, '\tchain prerouting_tproxy {');
 		push(chains, '\t\ttype filter hook prerouting priority dstnat + 4; policy accept;');
 		push(chains, '\t\tmeta l4proto != udp return');
-		if (has_output_udp)
-			push(chains, sprintf('\t\tmeta mark %s iifname "lo" goto acl_proxy_udp', proxy_mark_hex));
-		if (has_lan_proxy) {
+		if (pctx.has_output_udp)
+			push(chains, sprintf('\t\tmeta mark %s iifname "lo" goto acl_proxy_udp', pctx.proxy_mark_hex));
+		if (pctx.has_lan_proxy) {
 			push(chains, '\t\tiifname != @lan_ifaces return');
 			push(chains, '\t\tct mark & 0x30 != 0x20 return');
 			push(chains, '\t\tct state invalid,untracked return');
 			push(chains, '\t\tct status dnat return');
 			push(chains, '\t\tct direction reply return');
-			push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
+			push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
 			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
 			push(chains, '\t\tip daddr @lan_v4 return');
 			push(chains, '\t\tip6 daddr @lan_v6 return');
-			if (has_output_udp) {
+			if (pctx.has_output_udp) {
 				push(chains, '\t\tgoto acl_proxy_udp');
 			} else {
 				for (let line in tproxy_udp_lines)
@@ -752,179 +767,234 @@ function build_rules_plan(uci_cfg, opts) {
 		}
 		push(chains, '\t}');
 	}
+}
 
+function emit_forward_acl_chain(chains, pctx, used_sets) {
 	// forward_acl: 2-bit early exit for 0x00/0x10 + invalid/untracked safety + 0x20 leak guard (dnat exempt after 0x30 block)
-	if (has_lan_proxy || has_any_block) {
-		let block_reject_lines = [
-			'\t\tmeta l4proto tcp counter name "acl_blocked" reject with tcp reset',
-			'\t\tcounter name "acl_blocked" reject with icmpx type admin-prohibited'
-		];
-		if (has_lan_proxy && has_any_block)
-			append_subchain(chains, 'forward_acl_block', block_reject_lines);
+	if (!pctx.has_lan_proxy && !pctx.has_any_block)
+		return;
 
-		push(chains, '');
-		push(chains, '\tchain forward_acl {');
-		push(chains, '\t\ttype filter hook forward priority filter - 1; policy accept;');
-		if (has_lan_proxy && has_any_block) {
-			push(chains, '\t\tct mark & 0x20 == 0 return');
-			push(chains, '\t\tct state invalid,untracked return');
-			push(chains, '\t\tct mark & 0x10 != 0 goto forward_acl_block');
-		} else if (has_lan_proxy) {
-			push(chains, '\t\tct mark & 0x30 != 0x20 return');
-			push(chains, '\t\tct state invalid,untracked return');
-		} else {
-			push(chains, '\t\tct mark & 0x30 != 0x30 return');
-			push(chains, '\t\tct state invalid,untracked return');
-		}
+	let block_reject_lines = [
+		'\t\tmeta l4proto tcp counter name "acl_blocked" reject with tcp reset',
+		'\t\tcounter name "acl_blocked" reject with icmpx type admin-prohibited'
+	];
+	if (pctx.has_lan_proxy && pctx.has_any_block)
+		append_subchain(chains, 'forward_acl_block', block_reject_lines);
 
-		if (has_lan_proxy) {
-			push(chains, '\t\tct status dnat return');
-			push(chains, '\t\tct direction original ct state related drop');
-			if (length(fakeip_v4) > 0) {
-				used_sets.fakeip_v4 = true;
-				push(chains, '\t\tip daddr @fakeip_v4 reject with icmpx type admin-prohibited');
-			}
-			if (length(fakeip_v6) > 0) {
-				used_sets.fakeip_v6 = true;
-				push(chains, '\t\tip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited');
-			}
-			push(chains, '\t\tmeta l4proto tcp reject with tcp reset');
-			push(chains, '\t\tmeta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
-		} else {
-			for (let line in block_reject_lines)
-				push(chains, line);
-		}
-		push(chains, '\t}');
+	push(chains, '');
+	push(chains, '\tchain forward_acl {');
+	push(chains, '\t\ttype filter hook forward priority filter - 1; policy accept;');
+	if (pctx.has_lan_proxy && pctx.has_any_block) {
+		push(chains, '\t\tct mark & 0x20 == 0 return');
+		push(chains, '\t\tct state invalid,untracked return');
+		push(chains, '\t\tct mark & 0x10 != 0 goto forward_acl_block');
+	} else if (pctx.has_lan_proxy) {
+		push(chains, '\t\tct mark & 0x30 != 0x20 return');
+		push(chains, '\t\tct state invalid,untracked return');
+	} else {
+		push(chains, '\t\tct mark & 0x30 != 0x30 return');
+		push(chains, '\t\tct state invalid,untracked return');
 	}
 
+	if (pctx.has_lan_proxy) {
+		push(chains, '\t\tct status dnat return');
+		push(chains, '\t\tct direction original ct state related drop');
+		if (length(pctx.fakeip_v4) > 0) {
+			used_sets.fakeip_v4 = true;
+			push(chains, '\t\tip daddr @fakeip_v4 reject with icmpx type admin-prohibited');
+		}
+		if (length(pctx.fakeip_v6) > 0) {
+			used_sets.fakeip_v6 = true;
+			push(chains, '\t\tip6 daddr @fakeip_v6 reject with icmpx type admin-prohibited');
+		}
+		push(chains, '\t\tmeta l4proto tcp reject with tcp reset');
+		push(chains, '\t\tmeta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
+	} else {
+		for (let line in block_reject_lines)
+			push(chains, line);
+	}
+	push(chains, '\t}');
+}
+
+function emit_output_chains(chains, pctx, used_sets, options, verdict_bypass) {
 	// Router-local outbound chains (only bypass vs proxy on destination IPs/domains; never self-blocks)
-	if (has_output_tcp || has_output_udp) {
+	if (pctx.has_output_tcp || pctx.has_output_udp) {
 		let skgid = (options.skip_skgid === true) ? null : resolve_skgid(options);
 		let acl_direct_dns = sanitize_host_ip(options.acl_direct_dns);
-		let out_bypass_prefixes = (topology == 'main') ? [ 'reserved', 'lan', 'wan' ] : [ 'reserved', 'lan' ];
 
-		if (has_output_tcp) {
-			let out_tcp_redir = sprintf('meta l4proto tcp counter name "tcp_proxied" redirect to :%d', redirect_port);
+		if (pctx.has_output_tcp) {
+			let out_tcp_redir = sprintf('meta l4proto tcp counter name "tcp_proxied" redirect to :%d', pctx.redirect_port);
 			let out_tcp_spec = {
 				fakeip_verdict: out_tcp_redir,
-				bypass_prefixes: out_bypass_prefixes,
+				bypass_prefixes: pctx.out_bypass_prefixes,
 				bypass_verdict: 'return',
 				acl_direct_dns: acl_direct_dns,
-				acl_rules: acl_rules,
+				acl_rules: pctx.acl_rules,
 				output_l4: 'tcp',
 				verdicts: { bypass: 'return', proxy: out_tcp_redir },
-				default_verdict: (default_policy == 'bypass') ? null : out_tcp_redir
+				default_verdict: (pctx.default_policy == 'bypass') ? null : out_tcp_redir
 			};
-			if (out_tcp_v4) {
+			if (pctx.out_tcp_v4) {
 				append_subchain(chains, 'output_tcp_eval_v4',
-					emit_family_eval_rules(4, { ...out_tcp_spec, fakeip_list: fakeip_v4 }, used_sets));
+					emit_family_eval_rules(4, { ...out_tcp_spec, fakeip_list: pctx.fakeip_v4 }, used_sets));
 			}
-			if (out_tcp_v6) {
+			if (pctx.out_tcp_v6) {
 				append_subchain(chains, 'output_tcp_eval_v6',
-					emit_family_eval_rules(6, { ...out_tcp_spec, fakeip_list: fakeip_v6 }, used_sets));
+					emit_family_eval_rules(6, { ...out_tcp_spec, fakeip_list: pctx.fakeip_v6 }, used_sets));
 			}
 
 			push(chains, '');
 			push(chains, '\tchain output_tcp {');
 			push(chains, '\t\ttype nat hook output priority -98; policy accept;');
 			push(chains, '\t\tmeta l4proto != tcp return');
-			if (out_tcp_v4 && !out_tcp_v6)
+			if (pctx.out_tcp_v4 && !pctx.out_tcp_v6)
 				push(chains, '\t\tmeta nfproto != ipv4 return');
-			else if (!out_tcp_v4 && out_tcp_v6)
+			else if (!pctx.out_tcp_v4 && pctx.out_tcp_v6)
 				push(chains, '\t\tmeta nfproto != ipv6 return');
-			push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
+			push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
 			if (skgid != null)
 				push(chains, sprintf('\t\tmeta skgid %d return', skgid));
 			push(chains, '\t\toifname "lo" return');
 			push(chains, '\t\tct status dnat return');
 			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-			if (out_tcp_v4 && out_tcp_v6) {
+			if (pctx.out_tcp_v4 && pctx.out_tcp_v6) {
 				push(chains, '\t\tmeta nfproto ipv4 goto output_tcp_eval_v4');
 				push(chains, '\t\tmeta nfproto ipv6 goto output_tcp_eval_v6');
 			} else {
-				push(chains, out_tcp_v4 ? '\t\tgoto output_tcp_eval_v4' : '\t\tgoto output_tcp_eval_v6');
+				push(chains, pctx.out_tcp_v4 ? '\t\tgoto output_tcp_eval_v4' : '\t\tgoto output_tcp_eval_v6');
 			}
 			push(chains, '\t}');
 		}
 
-		if (has_output_udp) {
-			let out_udp_proxy = sprintf('ct mark set ct mark & 0xffffffcf | 0x20 meta mark set %s accept', proxy_mark_hex);
+		if (pctx.has_output_udp) {
+			let out_udp_proxy = sprintf('ct mark set ct mark & 0xffffffcf | 0x20 meta mark set %s accept', pctx.proxy_mark_hex);
 			let out_udp_spec = {
 				fakeip_verdict: out_udp_proxy,
-				bypass_prefixes: out_bypass_prefixes,
+				bypass_prefixes: pctx.out_bypass_prefixes,
 				bypass_verdict: verdict_bypass,
 				acl_direct_dns: acl_direct_dns,
-				acl_rules: acl_rules,
+				acl_rules: pctx.acl_rules,
 				output_l4: 'udp',
 				verdicts: { bypass: verdict_bypass, proxy: out_udp_proxy },
-				default_verdict: (default_policy == 'bypass') ? verdict_bypass : out_udp_proxy
+				default_verdict: (pctx.default_policy == 'bypass') ? verdict_bypass : out_udp_proxy
 			};
-			if (out_udp_v4) {
+			if (pctx.out_udp_v4) {
 				append_subchain(chains, 'output_udp_eval_v4',
-					emit_family_eval_rules(4, { ...out_udp_spec, fakeip_list: fakeip_v4 }, used_sets));
+					emit_family_eval_rules(4, { ...out_udp_spec, fakeip_list: pctx.fakeip_v4 }, used_sets));
 			}
-			if (out_udp_v6) {
+			if (pctx.out_udp_v6) {
 				append_subchain(chains, 'output_udp_eval_v6',
-					emit_family_eval_rules(6, { ...out_udp_spec, fakeip_list: fakeip_v6 }, used_sets));
+					emit_family_eval_rules(6, { ...out_udp_spec, fakeip_list: pctx.fakeip_v6 }, used_sets));
 			}
 
 			push(chains, '');
 			push(chains, '\tchain output_udp {');
 			push(chains, '\t\ttype route hook output priority mangle; policy accept;');
 			push(chains, '\t\tmeta l4proto != udp return');
-			if (out_udp_v4 && !out_udp_v6)
+			if (pctx.out_udp_v4 && !pctx.out_udp_v6)
 				push(chains, '\t\tmeta nfproto != ipv4 return');
-			else if (!out_udp_v4 && out_udp_v6)
+			else if (!pctx.out_udp_v4 && pctx.out_udp_v6)
 				push(chains, '\t\tmeta nfproto != ipv6 return');
-			push(chains, sprintf('\t\tmeta mark %s return', outbound_mark_hex));
+			push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
 			if (skgid != null)
 				push(chains, sprintf('\t\tmeta skgid %d return', skgid));
 			push(chains, '\t\toifname "lo" return');
 			push(chains, '\t\tct status dnat return');
 			push(chains, '\t\tct direction reply return');
 			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
-			if (out_udp_v4)
+			if (pctx.out_udp_v4)
 				push(chains, '\t\tmeta nfproto ipv4 udp sport 68 udp dport 67 return');
-			if (out_udp_v6)
+			if (pctx.out_udp_v6)
 				push(chains, '\t\tmeta nfproto ipv6 udp sport 546 udp dport 547 return');
 			push(chains, '\t\tudp dport 123 return');
 			push(chains, '\t\tct mark & 0x30 == 0x10 return');
-			push(chains, sprintf('\t\tct mark & 0x30 == 0x20 meta mark set %s accept', proxy_mark_hex));
-			if (out_udp_v4 && out_udp_v6) {
+			push(chains, sprintf('\t\tct mark & 0x30 == 0x20 meta mark set %s accept', pctx.proxy_mark_hex));
+			if (pctx.out_udp_v4 && pctx.out_udp_v6) {
 				push(chains, '\t\tmeta nfproto ipv4 goto output_udp_eval_v4');
 				push(chains, '\t\tmeta nfproto ipv6 goto output_udp_eval_v6');
 			} else {
-				push(chains, out_udp_v4 ? '\t\tgoto output_udp_eval_v4' : '\t\tgoto output_udp_eval_v6');
+				push(chains, pctx.out_udp_v4 ? '\t\tgoto output_udp_eval_v4' : '\t\tgoto output_udp_eval_v6');
 			}
 			push(chains, '\t}');
 		}
 	}
 
-	if (topology == 'side') {
+	if (pctx.topology == 'side') {
 		push(chains, '');
 		push(chains, '\tchain output_side_v6 {');
 		push(chains, '\t\ttype filter hook output priority filter; policy accept;');
 		push(chains, '\t\ticmpv6 type nd-redirect oifname @lan_ifaces drop');
 		push(chains, '\t}');
 	}
+}
+
+function build_rules_plan(uci_cfg, opts) {
+	let options = opts || {};
+	let pctx = prepare_rules_plan_ctx(uci_cfg, options);
+	let chains = [];
+	let used_sets = {};
+
+	let tproxy_udp_lines = (pctx.has_lan_proxy || pctx.has_output_udp) ? [
+		sprintf('\t\tmeta nfproto ipv4 meta l4proto udp tproxy ip to :%d meta mark set %s counter name "udp_proxied" accept', pctx.tproxy_port, pctx.proxy_mark_hex),
+		sprintf('\t\tmeta nfproto ipv6 meta l4proto udp tproxy ip6 to :%d meta mark set %s counter name "udp_proxied" accept', pctx.tproxy_port, pctx.proxy_mark_hex),
+		'\t\tdrop'
+	] : null;
+	if (pctx.has_output_udp)
+		append_subchain(chains, 'acl_proxy_udp', tproxy_udp_lines);
+
+	let verdict_bypass = 'ct mark set ct mark & 0xffffffcf | 0x10 return';
+	let verdict_block = 'ct mark set ct mark & 0xffffffcf | 0x30 return';
+	let verdict_proxy = 'ct mark set ct mark & 0xffffffcf | 0x20 return';
+
+	if (pctx.need_traffic_eval) {
+		let acl_verdicts = { bypass: verdict_bypass, proxy: verdict_proxy, block: verdict_block };
+		append_eval_dispatch_chains(chains, 'acl_traffic_eval', pctx.fakeip_v4, pctx.fakeip_v6, {
+			fakeip_verdict: verdict_proxy,
+			bypass_prefixes: pctx.lan_bypass_prefixes,
+			bypass_verdict: verdict_bypass,
+			acl_rules: pctx.acl_rules,
+			verdicts: acl_verdicts,
+			default_verdict: acl_verdicts[pctx.default_policy]
+		}, used_sets);
+	}
+
+	emit_prerouting_dns_chain(chains, pctx, used_sets);
+	emit_prerouting_chains(chains, pctx, tproxy_udp_lines, verdict_bypass, verdict_block);
+	emit_forward_acl_chain(chains, pctx, used_sets);
+	emit_output_chains(chains, pctx, used_sets, options, verdict_bypass);
 
 	return {
 		chains: chains,
 		used_sets: used_sets,
-		acl_rules: acl_rules,
-		fakeip_v4: fakeip_v4,
-		fakeip_v6: fakeip_v6
+		acl_rules: pctx.acl_rules,
+		fakeip_v4: pctx.fakeip_v4,
+		fakeip_v6: pctx.fakeip_v6
 	};
 }
 
 function get_declared_src_sets(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let plan = build_rules_plan(uci_data, { ...options, skip_skgid: true });
+	let eval_in = prepare_eval_inputs(uci_data, options);
+
 	let out = {};
-	for (let sname in keys(plan.used_sets)) {
-		if (match(sname, /^src_[A-Za-z0-9_]+_v[46]$/))
-			out[sname] = true;
+	for (let r in eval_in.acl_rules) {
+		if (r.match_type != 'ip_list')
+			continue;
+		let in_lan = eval_in.need_traffic_eval && (r.policy == 'bypass' || r.policy == 'proxy' || r.policy == 'block');
+		let can_out = (r.policy == 'bypass' || r.policy == 'proxy');
+		let in_out_v4 = can_out && (
+			(eval_in.out_tcp_v4 && rule_matches_output(r, 'tcp')) ||
+			(eval_in.out_udp_v4 && rule_matches_output(r, 'udp'))
+		);
+		let in_out_v6 = can_out && (
+			(eval_in.out_tcp_v6 && rule_matches_output(r, 'tcp')) ||
+			(eval_in.out_udp_v6 && rule_matches_output(r, 'udp'))
+		);
+		if (r.set_v4 != null && (in_lan || in_out_v4))
+			out[r.set_v4] = true;
+		if (r.set_v6 != null && (in_lan || in_out_v6))
+			out[r.set_v6] = true;
 	}
 	return out;
 }

@@ -45,6 +45,25 @@ function ensureUniqueItemIds(list, prefix, sanitizeForCsv) {
 	});
 }
 
+function normalizeRefList(arr) {
+	if (!Array.isArray(arr))
+		return [];
+	var out = [];
+	var seen = {};
+	for (var i = 0; i < arr.length; i++) {
+		var ref = typeof arr[i] === 'string' ? arr[i].trim() : '';
+		if (!ref)
+			continue;
+		if (ref === '*')
+			return [ '*' ];
+		if (!seen[ref]) {
+			seen[ref] = true;
+			out.push(ref);
+		}
+	}
+	return out;
+}
+
 function normalizeDraft(raw) {
 	var d = (raw && typeof raw === 'object' && !Array.isArray(raw))
 		? snippets.deepClone(raw)
@@ -57,6 +76,13 @@ function normalizeDraft(raw) {
 	d.outbounds = Array.isArray(d.outbounds) ? d.outbounds : [];
 	ensureUniqueItemIds(d.node_sets, 'ns', true);
 	ensureUniqueItemIds(d.outbound_groups, 'grp', false);
+	ensureUniqueItemIds(d.outbounds, 'out', true);
+	d.outbound_groups.forEach(function(g) {
+		if (g && typeof g === 'object') {
+			g.standalone_proxies = normalizeRefList(g.standalone_proxies);
+			g.node_sets = normalizeRefList(g.node_sets);
+		}
+	});
 
 	d.dns = (d.dns && typeof d.dns === 'object' && !Array.isArray(d.dns)) ? d.dns : {};
 	d.dns.final = typeof d.dns.final === 'string' ? d.dns.final : '';
@@ -587,11 +613,11 @@ function renderWorkspace(opts) {
 		return tags;
 	}
 
-	function getKnownOutboundTags(excludeTag) {
+	function getKnownOutboundTags() {
 		var tags = [];
 		var seen = {};
 		function add(t) {
-			if (t && t !== excludeTag && !seen[t]) {
+			if (t && !seen[t]) {
 				seen[t] = true;
 				tags.push(t);
 			}
@@ -682,6 +708,15 @@ function renderWorkspace(opts) {
 		draft.node_sets.forEach(function(ns) {
 			if (ns && ns.id)
 				map[ns.id] = ns;
+		});
+		return map;
+	}
+
+	function getOutboundMap() {
+		var map = {};
+		draft.outbounds.forEach(function(o) {
+			if (o && o.id)
+				map[o.id] = o;
 		});
 		return map;
 	}
@@ -916,6 +951,34 @@ function renderWorkspace(opts) {
 		];
 	}
 
+	function isStandaloneProxyType(o) {
+		return Boolean(
+			o &&
+			typeof o.type === 'string' && o.type.trim() &&
+			typeof o.tag === 'string' && o.tag.trim() &&
+			DEFAULT_EXCLUDE_TYPES.indexOf(o.type.trim()) < 0
+		);
+	}
+
+	function isStandaloneProxy(o) {
+		return Boolean(o && o.enabled !== false && isStandaloneProxyType(o));
+	}
+
+	function getEnabledStandaloneProxyTags() {
+		var seen = {};
+		var tags = [];
+		draft.outbounds.forEach(function(o) {
+			if (!isStandaloneProxy(o))
+				return;
+			var t = o.tag.trim();
+			if (!seen[t]) {
+				seen[t] = true;
+				tags.push(t);
+			}
+		});
+		return tags;
+	}
+
 	function getGroupsUsingNodeSet(nodeSetId, isSetEnabled) {
 		var attached = [];
 		draft.outbound_groups.forEach(function(g) {
@@ -933,6 +996,81 @@ function renderWorkspace(opts) {
 			}
 		});
 		return attached;
+	}
+
+	function getGroupsUsingStandalone(o) {
+		var attached = [];
+		if (!o || typeof o !== 'object')
+			return attached;
+		var tag = typeof o.tag === 'string' ? o.tag.trim() : '';
+		var isEnabled = (o.enabled !== false);
+		var isProxy = isStandaloneProxy(o);
+		draft.outbound_groups.forEach(function(g) {
+			var explicitList = Array.isArray(g.outbounds) ? g.outbounds : [];
+			var spRefs = Array.isArray(g.standalone_proxies) ? g.standalone_proxies : [];
+			var hasExplicit = Boolean(tag && explicitList.some(function(m) {
+				return typeof m === 'string' && m.trim() === tag;
+			}));
+			var hasSelected = Boolean(o.id && spRefs.indexOf(o.id) >= 0);
+			var hasWildcard = isProxy && spRefs.indexOf('*') >= 0;
+			if (hasExplicit || hasSelected || hasWildcard) {
+				var modeLabel;
+				if (hasExplicit && hasSelected)
+					modeLabel = '%s + %s'.format(_('Explicit Outbound'), _('Selected Proxy'));
+				else if (hasExplicit)
+					modeLabel = _('Explicit Outbound');
+				else if (hasSelected)
+					modeLabel = _('Selected Proxy');
+				else
+					modeLabel = _('* All proxies');
+
+				var effectiveEnabled = hasExplicit
+					? (isEnabled && g.enabled !== false)
+					: (isProxy && g.enabled !== false);
+
+				attached.push({
+					tag: g.tag || g.id,
+					type: g.type || '-',
+					enabled: effectiveEnabled,
+					groupEnabled: g.enabled !== false,
+					viaWildcard: hasWildcard && !hasExplicit && !hasSelected,
+					hasExplicit: hasExplicit,
+					hasSelected: hasSelected,
+					modeLabel: modeLabel
+				});
+			}
+		});
+		return attached;
+	}
+
+	function renderUsedByCell(usedBy, onShowAll) {
+		if (!Array.isArray(usedBy) || usedBy.length === 0)
+			return '-';
+		var maxShown = 3;
+		var usedByNodes = [];
+		usedBy.slice(0, maxShown).forEach(function(u, uIdx) {
+			if (uIdx > 0)
+				usedByNodes.push(', ');
+			var lbl = u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
+			usedByNodes.push(u.enabled
+				? E('span', {}, lbl)
+				: E('em', {}, lbl));
+		});
+		if (usedBy.length > maxShown) {
+			var fullList = usedBy.map(function(u) {
+				return u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
+			}).join(', ');
+			usedByNodes.push(' ', E('a', {
+				'href': '#',
+				'title': fullList,
+				'click': function(ev) {
+					ev.preventDefault();
+					if (typeof onShowAll === 'function')
+						onShowAll();
+				}
+			}, _('(+%d more)').format(usedBy.length - maxShown)));
+		}
+		return E('small', {}, usedByNodes);
 	}
 
 	function computeStats() {
@@ -971,6 +1109,7 @@ function renderWorkspace(opts) {
 		key: '',
 		loading: false,
 		error: null,
+		totalSubNodes: null,
 		perSet: {},
 		perGroup: {}
 	};
@@ -990,10 +1129,10 @@ function renderWorkspace(opts) {
 		return JSON.stringify({
 			ns: draft.node_sets,
 			grp: draft.outbound_groups.map(function(g) {
-				return [ g.id, g.enabled !== false, g.type, g.tag, g.outbounds, g.node_sets ];
+				return [ g.id, g.enabled !== false, g.type, g.tag, g.outbounds, g.standalone_proxies, g.node_sets ];
 			}),
 			out: draft.outbounds.map(function(o) {
-				return [ o.enabled !== false, o.type, o.tag ];
+				return [ o.id, o.enabled !== false, o.type, o.tag ];
 			}),
 			prof: profiles.map(function(p) {
 				return [ p.id, Boolean(p.exists), p.filename || '', p.mtime || 0, p.size_bytes || 0 ];
@@ -1001,19 +1140,41 @@ function renderWorkspace(opts) {
 		});
 	}
 
-	function computeStaticGroupCounts() {
+	function computeLocalGroupCounts() {
 		var perGroup = {};
+		var outMap = getOutboundMap();
+		var standaloneProxyTags = getEnabledStandaloneProxyTags();
 		draft.outbound_groups.forEach(function(g) {
 			var seen = {};
-			var cnt = 0;
+			var explicitCnt = 0;
+			var nodeCnt = 0;
 			(Array.isArray(g.outbounds) ? g.outbounds : []).forEach(function(tag) {
-				var t = String(tag || '').trim();
-				if (t && !seen[t]) {
-					seen[t] = true;
-					cnt++;
+				if (typeof tag === 'string' && tag.trim() && !seen[tag]) {
+					seen[tag] = true;
+					explicitCnt++;
 				}
 			});
-			perGroup[g.id] = { static: cnt, nodes: 0, total: cnt };
+			var spRefs = Array.isArray(g.standalone_proxies) ? g.standalone_proxies : [];
+			if (spRefs.indexOf('*') >= 0) {
+				standaloneProxyTags.forEach(function(t) {
+					if (!seen[t]) {
+						seen[t] = true;
+						nodeCnt++;
+					}
+				});
+			} else {
+				spRefs.forEach(function(oid) {
+					var o = outMap[oid];
+					if (isStandaloneProxy(o)) {
+						var t = o.tag.trim();
+						if (!seen[t]) {
+							seen[t] = true;
+							nodeCnt++;
+						}
+					}
+				});
+			}
+			perGroup[g.id] = { explicit: explicitCnt, nodes: nodeCnt, total: explicitCnt + nodeCnt };
 		});
 		return perGroup;
 	}
@@ -1031,8 +1192,9 @@ function renderWorkspace(opts) {
 			countsReqSeq++;
 			nodeCounts.loading = false;
 			nodeCounts.error = null;
+			nodeCounts.totalSubNodes = 0;
 			nodeCounts.perSet = {};
-			nodeCounts.perGroup = computeStaticGroupCounts();
+			nodeCounts.perGroup = computeLocalGroupCounts();
 			return;
 		}
 
@@ -1041,6 +1203,7 @@ function renderWorkspace(opts) {
 			countsReqSeq++;
 			nodeCounts.loading = false;
 			nodeCounts.error = _('Composer draft exceeds the 256 KiB inline transfer limit.');
+			nodeCounts.totalSubNodes = null;
 			nodeCounts.perSet = {};
 			nodeCounts.perGroup = {};
 			return;
@@ -1049,6 +1212,7 @@ function renderWorkspace(opts) {
 		var seq = ++countsReqSeq;
 		nodeCounts.loading = true;
 		nodeCounts.error = null;
+		nodeCounts.totalSubNodes = null;
 		nodeCounts.perSet = {};
 		nodeCounts.perGroup = {};
 		nimbusApi.composerNodes({
@@ -1060,11 +1224,13 @@ function renderWorkspace(opts) {
 			nodeCounts.loading = false;
 			if (res && res.ok !== false) {
 				nodeCounts.error = null;
+				nodeCounts.totalSubNodes = Array.isArray(res.nodes) ? res.nodes.length : 0;
 				nodeCounts.perSet = (res.per_set_counts && typeof res.per_set_counts === 'object') ? res.per_set_counts : {};
 				nodeCounts.perGroup = (res.per_group_counts && typeof res.per_group_counts === 'object') ? res.per_group_counts : {};
 			} else {
 				nodeCounts.key = '';
 				nodeCounts.error = nimbusApi.formatError(res);
+				nodeCounts.totalSubNodes = null;
 				nodeCounts.perSet = {};
 				nodeCounts.perGroup = {};
 			}
@@ -1076,6 +1242,7 @@ function renderWorkspace(opts) {
 			nodeCounts.loading = false;
 			nodeCounts.key = '';
 			nodeCounts.error = nimbusApi.formatError(err);
+			nodeCounts.totalSubNodes = null;
 			nodeCounts.perSet = {};
 			nodeCounts.perGroup = {};
 			if (activeTab === 'outbounds')
@@ -1586,12 +1753,11 @@ function renderWorkspace(opts) {
 		});
 	}
 
-	function openNodeSetGroupsModal(ns, usedBy) {
+	function openGroupsUsageModal(title, disabledNotice, usedBy, wildcardLabel) {
 		var list = Array.isArray(usedBy) ? usedBy : [];
 		var blocks = [];
-		if (ns && ns.enabled === false) {
-			blocks.push(E('div', { 'class': 'alert-message notice' },
-				_('This node set is currently disabled, so its nodes are not injected into these outbound groups.')));
+		if (disabledNotice) {
+			blocks.push(E('div', { 'class': 'alert-message notice' }, disabledNotice));
 		}
 		blocks.push(E('p', {},
 			E('small', {}, _('Referenced by %d outbound group(s).').format(list.length))));
@@ -1607,7 +1773,7 @@ function renderWorkspace(opts) {
 				E('td', { 'class': 'td', 'data-title': _('Tag') }, E('code', {}, u.tag)),
 				E('td', { 'class': 'td', 'data-title': _('Type') }, u.type || '-'),
 				E('td', { 'class': 'td', 'data-title': _('Reference Mode') },
-					u.viaWildcard ? _('* All enabled') : _('Direct Reference')),
+					u.modeLabel || (u.viaWildcard ? wildcardLabel : _('Direct Reference'))),
 				E('td', { 'class': 'td', 'data-title': _('Status') }, u.groupEnabled
 					? E('span', { 'class': 'label' }, _('Enabled'))
 					: E('em', {}, _('Disabled')))
@@ -1623,12 +1789,42 @@ function renderWorkspace(opts) {
 			])
 		]));
 
-		ui.showModal(_('Groups Using Node Set: %s').format((ns && (ns.name || ns.id)) || '-'), [
+		ui.showModal(title, [
 			E('div', {}, blocks),
 			E('div', { 'class': 'right' }, [
 				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
 			])
 		], 'cbi-modal');
+	}
+
+	function openNodeSetGroupsModal(ns, usedBy) {
+		var notice = (ns && ns.enabled === false)
+			? _('This node set is currently disabled, so its nodes are not injected into these outbound groups.')
+			: null;
+		openGroupsUsageModal(
+			_('Groups Using Node Set: %s').format((ns && (ns.name || ns.id)) || '-'),
+			notice,
+			usedBy,
+			_('* All enabled')
+		);
+	}
+
+	function openStandaloneGroupsModal(o, usedBy) {
+		var notice = null;
+		var list = Array.isArray(usedBy) ? usedBy : [];
+		if (o && o.enabled === false) {
+			var hasExplicitRef = list.some(function(u) { return u.hasExplicit; });
+			notice = hasExplicitRef
+				? _('This standalone outbound is currently disabled. Remove it from Explicit Outbounds or re-enable it to avoid sing-box validation errors.')
+				: _('This standalone outbound is currently disabled, so it is not injected into these outbound groups.');
+		} else if (o && !isStandaloneProxyType(o) && list.some(function(u) { return u.hasSelected; })) {
+			notice = _('This standalone outbound is not a proxy node, so it is skipped by Standalone Outbounds selections.');
+		}
+		openGroupsUsageModal(
+			_('Groups Using Outbound: %s').format((o && (o.tag || o.id)) || '-'),
+			notice,
+			usedBy
+		);
 	}
 
 	function openNodeSetModal(editIndex, seedItem, initialError) {
@@ -1967,6 +2163,7 @@ function renderWorkspace(opts) {
 				tag: '',
 				remark: '',
 				outbounds: [ defaultDirect ],
+				standalone_proxies: [],
 				node_sets: [ '*' ],
 				config: {}
 			};
@@ -1990,7 +2187,7 @@ function renderWorkspace(opts) {
 			'placeholder': _('Optional remark')
 		});
 
-		var staticTextarea = E('textarea', {
+		var explicitTextarea = E('textarea', {
 			'class': 'cbi-input-textarea',
 			'rows': '2',
 			'spellcheck': 'false',
@@ -1998,34 +2195,143 @@ function renderWorkspace(opts) {
 			'style': 'width:100%;font-family:monospace;resize:vertical;'
 		}, (Array.isArray(g.outbounds) ? g.outbounds : []).join(', '));
 
+		var selfTag = typeof g.tag === 'string' ? g.tag.trim() : '';
+		var groupPickTags = [];
+		var standalonePickTags = [];
+		var seenPickTags = {};
+		draft.outbound_groups.forEach(function(item) {
+			var t = item && typeof item.tag === 'string' ? item.tag.trim() : '';
+			if (t && t !== selfTag && !seenPickTags[t]) {
+				seenPickTags[t] = true;
+				groupPickTags.push(t);
+			}
+		});
+		draft.outbounds.forEach(function(item) {
+			var t = item && typeof item.tag === 'string' ? item.tag.trim() : '';
+			if (t && t !== selfTag && !seenPickTags[t]) {
+				seenPickTags[t] = true;
+				standalonePickTags.push(t);
+			}
+		});
+		var tagPickerChildren = [ E('option', { 'value': '' }, _('+ Pick Existing Tag')) ];
+		if (groupPickTags.length > 0) {
+			tagPickerChildren.push(E('optgroup', { 'label': _('Outbound Groups') }, groupPickTags.map(function(t) {
+				return E('option', { 'value': t }, t);
+			})));
+		}
+		if (standalonePickTags.length > 0) {
+			tagPickerChildren.push(E('optgroup', { 'label': _('Standalone Outbounds') }, standalonePickTags.map(function(t) {
+				return E('option', { 'value': t }, t);
+			})));
+		}
 		var tagPicker = E('select', {
 			'class': 'cbi-input-select',
 			'change': function() {
 				var picked = tagPicker.value;
 				if (!picked)
 					return;
-				var cur = parseUniqueList(staticTextarea.value);
+				var cur = parseUniqueList(explicitTextarea.value);
 				if (cur.indexOf(picked) < 0) {
 					cur.push(picked);
-					staticTextarea.value = cur.join(', ');
+					explicitTextarea.value = cur.join(', ');
 				}
 				tagPicker.value = '';
 			}
-		}, [
-			E('option', { 'value': '' }, _('+ Pick Existing Tag'))
-		].concat(getKnownOutboundTags(g.tag).map(function(t) {
-			return E('option', { 'value': t }, t);
-		})));
+		}, tagPickerChildren);
+
+		var outMap = getOutboundMap();
+		var standaloneProxyCount = getEnabledStandaloneProxyTags().length;
+		var initialSpRefs = Array.isArray(g.standalone_proxies) ? g.standalone_proxies : [];
+		var isSpAllMode = initialSpRefs.indexOf('*') >= 0;
+
+		var invalidSpRefs = isSpAllMode ? [] : initialSpRefs.filter(function(ref) {
+			return ref && ref !== '*' && (!outMap[ref] || !isStandaloneProxyType(outMap[ref]));
+		});
+		var initialSpSelectedIds = isSpAllMode ? [] : initialSpRefs.filter(function(ref) {
+			return ref && ref !== '*' && Boolean(outMap[ref]) && isStandaloneProxyType(outMap[ref]);
+		});
+		var initialSpMode = isSpAllMode
+			? 'all'
+			: ((initialSpSelectedIds.length > 0 || invalidSpRefs.length > 0) ? 'selected' : 'none');
+
+		var spModeSelect = E('select', { 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'all', 'selected': initialSpMode === 'all' ? 'selected' : null },
+				_('All proxy nodes (%d)').format(standaloneProxyCount)),
+			E('option', { 'value': 'selected', 'selected': initialSpMode === 'selected' ? 'selected' : null },
+				_('Selected proxy nodes')),
+			E('option', { 'value': 'none', 'selected': initialSpMode === 'none' ? 'selected' : null },
+				_('Do not include'))
+		]);
+
+		var spChoices = {};
+		var spOrder = [];
+		draft.outbounds.forEach(function(o) {
+			if (!isStandaloneProxyType(o))
+				return;
+			var metaParts = [];
+			if (o.type)
+				metaParts.push(o.type);
+			if (o.remark)
+				metaParts.push(o.remark);
+			var label = o.tag || o.id;
+			if (metaParts.length > 0)
+				label += ' (%s)'.format(metaParts.join(' · '));
+			if (o.enabled === false)
+				label += ' [' + _('Disabled') + ']';
+			spChoices[o.id] = label;
+			spOrder.push(o.id);
+		});
+
+		var spDropdown = spOrder.length > 0
+			? new ui.Dropdown(initialSpSelectedIds, spChoices, {
+				multiple: true,
+				create: false,
+				optional: true,
+				sort: spOrder,
+				display_items: 4
+			})
+			: null;
+
+		var spFieldChildren = [];
+		if (spDropdown) {
+			spFieldChildren.push(spDropdown.render());
+		} else {
+			spFieldChildren.push(E('div', { 'class': 'cbi-value-description' },
+				_('No standalone proxy nodes defined yet. Add one in the Standalone Outbounds section.')));
+		}
+		if (invalidSpRefs.length > 0) {
+			var invalidSpLabels = invalidSpRefs.map(function(ref) {
+				var out = outMap[ref];
+				return out ? '%s (%s)'.format(out.tag || ref, out.type || '-') : ref;
+			});
+			spFieldChildren.push(E('div', { 'class': 'cbi-value-description' },
+				_('Invalid or non-proxy standalone outbound reference(s) will be removed on save: %s').format(invalidSpLabels.join(', '))));
+		}
+
+		var selectedSpRow = E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, _('Selected Proxy Nodes')),
+			E('div', { 'class': 'cbi-value-field' }, spFieldChildren)
+		]);
+
+		function syncSpPickerState() {
+			selectedSpRow.style.display = (spModeSelect.value === 'selected') ? '' : 'none';
+		}
+		spModeSelect.addEventListener('change', syncSpPickerState);
+		syncSpPickerState();
+
+		function getSelectedStandaloneProxies() {
+			var mode = spModeSelect.value;
+			if (mode === 'all')
+				return [ '*' ];
+			if (mode !== 'selected' || !spDropdown)
+				return [];
+			var vals = spDropdown.getValue();
+			return Array.isArray(vals) ? vals : (vals ? [ vals ] : []);
+		}
 
 		var pmap = getProfileMap();
 		var initialNodeSets = Array.isArray(g.node_sets) ? g.node_sets : [];
 		var isAllMode = initialNodeSets.indexOf('*') >= 0;
-
-		var allSetsCb = E('input', {
-			'id': 'nimbus-grp-all-sets',
-			'type': 'checkbox',
-			'checked': isAllMode ? 'checked' : null
-		});
 
 		var nodeSetMap = getNodeSetMap();
 		var missingNodeSetIds = isAllMode ? [] : initialNodeSets.filter(function(ref) {
@@ -2034,6 +2340,19 @@ function renderWorkspace(opts) {
 		var initialSelectedIds = isAllMode ? [] : initialNodeSets.filter(function(ref) {
 			return ref && ref !== '*' && Boolean(nodeSetMap[ref]);
 		});
+		var initialNsMode = isAllMode
+			? 'all'
+			: ((initialSelectedIds.length > 0 || missingNodeSetIds.length > 0) ? 'selected' : 'none');
+
+		var allSetsLabel = (nodeCounts.totalSubNodes !== null)
+			? _('All enabled (%d nodes)').format(nodeCounts.totalSubNodes)
+			: _('All enabled');
+
+		var nsModeSelect = E('select', { 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'all', 'selected': initialNsMode === 'all' ? 'selected' : null }, allSetsLabel),
+			E('option', { 'value': 'selected', 'selected': initialNsMode === 'selected' ? 'selected' : null }, _('Selected node sets')),
+			E('option', { 'value': 'none', 'selected': initialNsMode === 'none' ? 'selected' : null }, _('Do not include'))
+		]);
 
 		var nodeSetChoices = {};
 		var nodeSetOrder = [];
@@ -2082,21 +2401,22 @@ function renderWorkspace(opts) {
 		if (missingRefsHint)
 			nodeSetsFieldChildren.push(missingRefsHint);
 
-		var nodeSetsRow = E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Node Sets')),
+		var selectedNodeSetsRow = E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, _('Selected Node Sets')),
 			E('div', { 'class': 'cbi-value-field' }, nodeSetsFieldChildren)
 		]);
 
 		function syncNodeSetPickerState() {
-			nodeSetsRow.style.display = allSetsCb.checked ? 'none' : '';
+			selectedNodeSetsRow.style.display = (nsModeSelect.value === 'selected') ? '' : 'none';
 		}
-		allSetsCb.addEventListener('change', syncNodeSetPickerState);
+		nsModeSelect.addEventListener('change', syncNodeSetPickerState);
 		syncNodeSetPickerState();
 
 		function getSelectedNodeSets() {
-			if (allSetsCb.checked)
+			var mode = nsModeSelect.value;
+			if (mode === 'all')
 				return [ '*' ];
-			if (!nodeSetDropdown)
+			if (mode !== 'selected' || !nodeSetDropdown)
 				return [];
 			var vals = nodeSetDropdown.getValue();
 			return Array.isArray(vals) ? vals : (vals ? [ vals ] : []);
@@ -2118,7 +2438,7 @@ function renderWorkspace(opts) {
 					lastSnipRemark = remarkInput.value;
 				}
 				if (!isEdit && Array.isArray(snip.outbounds))
-					staticTextarea.value = resolveSnippetTags(snip.outbounds).join(', ');
+					explicitTextarea.value = resolveSnippetTags(snip.outbounds).join(', ');
 				ta.value = snippets.prettyJson(resolveSnippetTags(snip.config || {}));
 			},
 			errBox,
@@ -2153,7 +2473,8 @@ function renderWorkspace(opts) {
 					type: gtype,
 					tag: gtag,
 					remark: remarkInput.value.trim(),
-					outbounds: parseUniqueList(staticTextarea.value),
+					outbounds: parseUniqueList(explicitTextarea.value),
+					standalone_proxies: getSelectedStandaloneProxies(),
 					node_sets: getSelectedNodeSets(),
 					config: parsedCfg.value
 				};
@@ -2165,14 +2486,6 @@ function renderWorkspace(opts) {
 				ui.hideModal();
 			}
 		}, _('Save'));
-
-		var allSetsFieldChildren = [
-			E('div', { 'class': 'cbi-checkbox' }, [ allSetsCb, E('label', { 'for': 'nimbus-grp-all-sets' }) ])
-		];
-		if (nodeSetOrder.length === 0) {
-			allSetsFieldChildren.push(E('div', { 'class': 'cbi-value-description' },
-				_('No node sets defined yet. Add one in the Subscription Node Sets section.')));
-		}
 
 		if (initialError)
 			errBox.show(initialError);
@@ -2197,19 +2510,32 @@ function renderWorkspace(opts) {
 					E('div', { 'class': 'cbi-value-field' }, remarkInput)
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Static Outbounds')),
+					E('label', { 'class': 'cbi-value-title' }, _('Explicit Outbounds')),
 					E('div', { 'class': 'cbi-value-field' }, [
-						staticTextarea,
+						explicitTextarea,
 						E('br'),
 						tagPicker,
-						E('div', { 'class': 'cbi-value-description' }, _('Included before matched subscription nodes.'))
+						E('div', { 'class': 'cbi-value-description' }, _('Placed first in exact order (sub-groups, direct, or any pinned/custom outbound tag).'))
 					])
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-all-sets' }, _('Include all enabled node sets (*)')),
-					E('div', { 'class': 'cbi-value-field' }, allSetsFieldChildren)
+					E('label', { 'class': 'cbi-value-title' }, _('Standalone Outbounds')),
+					E('div', { 'class': 'cbi-value-field' }, [
+						spModeSelect,
+						E('div', { 'class': 'cbi-value-description' },
+							_('Dynamically include proxy nodes from Standalone Outbounds (excludes direct/block/dns; disabled entries are skipped).'))
+					])
 				]),
-				nodeSetsRow,
+				selectedSpRow,
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, _('Subscription Node Sets')),
+					E('div', { 'class': 'cbi-value-field' }, [
+						nsModeSelect,
+						E('div', { 'class': 'cbi-value-description' },
+							_('Dynamically include nodes from Subscription Node Sets (disabled sets are skipped).'))
+					])
+				]),
+				selectedNodeSetsRow,
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Config JSON')),
 					E('div', { 'class': 'cbi-value-field' }, jsonEditor.el)
@@ -2359,7 +2685,7 @@ function renderWorkspace(opts) {
 						return;
 					}
 				}
-				if (cfg.uniqueTag && itag && cfg.list.some(function(other, i) { return i !== cfg.editIndex && other && other.tag === itag; })) {
+				if (cfg.uniqueTag && itag && cfg.list.some(function(other, i) { return i !== cfg.editIndex && other && typeof other.tag === 'string' && other.tag.trim() === itag; })) {
 					errBox.show(_('Tag "%s" already exists.').format(itag));
 					return;
 				}
@@ -2947,6 +3273,7 @@ function renderWorkspace(opts) {
 
 		var pmap = getProfileMap();
 		var nsMap = getNodeSetMap();
+		var outMap = getOutboundMap();
 		var subUrl = L.url('admin', 'services', 'nimbus', 'subscriptions');
 
 		// Section A: Subscription Node Sets
@@ -3067,33 +3394,9 @@ function renderWorkspace(opts) {
 					: E('em', {}, _('All Nodes'));
 
 				var usedBy = getGroupsUsingNodeSet(ns.id, ns.enabled !== false);
-				var usedByCell = '-';
-				if (usedBy.length > 0) {
-					var maxShown = 3;
-					var usedByNodes = [];
-					usedBy.slice(0, maxShown).forEach(function(u, uIdx) {
-						if (uIdx > 0)
-							usedByNodes.push(', ');
-						var lbl = u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
-						usedByNodes.push(u.enabled
-							? E('span', {}, lbl)
-							: E('em', {}, lbl));
-					});
-					if (usedBy.length > maxShown) {
-						var fullList = usedBy.map(function(u) {
-							return u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
-						}).join(', ');
-						usedByNodes.push(' ', E('a', {
-							'href': '#',
-							'title': fullList,
-							'click': function(ev) {
-								ev.preventDefault();
-								openNodeSetGroupsModal(ns, usedBy);
-							}
-						}, _('(+%d more)').format(usedBy.length - maxShown)));
-					}
-					usedByCell = E('small', {}, usedByNodes);
-				}
+				var usedByCell = renderUsedByCell(usedBy, function() {
+					openNodeSetGroupsModal(ns, usedBy);
+				});
 
 				nsRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
 					renderOrderCell(draft.node_sets, idx),
@@ -3165,7 +3468,7 @@ function renderWorkspace(opts) {
 			E('th', { 'class': 'th' }, _('Tag')),
 			E('th', { 'class': 'th' }, _('Type')),
 			E('th', { 'class': 'th' }, _('Members')),
-			E('th', { 'class': 'th' }, _('Static & Node Sets')),
+			E('th', { 'class': 'th' }, _('Member Sources')),
 			E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
 		]);
 		var grpRows = [];
@@ -3204,26 +3507,40 @@ function renderWorkspace(opts) {
 							warn: true,
 							title: _('Empty outbound group will fail validation')
 						});
-					} else if (gc.static === 0) {
+					} else if (gc.explicit === 0) {
 						memberCell = renderCountPill(_('%d nodes').format(gc.nodes));
 					} else if (gc.nodes === 0) {
-						memberCell = renderCountPill(_('%d static').format(gc.static));
+						memberCell = renderCountPill(_('%d explicit').format(gc.explicit));
 					} else {
 						memberCell = [
 							renderCountPill(String(gc.total)),
 							E('br'),
-							E('small', {}, _('%d static · %d nodes').format(gc.static, gc.nodes))
+							E('small', {}, _('%d explicit · %d nodes').format(gc.explicit, gc.nodes))
 						];
 					}
 				} else {
 					memberCell = '-';
 				}
 
-				var staticList = Array.isArray(g.outbounds) ? g.outbounds : [];
+				var explicitList = Array.isArray(g.outbounds) ? g.outbounds : [];
+				var spRefs = Array.isArray(g.standalone_proxies) ? g.standalone_proxies : [];
 				var nsRefs = Array.isArray(g.node_sets) ? g.node_sets : [];
 				var summaryParts = [];
-				if (staticList.length > 0)
-					summaryParts.push(_('Static: %s').format(staticList.join(', ')));
+				if (explicitList.length > 0)
+					summaryParts.push(_('Explicit: %s').format(explicitList.join(', ')));
+				if (spRefs.length > 0) {
+					var spDesc = spRefs.indexOf('*') >= 0
+						? _('* All proxies')
+						: spRefs.map(function(ref) {
+							var out = outMap[ref];
+							if (!out)
+								return '%s (%s)'.format(ref, _('Missing'));
+							if (!isStandaloneProxyType(out))
+								return '%s (%s)'.format(out.tag || out.id, _('Non-proxy'));
+							return out.tag || out.id;
+						}).join(', ');
+					summaryParts.push(_('Standalone: %s').format(spDesc));
+				}
 				if (nsRefs.length > 0) {
 					var nsDesc = nsRefs.indexOf('*') >= 0
 						? _('* All enabled')
@@ -3248,7 +3565,7 @@ function renderWorkspace(opts) {
 					E('td', { 'class': 'td', 'data-title': _('Tag') }, E('code', {}, g.tag || '-')),
 					E('td', { 'class': 'td', 'data-title': _('Type') }, g.type || '-'),
 					E('td', { 'class': 'td', 'data-title': _('Members') }, memberCell),
-					E('td', { 'class': 'td', 'data-title': _('Static & Node Sets') }, summaryCell),
+					E('td', { 'class': 'td', 'data-title': _('Member Sources') }, summaryCell),
 					E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 						E('button', {
 							'type': 'button',
@@ -3294,6 +3611,7 @@ function renderWorkspace(opts) {
 				typeSuggestions: snippets.OUTBOUND_TYPES,
 				snippets: snippets.OUTBOUND_SNIPPETS,
 				tagPlaceholder: _('Enter unique outbound tag'),
+				uniqueTag: true,
 				initialError: initialError
 			});
 		}
@@ -3307,18 +3625,19 @@ function renderWorkspace(opts) {
 		]);
 
 		var outHeadRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+			E('th', { 'class': 'th' }, _('Order')),
 			E('th', { 'class': 'th' }, _('Enabled')),
 			E('th', { 'class': 'th' }, _('Tag')),
 			E('th', { 'class': 'th' }, _('Type')),
 			E('th', { 'class': 'th' }, _('Summary')),
-			E('th', { 'class': 'th' }, _('Remark')),
+			E('th', { 'class': 'th' }, _('Used By Groups')),
 			E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
 		]);
 		var outRows = [];
 
 		if (draft.outbounds.length === 0) {
 			outRows.push(E('tr', { 'class': 'tr placeholder' }, [
-				E('td', { 'class': 'td center', 'colspan': '6' }, E('em', {}, _('No standalone outbounds defined.')))
+				E('td', { 'class': 'td center', 'colspan': '7' }, E('em', {}, _('No standalone outbounds defined.')))
 			]));
 		} else {
 			draft.outbounds.forEach(function(o, idx) {
@@ -3338,12 +3657,24 @@ function renderWorkspace(opts) {
 					}
 				});
 
+				var tagCell = [ E('code', {}, o.tag || '-') ];
+				if (o.remark) {
+					tagCell.push(E('br'));
+					tagCell.push(E('small', {}, o.remark));
+				}
+
+				var outUsedBy = getGroupsUsingStandalone(o);
+				var outUsedByCell = renderUsedByCell(outUsedBy, function() {
+					openStandaloneGroupsModal(o, outUsedBy);
+				});
+
 				outRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
+					renderOrderCell(draft.outbounds, idx),
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
-					E('td', { 'class': 'td', 'data-title': _('Tag') }, E('code', {}, o.tag || '-')),
+					E('td', { 'class': 'td', 'data-title': _('Tag') }, tagCell),
 					E('td', { 'class': 'td', 'data-title': _('Type') }, o.type || '-'),
 					E('td', { 'class': 'td', 'data-title': _('Summary') }, snippets.summarizeOutbound(o)),
-					E('td', { 'class': 'td', 'data-title': _('Remark') }, o.remark || '-'),
+					E('td', { 'class': 'td', 'data-title': _('Used By Groups') }, outUsedByCell),
 					E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
 						E('button', {
 							'type': 'button',
@@ -3359,8 +3690,51 @@ function renderWorkspace(opts) {
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-negative',
 							'click': function() {
-								confirmDeleteRow(_('Delete Outbound'), o.tag || o.id, function() {
+								var otag = typeof o.tag === 'string' ? o.tag.trim() : '';
+								var explicitGroups = otag
+									? draft.outbound_groups.filter(function(g) {
+										return Array.isArray(g.outbounds) && g.outbounds.some(function(m) {
+											return typeof m === 'string' && m.trim() === otag;
+										});
+									})
+									: [];
+								var selectedGroups = o.id
+									? draft.outbound_groups.filter(function(g) {
+										return Array.isArray(g.standalone_proxies) && g.standalone_proxies.indexOf(o.id) >= 0;
+									})
+									: [];
+								var explicitNames = explicitGroups.map(function(g) { return g.tag || g.id; }).join(', ');
+								var selectedNames = selectedGroups.map(function(g) { return g.tag || g.id; }).join(', ');
+								var msg;
+								if (selectedGroups.length > 0 && explicitGroups.length > 0) {
+									msg = _('Remove "%s"? It will be unlinked from Standalone Outbounds of %s, and is still referenced in Explicit Outbounds of %s.').format(
+										o.tag || o.id,
+										selectedNames,
+										explicitNames
+									);
+								} else if (selectedGroups.length > 0) {
+									msg = _('Remove "%s"? It will also be unlinked from outbound group(s): %s.').format(
+										o.tag || o.id,
+										selectedNames
+									);
+								} else if (explicitGroups.length > 0) {
+									msg = _('Remove "%s"? It is still referenced in Explicit Outbounds of outbound group(s): %s.').format(
+										o.tag || o.id,
+										explicitNames
+									);
+								} else {
+									msg = _('Remove "%s" from the Composer draft?').format(o.tag || o.id);
+								}
+								nimbusApi.confirmAction(_('Delete Outbound'), msg).then(function(yes) {
+									if (!yes)
+										return;
 									draft.outbounds.splice(idx, 1);
+									if (o.id) {
+										draft.outbound_groups.forEach(function(g) {
+											if (Array.isArray(g.standalone_proxies))
+												g.standalone_proxies = g.standalone_proxies.filter(function(ref) { return ref !== o.id; });
+										});
+									}
 									markDirty();
 								});
 							}

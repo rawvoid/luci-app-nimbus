@@ -641,10 +641,10 @@ check(missing_comp_res.ok === false && missing_comp_res.code == common.ERR_NOT_F
 let q_all = cc.query_nodes(uci_comp, { composer_file: composer_file, profiles_dir: profiles_dir });
 check(q_all.ok === true && length(q_all.nodes) == 4 &&
 	q_all.per_set_counts.ns_a_all == 2 && q_all.per_set_counts.ns_a_hk == 1 && q_all.per_set_counts.ns_b_all == 2 &&
-	q_all.per_group_counts?.grp_proxy?.static == 3 && q_all.per_group_counts?.grp_proxy?.nodes == 4 &&
+	q_all.per_group_counts?.grp_proxy?.explicit == 3 && q_all.per_group_counts?.grp_proxy?.nodes == 4 &&
 	q_all.per_group_counts?.grp_proxy?.total == 7 &&
-	q_all.per_group_counts?.grp_hk?.static == 0 && q_all.per_group_counts?.grp_hk?.nodes == 1 &&
-	q_all.per_group_counts?.grp_auto?.static == 0 && q_all.per_group_counts?.grp_auto?.nodes == 4,
+	q_all.per_group_counts?.grp_hk?.explicit == 0 && q_all.per_group_counts?.grp_hk?.nodes == 1 &&
+	q_all.per_group_counts?.grp_auto?.explicit == 0 && q_all.per_group_counts?.grp_auto?.nodes == 4,
 	'query_nodes returns deduplicated extracted nodes, per_set_counts, and per_group_counts across overlapping node sets');
 let q_one = cc.query_nodes(uci_comp, {
 	composer_file: composer_file,
@@ -676,6 +676,7 @@ let imp_res = cc.import_from_singbox(full_build.config);
 check(imp_res.ok === true &&
 	length(imp_res.composer.inbounds) == 1 &&
 	length(imp_res.composer.outbound_groups) == 3 &&
+	length(imp_res.composer.outbound_groups[0].standalone_proxies) == 0 &&
 	!exists(imp_res.composer.outbound_groups[0], 'fallback_outbound') &&
 	length(imp_res.composer.outbounds) == 5 &&
 	!exists(imp_res.composer.override, 'log') &&
@@ -1318,6 +1319,181 @@ check(q_missing_file.ok === false && q_missing_file.code == common.ERR_NOT_FOUND
 let sum_empty_grp = cc.summarize_composer(uci_comp, { composer: empty_grp_comp, profiles_dir: profiles_dir });
 check(sum_empty_grp.initialized === true && sum_empty_grp.node_sets == 5 && sum_empty_grp.extracted_nodes == 4,
 	'summarize_composer preserves accurate extracted_nodes count when compose fails on empty group');
+
+// 9. standalone_proxies normalization, ordering, selected IDs, filtering, deduplication, and real sing-box check
+check(type(empty_norm.composer.outbound_groups[0].standalone_proxies) == 'array' &&
+	length(empty_norm.composer.outbound_groups[0].standalone_proxies) == 0 &&
+	type(preset_norm.composer.outbound_groups[0].standalone_proxies) == 'array' &&
+	length(preset_norm.composer.outbound_groups[0].standalone_proxies) == 0 &&
+	type(preset_norm.composer.outbound_groups[1].standalone_proxies) == 'array' &&
+	length(preset_norm.composer.outbound_groups[1].standalone_proxies) == 0,
+	'presets default standalone_proxies to empty array');
+
+let bad_sp_type = cc.normalize_composer({
+	outbound_groups: [
+		{ id: 'grp_bad', enabled: true, type: 'selector', tag: 'Bad', standalone_proxies: true }
+	]
+});
+check(bad_sp_type.ok === false && bad_sp_type.code == common.ERR_VALIDATE_FAILED,
+	'normalize_composer rejects non-array standalone_proxies');
+
+let norm_sp_star = cc.normalize_composer({
+	outbound_groups: [
+		{ id: 'grp_star', enabled: true, type: 'selector', tag: 'Star', standalone_proxies: [ 'out_1', ' * ', 'out_2' ] },
+		{ id: 'grp_dedup', enabled: true, type: 'selector', tag: 'Dedup', standalone_proxies: [ ' out_1 ', '', 'out_1', 'out_2' ] }
+	]
+});
+check(norm_sp_star.ok === true &&
+	join(',', norm_sp_star.composer.outbound_groups[0].standalone_proxies) == '*' &&
+	join(',', norm_sp_star.composer.outbound_groups[1].standalone_proxies) == 'out_1,out_2',
+	'normalize_composer collapses "*" and trims/deduplicates standalone_proxies');
+
+let bad_out_dup = cc.normalize_composer({
+	outbounds: [
+		{ id: 'out_dup', enabled: true, type: 'direct', tag: 'D1' },
+		{ id: 'out_dup', enabled: true, type: 'direct', tag: 'D2' }
+	]
+});
+let bad_out_star = cc.normalize_composer({
+	outbounds: [ { id: '*', enabled: true, type: 'direct', tag: 'D1' } ]
+});
+let bad_out_space = cc.normalize_composer({
+	outbounds: [ { id: 'out bad', enabled: true, type: 'direct', tag: 'D1' } ]
+});
+let bad_out_comma = cc.normalize_composer({
+	outbounds: [ { id: 'out,bad', enabled: true, type: 'direct', tag: 'D1' } ]
+});
+check(bad_out_dup.ok === false && bad_out_dup.code == common.ERR_VALIDATE_FAILED &&
+	bad_out_star.ok === false && bad_out_star.code == common.ERR_VALIDATE_FAILED &&
+	bad_out_space.ok === false && bad_out_space.code == common.ERR_VALIDATE_FAILED &&
+	bad_out_comma.ok === false && bad_out_comma.code == common.ERR_VALIDATE_FAILED,
+	'normalize_composer rejects duplicate, "*", and whitespace/comma outbounds[].id');
+
+let st_proxy_comp = cc.create_standard_preset();
+st_proxy_comp.node_sets = [
+	{ id: 'ns_sub', enabled: true, name: 'Sub', profile_id: 'sub_a', tag_prefix: '', include_regex: '', exclude_regex: '' }
+];
+st_proxy_comp.outbounds = [
+	{ id: 'out_direct', enabled: true, type: 'direct', tag: '🎯 Direct', remark: 'Direct', config: {} },
+	{ id: 'out_vps_1', enabled: true, type: 'shadowsocks', tag: 'VPS-HK', remark: 'Self HK', config: { server: '198.51.100.11', server_port: 8388, method: 'aes-128-gcm', password: 'p1' } },
+	{ id: 'out_vps_off', enabled: false, type: 'shadowsocks', tag: 'VPS-Off', remark: 'Disabled', config: { server: '198.51.100.12', server_port: 8388, method: 'aes-128-gcm', password: 'p2' } },
+	{ id: 'out_vps_2', enabled: true, type: 'shadowsocks', tag: 'VPS-JP', remark: 'Self JP', config: { server: '198.51.100.13', server_port: 8388, method: 'aes-128-gcm', password: 'p3' } }
+];
+st_proxy_comp.outbound_groups = [
+	{
+		id: 'grp_proxy',
+		enabled: true,
+		type: 'selector',
+		tag: '🚀 Proxy',
+		remark: '',
+		outbounds: [ '⚡ Auto', 'VPS-JP', '🎯 Direct' ],
+		standalone_proxies: [ '*' ],
+		node_sets: [ '*' ],
+		config: {}
+	},
+	{
+		id: 'grp_auto',
+		enabled: true,
+		type: 'urltest',
+		tag: '⚡ Auto',
+		remark: '',
+		outbounds: [],
+		standalone_proxies: [ '*' ],
+		node_sets: [],
+		config: { url: 'https://www.gstatic.com/generate_204', interval: '5m' }
+	},
+	{
+		id: 'grp_selected',
+		enabled: true,
+		type: 'selector',
+		tag: '🎯 Selected-VPS',
+		remark: '',
+		outbounds: [],
+		standalone_proxies: [ 'out_vps_2', 'out_vps_1', 'out_vps_off', 'out_direct', 'out_missing' ],
+		node_sets: [],
+		config: {}
+	},
+	{
+		id: 'grp_sel_dedup',
+		enabled: true,
+		type: 'selector',
+		tag: '🎯 Selected-Dedup',
+		remark: '',
+		outbounds: [ 'VPS-HK' ],
+		standalone_proxies: [ 'out_vps_1', 'out_vps_2' ],
+		node_sets: [],
+		config: {}
+	}
+];
+let st_proxy_sub = [
+	{ type: 'shadowsocks', tag: ' Sub-SG ', server: '198.51.100.20', server_port: 8388, method: 'aes-128-gcm', password: 'ps' }
+];
+let st_proxy_build = cb.build_config({
+	uci: make_composer_uci('main_comp'),
+	compose_from_composer: true,
+	composer: st_proxy_comp,
+	override_profile_docs: { sub_a: st_proxy_sub },
+	profiles_dir: profiles_dir,
+	composers_dir: composers_dir,
+	bin_path: singbox_bin,
+	check_dir: check_dir,
+	validate_only: true
+});
+let st_proxy_groups = st_proxy_build.composed_config?.outbounds || [];
+let st_proxy_warnings = st_proxy_build.context?.warnings || [];
+check(st_proxy_build.ok === true &&
+	join(',', st_proxy_groups[0]?.outbounds || []) == '⚡ Auto,VPS-JP,🎯 Direct,VPS-HK, Sub-SG ' &&
+	join(',', st_proxy_groups[1]?.outbounds || []) == 'VPS-HK,VPS-JP' &&
+	join(',', st_proxy_groups[2]?.outbounds || []) == 'VPS-JP,VPS-HK' &&
+	join(',', st_proxy_groups[3]?.outbounds || []) == 'VPS-HK,VPS-JP' &&
+	length(filter(st_proxy_warnings, (w) => index(w, 'out_missing') >= 0)) == 1 &&
+	length(filter(st_proxy_warnings, (w) => index(w, 'non-proxy') >= 0 && index(w, '🎯 Direct') >= 0)) == 1 &&
+	length(filter(st_proxy_warnings, (w) => index(w, 'VPS-Off') >= 0)) == 0,
+	'standalone_proxies supports "*" and selected IDs (preserving selected order and deduplicating explicit tags), skips disabled silently, warns on unknown/non-proxy refs, preserves whitespace in subscription tags, and passes real sing-box check');
+
+let st_proxy_q = cc.query_nodes(uci_comp, {
+	composer: st_proxy_comp,
+	override_profile_docs: { sub_a: st_proxy_sub }
+});
+check(st_proxy_q.ok === true &&
+	st_proxy_q.per_group_counts?.grp_proxy?.explicit == 3 &&
+	st_proxy_q.per_group_counts?.grp_proxy?.nodes == 2 &&
+	st_proxy_q.per_group_counts?.grp_proxy?.total == 5 &&
+	st_proxy_q.per_group_counts?.grp_auto?.explicit == 0 &&
+	st_proxy_q.per_group_counts?.grp_auto?.nodes == 2 &&
+	st_proxy_q.per_group_counts?.grp_auto?.total == 2 &&
+	st_proxy_q.per_group_counts?.grp_selected?.explicit == 0 &&
+	st_proxy_q.per_group_counts?.grp_selected?.nodes == 2 &&
+	st_proxy_q.per_group_counts?.grp_selected?.total == 2 &&
+	st_proxy_q.per_group_counts?.grp_sel_dedup?.explicit == 1 &&
+	st_proxy_q.per_group_counts?.grp_sel_dedup?.nodes == 1 &&
+	st_proxy_q.per_group_counts?.grp_sel_dedup?.total == 2,
+	'query_nodes per_group_counts matches compose() for wildcard and selected standalone_proxies');
+
+let st_empty_comp = cc.create_empty_composer();
+st_empty_comp.outbounds = [
+	{ id: 'out_direct', enabled: true, type: 'direct', tag: '🎯 Direct', remark: 'Direct', config: {} },
+	{ id: 'out_off', enabled: false, type: 'shadowsocks', tag: 'VPS-Off', remark: 'Disabled', config: { server: '198.51.100.12', server_port: 8388, method: 'aes-128-gcm', password: 'p2' } }
+];
+st_empty_comp.outbound_groups = [
+	{ id: 'grp_empty_st', enabled: true, type: 'urltest', tag: 'Standalone-Only', remark: '', outbounds: [], standalone_proxies: [ '*' ], node_sets: [], config: {} }
+];
+let st_empty_res = cc.compose(uci_comp, { composer: st_empty_comp, profiles_dir: profiles_dir });
+check(st_empty_res.ok === false && st_empty_res.code == common.ERR_VALIDATE_FAILED &&
+	index(st_empty_res.error || '', 'Standalone-Only') >= 0 &&
+	index(st_empty_res.error || '', '0 members') >= 0,
+	'standalone_proxies ["*"] with only direct and disabled outbounds resolves to 0 members and fails validation');
+
+let st_disabled_sel_comp = cc.create_empty_composer();
+st_disabled_sel_comp.outbounds = st_empty_comp.outbounds;
+st_disabled_sel_comp.outbound_groups = [
+	{ id: 'grp_dis_sel', enabled: true, type: 'selector', tag: 'Disabled-Only', remark: '', outbounds: [], standalone_proxies: [ 'out_off' ], node_sets: [], config: {} }
+];
+let st_disabled_sel_res = cc.compose(uci_comp, { composer: st_disabled_sel_comp, profiles_dir: profiles_dir });
+check(st_disabled_sel_res.ok === false && st_disabled_sel_res.code == common.ERR_VALIDATE_FAILED &&
+	index(st_disabled_sel_res.error || '', 'Disabled-Only') >= 0 &&
+	index(st_disabled_sel_res.error || '', '0 members') >= 0,
+	'standalone_proxies referencing only a disabled outbound resolves to 0 members and fails validation');
 
 // Verify all fixture files remained strictly read-only
 for (let name in fixture_names) {

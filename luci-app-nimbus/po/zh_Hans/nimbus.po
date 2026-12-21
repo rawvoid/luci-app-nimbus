@@ -334,9 +334,6 @@ msgstr "删除节点集"
 msgid "Subscription Node Sets"
 msgstr "订阅节点集"
 
-msgid "Node Sets"
-msgstr "节点集"
-
 msgid "Enter node set name"
 msgstr "输入节点集名称"
 
@@ -496,17 +493,53 @@ msgstr "+ 选择已有 Tag"
 msgid "No node sets defined yet. Add one in the Subscription Node Sets section."
 msgstr "尚未定义节点集，请先在“订阅节点集”分区添加。"
 
-msgid "Include all enabled node sets (*)"
-msgstr "包含全部已启用节点集 (*)"
+msgid "Outbound Groups"
+msgstr "出站组"
+
+msgid "All enabled"
+msgstr "全部已启用"
+
+msgid "All enabled (%d nodes)"
+msgstr "全部已启用 (%d 个节点)"
+
+msgid "Selected node sets"
+msgstr "选定节点集"
+
+msgid "Do not include"
+msgstr "不引入"
+
+msgid "Selected Node Sets"
+msgstr "选定节点集"
+
+msgid "All proxy nodes (%d)"
+msgstr "全部代理节点 (%d 个)"
+
+msgid "Selected proxy nodes"
+msgstr "选定代理节点"
+
+msgid "Selected Proxy Nodes"
+msgstr "选定代理节点"
+
+msgid "No standalone proxy nodes defined yet. Add one in the Standalone Outbounds section."
+msgstr "尚未定义独立代理节点，请先在“独立出站”分区添加。"
+
+msgid "Invalid or non-proxy standalone outbound reference(s) will be removed on save: %s"
+msgstr "保存时将自动清理以下已失效或非代理类型的独立出站引用: %s"
+
+msgid "Dynamically include proxy nodes from Standalone Outbounds (excludes direct/block/dns; disabled entries are skipped)."
+msgstr "从“独立出站”动态引入代理节点（自动排除 direct/block/dns，禁用项自动跳过）。"
+
+msgid "Dynamically include nodes from Subscription Node Sets (disabled sets are skipped)."
+msgstr "从“订阅节点集”动态引入节点（禁用项自动跳过）。"
 
 msgid "%d nodes"
 msgstr "%d 个节点"
 
-msgid "%d static"
-msgstr "%d 个静态"
+msgid "%d explicit"
+msgstr "%d 个指定"
 
-msgid "%d static · %d nodes"
-msgstr "%d 静态 · %d 节点"
+msgid "%d explicit · %d nodes"
+msgstr "%d 指定 · %d 节点"
 
 msgid "Click to inspect matched nodes"
 msgstr "点击查看匹配节点"
@@ -538,11 +571,11 @@ msgstr "Tag"
 msgid "Remark"
 msgstr "备注"
 
-msgid "Static Outbounds"
-msgstr "静态出站"
+msgid "Explicit Outbounds"
+msgstr "指定出站"
 
-msgid "Included before matched subscription nodes."
-msgstr "排在匹配到的订阅节点之前。"
+msgid "Placed first in exact order (sub-groups, direct, or any pinned/custom outbound tag)."
+msgstr "按顺序排在最前，用于添加子出站组、direct 或置顶/自定义出站 Tag。"
 
 msgid "Config JSON"
 msgstr "配置 JSON"
@@ -586,17 +619,50 @@ msgstr "顺序"
 msgid "Members"
 msgstr "成员数"
 
-msgid "Static & Node Sets"
-msgstr "静态出站与节点集"
+msgid "Member Sources"
+msgstr "成员来源"
 
-msgid "Static: %s"
-msgstr "静态: %s"
+msgid "Explicit: %s"
+msgstr "指定: %s"
+
+msgid "Standalone: %s"
+msgstr "独立出站: %s"
+
+msgid "* All proxies"
+msgstr "* 全部代理"
+
+msgid "Explicit Outbound"
+msgstr "指定出站"
+
+msgid "Selected Proxy"
+msgstr "选定代理"
 
 msgid "* All enabled"
 msgstr "* 全部已启用"
 
 msgid "Node Sets: %s"
 msgstr "节点集: %s"
+
+msgid "Groups Using Outbound: %s"
+msgstr "引用出站的出站组: %s"
+
+msgid "This standalone outbound is currently disabled, so it is not injected into these outbound groups."
+msgstr "当前独立出站已禁用，不会被注入到以下出站组。"
+
+msgid "This standalone outbound is currently disabled. Remove it from Explicit Outbounds or re-enable it to avoid sing-box validation errors."
+msgstr "当前独立出站已禁用。请将其从指定出站中移除或重新启用，否则会导致 sing-box 配置校验失败。"
+
+msgid "This standalone outbound is not a proxy node, so it is skipped by Standalone Outbounds selections."
+msgstr "当前独立出站不是代理节点，将被出站组的“独立出站”选定引用自动跳过。"
+
+msgid "Non-proxy"
+msgstr "非代理"
+
+msgid "Remove \"%s\"? It is still referenced in Explicit Outbounds of outbound group(s): %s."
+msgstr "确认移除 \"%s\" 吗？它仍在以下出站组的指定出站中被引用：%s。"
+
+msgid "Remove \"%s\"? It will be unlinked from Standalone Outbounds of %s, and is still referenced in Explicit Outbounds of %s."
+msgstr "确认移除 \"%s\" 吗？它将从 %s 的独立出站引用中取消关联，但仍在 %s 的指定出站中被引用。"
 
 msgid "Edit"
 msgstr "编辑"

@@ -329,9 +329,6 @@ msgstr ""
 msgid "Subscription Node Sets"
 msgstr ""
 
-msgid "Node Sets"
-msgstr ""
-
 msgid "Enter node set name"
 msgstr ""
 
@@ -491,16 +488,52 @@ msgstr ""
 msgid "No node sets defined yet. Add one in the Subscription Node Sets section."
 msgstr ""
 
-msgid "Include all enabled node sets (*)"
+msgid "Outbound Groups"
+msgstr ""
+
+msgid "All enabled"
+msgstr ""
+
+msgid "All enabled (%d nodes)"
+msgstr ""
+
+msgid "Selected node sets"
+msgstr ""
+
+msgid "Do not include"
+msgstr ""
+
+msgid "Selected Node Sets"
+msgstr ""
+
+msgid "All proxy nodes (%d)"
+msgstr ""
+
+msgid "Selected proxy nodes"
+msgstr ""
+
+msgid "Selected Proxy Nodes"
+msgstr ""
+
+msgid "No standalone proxy nodes defined yet. Add one in the Standalone Outbounds section."
+msgstr ""
+
+msgid "Invalid or non-proxy standalone outbound reference(s) will be removed on save: %s"
+msgstr ""
+
+msgid "Dynamically include proxy nodes from Standalone Outbounds (excludes direct/block/dns; disabled entries are skipped)."
+msgstr ""
+
+msgid "Dynamically include nodes from Subscription Node Sets (disabled sets are skipped)."
 msgstr ""
 
 msgid "%d nodes"
 msgstr ""
 
-msgid "%d static"
+msgid "%d explicit"
 msgstr ""
 
-msgid "%d static · %d nodes"
+msgid "%d explicit · %d nodes"
 msgstr ""
 
 msgid "Click to inspect matched nodes"
@@ -533,10 +566,10 @@ msgstr ""
 msgid "Remark"
 msgstr ""
 
-msgid "Static Outbounds"
+msgid "Explicit Outbounds"
 msgstr ""
 
-msgid "Included before matched subscription nodes."
+msgid "Placed first in exact order (sub-groups, direct, or any pinned/custom outbound tag)."
 msgstr ""
 
 msgid "Config JSON"
@@ -581,16 +614,49 @@ msgstr ""
 msgid "Members"
 msgstr ""
 
-msgid "Static & Node Sets"
+msgid "Member Sources"
 msgstr ""
 
-msgid "Static: %s"
+msgid "Explicit: %s"
+msgstr ""
+
+msgid "Standalone: %s"
+msgstr ""
+
+msgid "* All proxies"
+msgstr ""
+
+msgid "Explicit Outbound"
+msgstr ""
+
+msgid "Selected Proxy"
 msgstr ""
 
 msgid "* All enabled"
 msgstr ""
 
 msgid "Node Sets: %s"
+msgstr ""
+
+msgid "Groups Using Outbound: %s"
+msgstr ""
+
+msgid "This standalone outbound is currently disabled, so it is not injected into these outbound groups."
+msgstr ""
+
+msgid "This standalone outbound is currently disabled. Remove it from Explicit Outbounds or re-enable it to avoid sing-box validation errors."
+msgstr ""
+
+msgid "This standalone outbound is not a proxy node, so it is skipped by Standalone Outbounds selections."
+msgstr ""
+
+msgid "Non-proxy"
+msgstr ""
+
+msgid "Remove \"%s\"? It is still referenced in Explicit Outbounds of outbound group(s): %s."
+msgstr ""
+
+msgid "Remove \"%s\"? It will be unlinked from Standalone Outbounds of %s, and is still referenced in Explicit Outbounds of %s."
 msgstr ""
 
 msgid "Edit"

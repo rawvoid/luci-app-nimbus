@@ -1021,6 +1021,7 @@ function createBlankPreset() {
 				tag: DEFAULT_PROXY_TAG,
 				remark: 'Main Proxy',
 				outbounds: [ DEFAULT_DIRECT_TAG ],
+				standalone_proxies: [],
 				node_sets: [ '*' ],
 				config: {}
 			}
@@ -1087,6 +1088,7 @@ function createStandardPreset() {
 				tag: DEFAULT_PROXY_TAG,
 				remark: 'Manual Select',
 				outbounds: [ DEFAULT_AUTO_TAG, DEFAULT_DIRECT_TAG ],
+				standalone_proxies: [],
 				node_sets: [ '*' ],
 				config: {
 					interrupt_exist_connections: true
@@ -1099,6 +1101,7 @@ function createStandardPreset() {
 				tag: DEFAULT_AUTO_TAG,
 				remark: 'Auto Best',
 				outbounds: [],
+				standalone_proxies: [],
 				node_sets: [ '*' ],
 				config: {
 					url: 'https://www.gstatic.com/generate_204',

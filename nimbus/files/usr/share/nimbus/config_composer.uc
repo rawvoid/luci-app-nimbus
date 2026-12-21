@@ -80,6 +80,7 @@ function create_empty_composer() {
 				tag: DEFAULT_PROXY_TAG,
 				remark: 'Main Proxy',
 				outbounds: [ DEFAULT_DIRECT_TAG ],
+				standalone_proxies: [],
 				node_sets: [ '*' ],
 				config: {}
 			}
@@ -146,6 +147,7 @@ function create_standard_preset() {
 				tag: DEFAULT_PROXY_TAG,
 				remark: 'Manual Select',
 				outbounds: [ DEFAULT_AUTO_TAG, DEFAULT_DIRECT_TAG ],
+				standalone_proxies: [],
 				node_sets: [ '*' ],
 				config: {
 					interrupt_exist_connections: true
@@ -158,6 +160,7 @@ function create_standard_preset() {
 				tag: DEFAULT_AUTO_TAG,
 				remark: 'Auto Best',
 				outbounds: [],
+				standalone_proxies: [],
 				node_sets: [ '*' ],
 				config: {
 					url: 'https://www.gstatic.com/generate_204',
@@ -427,6 +430,26 @@ function parse_str_array(val, fallback, label) {
 	return { ok: true, value: out };
 }
 
+function normalize_ref_list(val, label) {
+	let raw_r = parse_str_array(val, [], label);
+	if (!raw_r.ok)
+		return raw_r;
+	let out = [];
+	let seen = {};
+	for (let ref in raw_r.value) {
+		let r = trim(ref);
+		if (length(r) == 0)
+			continue;
+		if (r == '*')
+			return { ok: true, value: [ '*' ] };
+		if (!exists(seen, r)) {
+			seen[r] = true;
+			push(out, r);
+		}
+	}
+	return { ok: true, value: out };
+}
+
 function pick_str(primary, secondary, fallback) {
 	if (primary != null && primary !== '')
 		return primary;
@@ -690,28 +713,15 @@ function normalize_composer(raw) {
 			if (!st_out.ok)
 				return st_out;
 
-			let ns_refs_r = parse_str_array(g_raw.node_sets, [], sprintf('composer.outbound_groups[%d].node_sets', i));
+			let sp_refs_r = normalize_ref_list(g_raw.standalone_proxies,
+				sprintf('composer.outbound_groups[%d].standalone_proxies', i));
+			if (!sp_refs_r.ok)
+				return sp_refs_r;
+
+			let ns_refs_r = normalize_ref_list(g_raw.node_sets,
+				sprintf('composer.outbound_groups[%d].node_sets', i));
 			if (!ns_refs_r.ok)
 				return ns_refs_r;
-
-			let norm_g_ns = [];
-			let seen_g_ns = {};
-			let has_star = false;
-			for (let ref in ns_refs_r.value) {
-				let r = trim(ref);
-				if (length(r) == 0)
-					continue;
-				if (r == '*') {
-					has_star = true;
-					break;
-				}
-				if (!exists(seen_g_ns, r)) {
-					seen_g_ns[r] = true;
-					push(norm_g_ns, r);
-				}
-			}
-			if (has_star)
-				norm_g_ns = [ '*' ];
 
 			push(norm_groups, {
 				id: base.item.id,
@@ -720,7 +730,8 @@ function normalize_composer(raw) {
 				tag: base.item.tag,
 				remark: base.item.remark,
 				outbounds: st_out.value,
-				node_sets: norm_g_ns,
+				standalone_proxies: sp_refs_r.value,
+				node_sets: ns_refs_r.value,
 				config: base.item.config
 			});
 		}
@@ -728,6 +739,7 @@ function normalize_composer(raw) {
 
 	// outbounds
 	let norm_outbounds = [];
+	let seen_out_ids = {};
 	if (exists(raw, 'outbounds') && raw.outbounds != null) {
 		if (type(raw.outbounds) != 'array')
 			return fail(common.ERR_VALIDATE_FAILED, 'composer.outbounds must be an array');
@@ -735,6 +747,13 @@ function normalize_composer(raw) {
 			let res = normalize_typed_item(raw.outbounds[i], i, 'out', { label: 'composer.outbounds' });
 			if (!res.ok)
 				return res;
+			if (res.item.id == '*')
+				return fail(common.ERR_VALIDATE_FAILED, sprintf('outbounds[%d].id cannot be "*"', i));
+			if (match(res.item.id, /[ \t\r\n,]/))
+				return fail(common.ERR_VALIDATE_FAILED, sprintf('outbounds[%d].id cannot contain whitespace or commas', i));
+			if (exists(seen_out_ids, res.item.id))
+				return fail(common.ERR_VALIDATE_FAILED, sprintf('duplicate outbounds id "%s"', res.item.id));
+			seen_out_ids[res.item.id] = true;
 			push(norm_outbounds, res.item);
 		}
 	}
@@ -1448,6 +1467,96 @@ function extract_composer_node_sets(uci_cfg, comp, options) {
 	};
 }
 
+function is_standalone_proxy_type(o) {
+	return (type(o) == 'object' &&
+		type(o.type) == 'string' && length(trim(o.type)) > 0 &&
+		type(o.tag) == 'string' && length(trim(o.tag)) > 0 &&
+		index(DEFAULT_EXCLUDE_TYPES, trim(o.type)) < 0);
+}
+
+function is_standalone_proxy(o) {
+	return (type(o) == 'object' && o.enabled === true && is_standalone_proxy_type(o));
+}
+
+function resolve_group_members(g, comp, extracted, warnings) {
+	let members = [];
+	let seen = {};
+	let explicit_cnt = 0;
+	let node_cnt = 0;
+
+	let add_member = (tag, is_explicit) => {
+		if (type(tag) != 'string' || length(trim(tag)) == 0 || exists(seen, tag))
+			return;
+		seen[tag] = true;
+		push(members, tag);
+		if (is_explicit)
+			explicit_cnt++;
+		else
+			node_cnt++;
+	};
+
+	for (let m in (g.outbounds || []))
+		add_member(m, true);
+
+	let sp_refs = g.standalone_proxies || [];
+	if (index(sp_refs, '*') >= 0) {
+		for (let o in (comp.outbounds || [])) {
+			if (is_standalone_proxy(o))
+				add_member(o.tag, false);
+		}
+	} else if (length(sp_refs) > 0) {
+		let out_lookup = {};
+		for (let o in (comp.outbounds || []))
+			out_lookup[o.id] = o;
+		for (let out_id in sp_refs) {
+			if (!exists(out_lookup, out_id)) {
+				if (type(warnings) == 'array')
+					push(warnings, sprintf('outbound group "%s" references unknown standalone outbound "%s"', g.tag, out_id));
+				continue;
+			}
+			let o = out_lookup[out_id];
+			if (!o.enabled)
+				continue;
+			if (!is_standalone_proxy_type(o)) {
+				if (type(warnings) == 'array')
+					push(warnings, sprintf('outbound group "%s" skipped non-proxy standalone outbound "%s" (%s)',
+						g.tag, o.tag || out_id, o.type || 'unknown'));
+				continue;
+			}
+			add_member(o.tag, false);
+		}
+	}
+
+	let target_set_ids = [];
+	if (index(g.node_sets || [], '*') >= 0) {
+		target_set_ids = extracted.enabled_set_ids;
+	} else {
+		for (let ns_id in (g.node_sets || [])) {
+			if (!exists(extracted.node_set_lookup, ns_id)) {
+				if (type(warnings) == 'array')
+					push(warnings, sprintf('outbound group "%s" references unknown node set "%s"', g.tag, ns_id));
+				continue;
+			}
+			if (exists(extracted.per_set_nodes, ns_id))
+				push(target_set_ids, ns_id);
+		}
+	}
+
+	for (let ns_id in target_set_ids) {
+		for (let meta in (extracted.per_set_nodes[ns_id] || []))
+			add_member(meta.tag, false);
+	}
+
+	return {
+		members: members,
+		counts: {
+			explicit: explicit_cnt,
+			nodes: node_cnt,
+			total: explicit_cnt + node_cnt
+		}
+	};
+}
+
 function compose(uci_cfg, opts) {
 	let options = opts || {};
 	let norm = load_normalized_composer(uci_cfg, options);
@@ -1461,8 +1570,6 @@ function compose(uci_cfg, opts) {
 
 	let warnings = [ ...extracted.warnings ];
 	let enabled_set_ids = extracted.enabled_set_ids;
-	let node_set_lookup = extracted.node_set_lookup;
-	let per_set_nodes = extracted.per_set_nodes;
 	let per_set_counts = extracted.per_set_counts;
 	let all_extracted_nodes = extracted.all_extracted_nodes;
 
@@ -1471,40 +1578,12 @@ function compose(uci_cfg, opts) {
 		if (!g.enabled)
 			continue;
 
-		let members = [];
-		let seen = {};
-		let add_member = (tag) => {
-			if (type(tag) != 'string' || length(trim(tag)) == 0 || exists(seen, tag))
-				return;
-			seen[tag] = true;
-			push(members, tag);
-		};
-
-		for (let m in g.outbounds)
-			add_member(m);
-
-		let target_set_ids = [];
-		if (index(g.node_sets, '*') >= 0) {
-			target_set_ids = enabled_set_ids;
-		} else {
-			for (let ns_id in g.node_sets) {
-				if (!exists(node_set_lookup, ns_id)) {
-					push(warnings, sprintf('outbound group "%s" references unknown node set "%s"', g.tag, ns_id));
-					continue;
-				}
-				if (exists(per_set_nodes, ns_id))
-					push(target_set_ids, ns_id);
-			}
-		}
-
-		for (let ns_id in target_set_ids) {
-			for (let meta in (per_set_nodes[ns_id] || []))
-				add_member(meta.tag);
-		}
+		let resolved = resolve_group_members(g, comp, extracted, warnings);
+		let members = resolved.members;
 
 		if (length(members) == 0) {
 			return fail(common.ERR_VALIDATE_FAILED,
-				sprintf('outbound group "%s" resolved to 0 members; add a matching node set, add a static outbound, or disable this group', g.tag),
+				sprintf('outbound group "%s" resolved to 0 members; select standalone proxies, attach a matching node set, add an explicit outbound, or disable this group', g.tag),
 				{ warnings: warnings, extracted_nodes: length(all_extracted_nodes) });
 		}
 
@@ -1723,31 +1802,8 @@ function query_nodes(uci_cfg, opts) {
 	}
 
 	let per_group_counts = {};
-	for (let g in comp.outbound_groups) {
-		let seen_g = {};
-		let static_cnt = 0;
-		for (let m in g.outbounds) {
-			if (type(m) == 'string' && length(trim(m)) > 0 && !exists(seen_g, m)) {
-				seen_g[m] = true;
-				static_cnt++;
-			}
-		}
-		let sub_cnt = 0;
-		let g_targets = (index(g.node_sets, '*') >= 0) ? extracted.enabled_set_ids : g.node_sets;
-		for (let ns_id in g_targets) {
-			for (let m in (extracted.per_set_nodes[ns_id] || [])) {
-				if (!exists(seen_g, m.tag)) {
-					seen_g[m.tag] = true;
-					sub_cnt++;
-				}
-			}
-		}
-		per_group_counts[g.id] = {
-			static: static_cnt,
-			nodes: sub_cnt,
-			total: static_cnt + sub_cnt
-		};
-	}
+	for (let g in comp.outbound_groups)
+		per_group_counts[g.id] = resolve_group_members(g, comp, extracted, null).counts;
 
 	return {
 		ok: true,
@@ -1916,6 +1972,7 @@ function import_from_singbox(raw_cfg) {
 					tag: otag,
 					remark: '',
 					outbounds: members,
+					standalone_proxies: [],
 					node_sets: [],
 					config: cobj
 				});

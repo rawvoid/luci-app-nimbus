@@ -3068,9 +3068,19 @@ const methods = {
 			let st = fs.lstat(cpath);
 			if (st && st.type != 'file')
 				return fail(common.ERR_INVALID_ARG, 'composer path must be a regular file');
-			let loaded = (st && st.type == 'file') ? cc.read_composer(cpath) : null;
-			let exists_flag = (loaded != null);
-			let comp = exists_flag ? loaded : cc.create_empty_composer();
+			let exists_flag = (st != null);
+			let comp = null;
+			if (exists_flag) {
+				let raw = common.read_json(cpath);
+				if (raw == null)
+					return fail(common.ERR_VALIDATE_FAILED, sprintf('failed to parse composer configuration: %s', resolved.section.filename));
+				let norm = cc.normalize_composer(raw);
+				if (!norm.ok)
+					return norm;
+				comp = norm.composer;
+			} else {
+				comp = cc.create_empty_composer();
+			}
 			let plist = pu.list_profiles(uci_cfg, {
 				uci_confdir: cfg.uci_confdir,
 				uci_savedir: cfg.uci_savedir,

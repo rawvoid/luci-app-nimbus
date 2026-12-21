@@ -436,8 +436,8 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
      - `strip_fields`（array，默认 `["domain_resolver", "routing_mark"]`）
      - `node_override`（object，通过 RFC 7396 Merge Patch 合并至该节点集每个提取节点）
    - **`inbounds`**：数组，每项为最小信封 `{ id, enabled, type, tag, remark, config }`；编译为 `{ ...config, type, tag }`。
-   - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], node_sets: [...], config }`（`type` 为 `"selector"` 或 `"urltest"`；`node_sets` 为引用的 `node_sets[].id` 字符串数组，含 `"*"` 时自动包含全部已启用节点集）。
-   - **`outbounds`**：数组，每项为手动出站 `{ id, enabled, type, tag, remark, config }`（如 `direct`、自建节点等）。
+   - **`outbound_groups`**：数组，每项为 `{ id, enabled, type, tag, remark, outbounds: [...], standalone_proxies: [...], node_sets: [...], config }`（`type` 为 `"selector"` 或 `"urltest"`；`standalone_proxies` 为引用的 `outbounds[].id` 字符串数组、默认 `[]`，含 `"*"` 时按 `outbounds` 顺序自动包含全部已启用且 `type` 不在 `["selector", "urltest", "direct", "block", "dns"]` 中的独立代理节点，指定具体 ID 时按顺序引入对应已启用独立代理节点并自动跳过禁用项、忽略并告警非代理类型或失效 ID；`node_sets` 为引用的 `node_sets[].id` 字符串数组，含 `"*"` 时自动包含全部已启用节点集；组成员按 `outbounds`（指定出站）→ `standalone_proxies`（独立出站代理节点）→ `node_sets`（订阅节点集）顺序展开并去重）。
+   - **`outbounds`**：有序数组，每项为独立出站 `{ id, enabled, type, tag, remark, config }`（如 `direct`、自建节点等；`id` 须唯一且不得为 `"*"` 或含空白/逗号）。
    - **`dns`**：对象 `{ final, strategy, extra, servers: [{ id, enabled, type, tag, remark, config }], rules: [{ id, enabled, remark, action, server, config }] }`。遵循新版 `sing-box` 规范：DNS 规则 `action` 对齐标准枚举（`route`、`evaluate`、`respond`、`route-options`、`reject`、`predefined`）。
    - **`rule_sets`**：数组，每项为 `{ id, type, tag, format, remark, config }`（`tag` 须唯一，全部条目直接写入最终配置的 `route.rule_set`）。`type == "inline"` 时省略 `format`；`type == "remote"` 时使用 `http_client`。
    - **`route`**：对象 `{ final, default_domain_resolver, extra, rules: [{ id, enabled, remark, action, outbound, config }] }`。路由规则 `action` 对齐标准枚举（`route`、`route-options`、`bypass`、`reject`、`hijack-dns`、`sniff`、`resolve`）。

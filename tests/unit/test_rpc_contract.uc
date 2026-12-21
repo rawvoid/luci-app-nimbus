@@ -1263,7 +1263,7 @@ check(st_comp.ok === true && st_comp.active_kind == 'composer' && st_comp.active
 let cn_all = call_rpc('composer_nodes', { section_id: cc_main.section_id });
 check(cn_all.ok === true && length(cn_all.nodes) == 3 &&
 	cn_all.per_set_counts.ns_a_all == 3 && cn_all.per_set_counts.ns_a_hk == 1 &&
-	cn_all.per_group_counts?.grp_proxy?.static == 1 && cn_all.per_group_counts?.grp_proxy?.nodes == 3 &&
+	cn_all.per_group_counts?.grp_proxy?.explicit == 1 && cn_all.per_group_counts?.grp_proxy?.nodes == 3 &&
 	cn_all.per_group_counts?.grp_proxy?.total == 4,
 	'composer_nodes extracts deduplicated nodes, per_set_counts, and per_group_counts from enabled node sets of specified composer');
 let cn_one = call_rpc('composer_nodes', { section_id: cc_main.section_id, node_set_ids: 'ns_a_hk' });
@@ -2217,5 +2217,68 @@ check(cg_side_proc.ok === true &&
 	'composer_get uses proc_route_path to detect side topology and flag side_lan_risk');
 rpc_cfg.proc_route_path = null;
 rpc_cfg.ubus_dump = null;
+
+// composer_nodes with standalone_proxies (wildcard and selected) and composer_get fail-fast on corrupt file
+let cn_standalone_draft = {
+	...comp_draft,
+	outbound_groups: [
+		{
+			id: 'grp_proxy',
+			enabled: true,
+			type: 'selector',
+			tag: 'Proxy',
+			outbounds: [ 'direct' ],
+			standalone_proxies: [ '*' ],
+			node_sets: [ '*' ],
+			config: {}
+		},
+		{
+			id: 'grp_sel',
+			enabled: true,
+			type: 'selector',
+			tag: 'Selected',
+			outbounds: [],
+			standalone_proxies: [ 'out_vps', 'out_off' ],
+			node_sets: [],
+			config: {}
+		}
+	],
+	outbounds: [
+		{ id: 'out_direct', enabled: true, type: 'direct', tag: 'direct', config: {} },
+		{ id: 'out_vps', enabled: true, type: 'shadowsocks', tag: 'VPS-1', config: { server: '198.51.100.30', server_port: 8388, method: 'aes-128-gcm', password: 'pw' } },
+		{ id: 'out_vps2', enabled: true, type: 'shadowsocks', tag: 'VPS-2', config: { server: '198.51.100.32', server_port: 8388, method: 'aes-128-gcm', password: 'pw' } },
+		{ id: 'out_off', enabled: false, type: 'shadowsocks', tag: 'VPS-Off', config: { server: '198.51.100.31', server_port: 8388, method: 'aes-128-gcm', password: 'pw' } }
+	]
+};
+let cn_standalone = call_rpc('composer_nodes', { composer_json: sprintf('%.2J', cn_standalone_draft) });
+check(cn_standalone.ok === true &&
+	cn_standalone.per_group_counts?.grp_proxy?.explicit == 1 &&
+	cn_standalone.per_group_counts?.grp_proxy?.nodes == 5 &&
+	cn_standalone.per_group_counts?.grp_proxy?.total == 6 &&
+	cn_standalone.per_group_counts?.grp_sel?.explicit == 0 &&
+	cn_standalone.per_group_counts?.grp_sel?.nodes == 1 &&
+	cn_standalone.per_group_counts?.grp_sel?.total == 1,
+	'composer_nodes includes wildcard and selected standalone_proxies in per_group_counts');
+
+let saved_main_backup = fs.readfile(main_comp_path);
+check(common.atomic_write(main_comp_path, '{corrupt json', 0600), 'write corrupt composer JSON');
+let cg_corrupt = call_rpc('composer_get', { section_id: cc_main.section_id });
+check(cg_corrupt.ok === false && cg_corrupt.code == common.ERR_VALIDATE_FAILED,
+	'composer_get fails fast with E_VALIDATE_FAILED on corrupt existing file instead of returning empty composer');
+check(common.atomic_write(main_comp_path, '{"schema_version":999}', 0600), 'write invalid schema composer JSON');
+let cg_bad_schema = call_rpc('composer_get', { section_id: cc_main.section_id });
+check(cg_bad_schema.ok === false && cg_bad_schema.code == common.ERR_VALIDATE_FAILED,
+	'composer_get fails fast with E_VALIDATE_FAILED on invalid schema file');
+fs.unlink(main_comp_path);
+let cg_missing_file = call_rpc('composer_get', { section_id: cc_main.section_id });
+check(cg_missing_file.ok === true && cg_missing_file.exists === false && cg_missing_file.mtime === null &&
+	length(cg_missing_file.composer?.outbound_groups || []) == 1,
+	'composer_get returns exists=false empty canvas when section exists but file is missing');
+fs.symlink('/etc/hosts', main_comp_path);
+let cg_symlink = call_rpc('composer_get', { section_id: cc_main.section_id });
+check(cg_symlink.ok === false && cg_symlink.code == common.ERR_INVALID_ARG,
+	'composer_get rejects non-regular symlink composer path');
+fs.unlink(main_comp_path);
+check(common.atomic_write(main_comp_path, saved_main_backup, 0600), 'restore valid composer JSON');
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

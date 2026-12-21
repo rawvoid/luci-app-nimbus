@@ -416,7 +416,7 @@
 ```
 
 ### 3.9 `composer_get`（只读）
-读取指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`，并附带全部共享 `config profile` 摘要与当前数据面自动托管的入站信息。
+读取指定 `section_id` 对应的 `/etc/nimbus/composers/<filename>`（文件缺失时返回空画布并标 `exists: false`；若文件已存在但 JSON 损坏或 Schema 校验失败，显式返回 `E_VALIDATE_FAILED`），并附带全部共享 `config profile` 摘要与当前数据面自动托管的入站信息。
 
 - **请求**：`{ "section_id": "main_composer" }`
 - **响应**：
@@ -475,7 +475,7 @@
 - **响应**：`{ "ok": true, "section_id": "main_composer", "name": "Main Composer", "filename": "main_composer.json", "warnings": [] }`
 
 ### 3.11 `composer_nodes`（只读）
-使用后端 `ucode` 正则引擎（POSIX ERE 不区分大小写）解析编排中的 `node_sets` 并返回去重后的提取节点预览列表，不写盘。
+使用后端 `ucode` 正则引擎（POSIX ERE 不区分大小写）解析编排中的 `node_sets` 并返回去重后的提取节点预览列表，不写盘；响应中的 `per_group_counts.<group_id>` 同步按各出站组的完整展开规则汇总 `explicit`（指定出站）与 `nodes`（`standalone_proxies` 独立代理节点与 `node_sets` 提取节点去重合计，因此当引入 `standalone_proxies` 时单组 `nodes` 计数可大于顶层仅含订阅节点的 `nodes` 数组长度）。
 
 - **请求**：
 ```json
@@ -506,7 +506,7 @@
   },
   "per_group_counts": {
     "grp_proxy": {
-      "static": 2,
+      "explicit": 2,
       "nodes": 12,
       "total": 14
     }

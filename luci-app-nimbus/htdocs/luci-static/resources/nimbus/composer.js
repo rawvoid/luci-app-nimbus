@@ -167,10 +167,18 @@ function mergeOverridePatch(target, patch) {
 							break;
 						}
 					}
-					if (idx >= 0)
-						merged[idx] = snippets.deepClone(item);
-					else
+					if (idx >= 0) {
+						var nextItem = snippets.deepClone(item);
+						var prevItem = merged[idx];
+						if (prevItem && typeof prevItem === 'object' &&
+							typeof prevItem.secret === 'string' && prevItem.secret.trim() &&
+							prevItem.secret !== 'change-me' && nextItem.secret === 'change-me') {
+							nextItem.secret = prevItem.secret;
+						}
+						merged[idx] = nextItem;
+					} else {
 						merged.push(snippets.deepClone(item));
+					}
 				} else {
 					merged.push(snippets.deepClone(item));
 				}
@@ -178,6 +186,8 @@ function mergeOverridePatch(target, patch) {
 			out[k] = merged;
 		} else if (typeof pv === 'object' && !Array.isArray(pv)) {
 			out[k] = mergeOverridePatch(tv, pv);
+		} else if (k === 'secret' && pv === 'change-me' && typeof tv === 'string' && tv.trim() && tv !== 'change-me') {
+			out[k] = tv;
 		} else {
 			out[k] = snippets.deepClone(pv);
 		}
@@ -909,7 +919,7 @@ function renderWorkspace(opts) {
 			return [];
 		var used = [];
 		function scan(list, scope) {
-			var prefix = (scope === 'dns') ? 'DNS' : 'Route';
+			var prefix = (scope === 'dns') ? 'DNS' : _('Route');
 			(Array.isArray(list) ? list : []).forEach(function(r, idx) {
 				var refs = snippets.extractRuleSetRefs(r && r.config);
 				if (refs.indexOf(t) >= 0) {
@@ -959,8 +969,7 @@ function renderWorkspace(opts) {
 		return [
 			E('span', {}, summary),
 			E('br'),
-			E('span', { 'class': 'label warning' },
-				_('Missing rule set: %s').format(missing.join(', ')))
+			E('small', {}, E('em', {}, _('Missing rule set: %s').format(missing.join(', '))))
 		];
 	}
 
@@ -4687,35 +4696,6 @@ function renderWorkspace(opts) {
 			},
 			reset: function() {
 				return resetComposer();
-			},
-			updateData: function(freshProfileList, freshComposerData) {
-				if (destroyed)
-					return;
-				if (freshProfileList && Array.isArray(freshProfileList.profiles))
-					profiles = freshProfileList.profiles.slice();
-				else if (freshComposerData && Array.isArray(freshComposerData.profiles))
-					profiles = freshComposerData.profiles.slice();
-
-				if (freshComposerData && typeof freshComposerData === 'object') {
-					if (freshComposerData.auto_inbounds)
-						autoInbounds = freshComposerData.auto_inbounds;
-					if (freshComposerData.upstream_dns !== undefined)
-						upstreamDns = freshComposerData.upstream_dns || null;
-					isActive = Boolean(freshComposerData.active);
-					if (!dirty) {
-						composerName = freshComposerData.name || composerName;
-						composerFilename = freshComposerData.filename || composerFilename;
-						nameInput.value = composerName;
-						dom.content(filenameCode, composerFilename || '-');
-						draft = parseComposerFromPayload(freshComposerData);
-						savedExists = Boolean(freshComposerData.exists);
-						savedMtime = freshComposerData.mtime || null;
-						syncOverrideTextFromDraft();
-					}
-				}
-				nodeCounts.key = '';
-				renderHeader();
-				renderActiveTab();
 			},
 			destroy: function() {
 				destroyed = true;

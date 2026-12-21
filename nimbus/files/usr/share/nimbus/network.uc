@@ -64,7 +64,7 @@ function classify_ip_or_cidr(text) {
 		return null;
 	let max_p = (p.family == 4) ? 32 : 128;
 	let val = (p.has_prefix && p.prefix == max_p)
-		? sprintf('%s/%d', p.canon_ip || p.normalized, p.prefix)
+		? sprintf('%s/%d', p.normalized, p.prefix)
 		: p.normalized;
 	return {
 		family: p.family,
@@ -782,6 +782,7 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	let ubus_ifaces = net_ctx.ubus_ifaces || {};
 	let own_ips = collect_own_ips(ubus_ifaces, net_ctx.net_uci);
 	let lan_v4_tbl = common.build_cidr_table(net_ctx.lan_v4 || []);
+	let lan_v6_tbl = common.build_cidr_table(net_ctx.lan_v6 || []);
 
 	let candidates = [];
 	let seen_cand = {};
@@ -861,6 +862,8 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 	if (topology == 'side' && chosen) {
 		let cb = iptoarr(chosen);
 		if (cb && length(cb) == 4 && common.cidr_overlaps_table(cb, 32, lan_v4_tbl))
+			side_lan_risk = true;
+		else if (cb && length(cb) == 16 && common.cidr_overlaps_table(cb, 128, lan_v6_tbl))
 			side_lan_risk = true;
 	}
 

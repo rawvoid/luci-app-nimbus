@@ -108,3 +108,9 @@ service_stopped() {
 service_triggers() {
 	procd_add_reload_trigger "nimbus"
 }
+
+EXTRA_COMMANDS="stop_daemon"
+
+stop_daemon() {
+	stop_daemon_only
+}

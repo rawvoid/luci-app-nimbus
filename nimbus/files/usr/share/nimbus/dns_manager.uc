@@ -711,8 +711,9 @@ function compile_acl_dns(uci_cfg, opts) {
 		)));
 	}
 
-	let caps = want_nftset ? probe_dnsmasq_capabilities(options) : { available: true, nftset: true };
-	let can_nftset = (caps.nftset === true);
+	let can_nftset = false;
+	if (want_nftset)
+		can_nftset = (resolve_dnsmasq_nftset(options) === true);
 	if (want_nftset && !can_nftset) {
 		push(warnings, state_store.make_warning(state_store.W_ACL_DNSMASQ_NO_NFTSET, state_store.SCOPE_ACL,
 			'Installed dnsmasq binary lacks nftset support (no-nftset); domain bypass/proxy access rules are inactive until dnsmasq-full is installed'
@@ -792,8 +793,8 @@ function compile_acl_dns(uci_cfg, opts) {
 			ok: true,
 			content: '',
 			domain_count: 0,
-			has_nftset_rules: want_nftset,
-			dnsmasq_nftset: can_nftset,
+			has_nftset_rules: false,
+			dnsmasq_nftset: want_nftset ? can_nftset : null,
 			uses_direct_dns: false,
 			direct_dns: null,
 			dom_rule_sigs: dom_rule_sigs,
@@ -806,7 +807,7 @@ function compile_acl_dns(uci_cfg, opts) {
 		content: join('\n', lines) + '\n',
 		domain_count: emitted_domains,
 		has_nftset_rules: (want_nftset && can_nftset),
-		dnsmasq_nftset: can_nftset,
+		dnsmasq_nftset: want_nftset ? can_nftset : null,
 		uses_direct_dns: uses_direct_dns,
 		direct_dns: direct_dns,
 		dom_rule_sigs: dom_rule_sigs,
@@ -814,21 +815,19 @@ function compile_acl_dns(uci_cfg, opts) {
 	};
 }
 
-function write_acl_conf_if_changed(content, confdir, opts) {
+function stage_acl_conf_if_changed(content, confdir, opts) {
 	let options = opts || {};
-	let target_path = confdir + '/' + common.DNSMASQ_ACL_FILENAME;
-
-	if (type(content) != 'string' || length(content) == 0) {
-		if (fs.stat(target_path)) {
-			fs.unlink(target_path);
-			return { ok: true, changed: true, path: target_path };
-		}
-		return { ok: true, changed: false, path: target_path };
+	let acl_file = options.acl_filename || common.DNSMASQ_ACL_FILENAME;
+	let target_path = confdir + '/' + acl_file;
+	if (type(content) != 'string' || length(trim(content)) == 0) {
+		if (!fs.stat(target_path))
+			return { ok: true, changed: false, remove: false, tmp_path: null, path: target_path };
+		return { ok: true, changed: true, remove: true, tmp_path: null, path: target_path };
 	}
 
 	let old_raw = fs.readfile(target_path);
 	if (type(old_raw) == 'string' && old_raw == content)
-		return { ok: true, changed: false, path: target_path };
+		return { ok: true, changed: false, remove: false, tmp_path: null, path: target_path };
 
 	if (!common.ensure_dir(confdir, 0755)) {
 		return {
@@ -853,16 +852,54 @@ function write_acl_conf_if_changed(content, confdir, opts) {
 		return vres;
 	}
 
-	if (!fs.rename(tmp_path, target_path)) {
-		fs.unlink(tmp_path);
+	return { ok: true, changed: true, remove: false, tmp_path: tmp_path, path: target_path };
+}
+
+function discard_staged_acl_conf(stage) {
+	if (stage?.tmp_path)
+		fs.unlink(stage.tmp_path);
+}
+
+function commit_staged_acl_conf(stage) {
+	if (!stage || !stage.changed)
+		return { ok: true, changed: false, path: stage?.path || null };
+	if (stage.remove) {
+		fs.unlink(stage.path);
+		return { ok: true, changed: true, path: stage.path };
+	}
+	if (!fs.rename(stage.tmp_path, stage.path)) {
+		fs.unlink(stage.tmp_path);
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
-			error: sprintf('failed to commit dnsmasq ACL config: %s', target_path)
+			error: sprintf('failed to commit dnsmasq ACL config: %s', stage.path)
 		};
 	}
+	return { ok: true, changed: true, path: stage.path };
+}
 
-	return { ok: true, changed: true, path: target_path };
+function commit_acl_and_control_dnsmasq(stage, uci_changed, options, warnings, err_extra, label) {
+	let wres = commit_staged_acl_conf(stage);
+	if (!wres.ok)
+		return { ...wres, warnings: warnings };
+
+	let reloaded = false;
+	if (wres.changed || uci_changed) {
+		let action = wres.changed ? 'restart' : 'reload';
+		let rl = control_dnsmasq(action, options);
+		if (!rl.ok) {
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: sprintf('dnsmasq %s failed%s (exit %d)', action, label || '', rl.rc ?? -1),
+				...(err_extra || {}),
+				reloaded: false,
+				warnings: warnings
+			};
+		}
+		reloaded = rl.reloaded;
+	}
+	return { ok: true, changed: wres.changed, reloaded: reloaded, path: wres.path };
 }
 
 function restore_field(cur, sec_name, field, val) {
@@ -910,18 +947,22 @@ function restore_uci_from_backup(cur, sec_name, backup_path) {
 		};
 	}
 
-	if (!cur || !sec_name) {
+	let target_sec = sec_name;
+	if (type(snap._section) == 'string' && length(snap._section) > 0 && cur && cur.get('dhcp', snap._section) == 'dnsmasq')
+		target_sec = snap._section;
+
+	if (!cur || !target_sec) {
 		return {
 			ok: false,
 			code: common.ERR_NOT_FOUND,
-			error: 'dhcp.@dnsmasq[0] section not found'
+			error: 'dhcp.@dnsmasq section not found'
 		};
 	}
 
 	let dirty = false;
 	for (let field in BACKUP_FIELDS) {
 		if (exists(snap, field)) {
-			if (set_field_if_changed(cur, sec_name, field, snap[field]))
+			if (set_field_if_changed(cur, target_sec, field, snap[field]))
 				dirty = true;
 		}
 	}
@@ -995,42 +1036,32 @@ function sync_acl_dns(uci_cfg, opts) {
 	if (!compiled.ok)
 		return compiled;
 
-	let wres = write_acl_conf_if_changed(compiled.content, confdir, options);
-	if (!wres.ok)
-		return { ...wres, warnings: compiled.warnings };
+	let stage = stage_acl_conf_if_changed(compiled.content, confdir, options);
+	if (!stage.ok)
+		return { ...stage, warnings: compiled.warnings };
 
-	let reloaded = false;
-	if (wres.changed) {
-		let rl = control_dnsmasq('restart', options);
-		if (!rl.ok) {
-			return {
-				ok: false,
-				code: common.ERR_INTERNAL,
-				error: sprintf('dnsmasq restart failed after ACL update (exit %d)', rl.rc ?? -1),
-				warnings: compiled.warnings
-			};
-		}
-		reloaded = rl.reloaded;
-	}
+	let cres = commit_acl_and_control_dnsmasq(stage, false, options, compiled.warnings, null, ' after ACL update');
+	if (!cres.ok)
+		return cres;
 
 	return {
 		ok: true,
-		changed: wres.changed,
-		reloaded: reloaded,
-		path: wres.path,
+		changed: cres.changed,
+		reloaded: cres.reloaded,
+		path: cres.path,
 		domain_count: compiled.domain_count,
 		uses_direct_dns: compiled.uses_direct_dns === true,
 		direct_dns: compiled.direct_dns || null,
 		dom_rule_sigs: compiled.dom_rule_sigs || {},
-		dnsmasq_nftset: compiled.dnsmasq_nftset ?? probe_dnsmasq_capabilities(options).nftset,
+		dnsmasq_nftset: compiled.dnsmasq_nftset ?? resolve_dnsmasq_nftset(options),
 		warnings: compiled.warnings
 	};
 }
 
-function apply_dns(uci_cfg, opts) {
+function validate_dns_params(uci_cfg, opts) {
 	let options = opts || {};
-	uci_cfg = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let d = uci_cfg?.dns || {};
+	let data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let d = data?.dns || {};
 
 	let mode = trim('' + (options.mode ?? d.mode ?? 'none'));
 	if (mode == '')
@@ -1065,6 +1096,25 @@ function apply_dns(uci_cfg, opts) {
 		};
 	}
 
+	return {
+		ok: true,
+		mode: mode,
+		dns_port: dns_port,
+		custom_servers: custom_servers
+	};
+}
+
+function apply_dns(uci_cfg, opts) {
+	let options = opts || {};
+	uci_cfg = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let vparams = validate_dns_params(uci_cfg, options);
+	if (!vparams.ok)
+		return vparams;
+
+	let mode = vparams.mode;
+	let dns_port = vparams.dns_port;
+	let custom_servers = vparams.custom_servers;
+
 	let cur = open_dhcp_cursor(options);
 	let sec_name = find_dnsmasq_section(cur, uci_cfg, options);
 	let backup_path = options.backup_path || common.DNS_BACKUP_FILE;
@@ -1079,59 +1129,38 @@ function apply_dns(uci_cfg, opts) {
 			return compiled;
 		}
 
+		let confdir = resolve_dnsmasq_confdir(cur, sec_name, options);
+		let stage = stage_acl_conf_if_changed(compiled.content, confdir, options);
+		if (!stage.ok) {
+			if (cur)
+				cur.unload('dhcp');
+			return { ...stage, warnings: compiled.warnings };
+		}
+
 		let uci_changed = false;
 		if (fs.stat(backup_path)) {
 			let ures = restore_uci_from_backup(cur, sec_name, backup_path);
 			if (!ures.ok) {
+				discard_staged_acl_conf(stage);
 				if (cur)
 					cur.unload('dhcp');
 				return ures;
 			}
 			uci_changed = ures.restored;
 		}
-		let confdir = resolve_dnsmasq_confdir(cur, sec_name, options);
 		if (cur)
 			cur.unload('dhcp');
 
-		let wres = write_acl_conf_if_changed(compiled.content, confdir, options);
-		if (!wres.ok)
-			return { ...wres, warnings: compiled.warnings };
-
-		let reloaded = false;
-		if (wres.changed) {
-			let rl = control_dnsmasq('restart', options);
-			if (!rl.ok) {
-				return {
-					ok: false,
-					code: common.ERR_INTERNAL,
-					error: sprintf('dnsmasq restart failed (exit %d)', rl.rc ?? -1),
-					mode: 'none',
-					reloaded: false,
-					warnings: compiled.warnings
-				};
-			}
-			reloaded = rl.reloaded;
-		} else if (uci_changed) {
-			let rl = control_dnsmasq('reload', options);
-			if (!rl.ok) {
-				return {
-					ok: false,
-					code: common.ERR_INTERNAL,
-					error: sprintf('dnsmasq reload failed (exit %d)', rl.rc ?? -1),
-					mode: 'none',
-					reloaded: false,
-					warnings: compiled.warnings
-				};
-			}
-			reloaded = rl.reloaded;
-		}
+		let cres = commit_acl_and_control_dnsmasq(stage, uci_changed, options, compiled.warnings, { mode: 'none' }, '');
+		if (!cres.ok)
+			return cres;
 
 		return {
 			ok: true,
 			mode: 'none',
 			restored: uci_changed,
-			reloaded: reloaded,
-			acl_changed: wres.changed,
+			reloaded: cres.reloaded,
+			acl_changed: cres.changed,
 			domain_count: compiled.domain_count,
 			uses_direct_dns: false,
 			direct_dns: null,
@@ -1146,7 +1175,7 @@ function apply_dns(uci_cfg, opts) {
 		return {
 			ok: false,
 			code: common.ERR_NOT_FOUND,
-			error: 'dhcp.@dnsmasq[0] section not found'
+			error: 'dhcp.@dnsmasq section not found'
 		};
 	}
 
@@ -1159,25 +1188,47 @@ function apply_dns(uci_cfg, opts) {
 	}
 
 	let existing_snap = null;
-	if (fs.stat(backup_path)) {
+	let has_existing_backup = (fs.stat(backup_path) != null);
+	if (has_existing_backup) {
 		existing_snap = common.read_json(backup_path);
-		if (type(existing_snap) == 'object') {
-			let snap_dirty = false;
-			for (let field in BACKUP_FIELDS) {
-				if (!exists(existing_snap, field)) {
-					existing_snap[field] = cur.get('dhcp', sec_name, field);
-					snap_dirty = true;
-				}
-			}
-			if (snap_dirty)
-				common.write_json_atomic(backup_path, existing_snap, 0600);
+		if (type(existing_snap) != 'object') {
+			cur.unload('dhcp');
+			return {
+				ok: false,
+				code: common.ERR_VALIDATE_FAILED,
+				error: sprintf('invalid or corrupted DNS backup file: %s', backup_path)
+			};
 		}
+	}
+
+	let confdir = resolve_dnsmasq_confdir(cur, sec_name, options);
+	let stage = stage_acl_conf_if_changed(compiled.content, confdir, options);
+	if (!stage.ok) {
+		cur.unload('dhcp');
+		return { ...stage, warnings: compiled.warnings };
+	}
+
+	if (has_existing_backup) {
+		let snap_dirty = false;
+		if (!exists(existing_snap, '_section')) {
+			existing_snap._section = sec_name;
+			snap_dirty = true;
+		}
+		for (let field in BACKUP_FIELDS) {
+			if (!exists(existing_snap, field)) {
+				existing_snap[field] = cur.get('dhcp', sec_name, field);
+				snap_dirty = true;
+			}
+		}
+		if (snap_dirty)
+			common.write_json_atomic(backup_path, existing_snap, 0600);
 	} else {
-		let snap = {};
+		let snap = { _section: sec_name };
 		for (let field in BACKUP_FIELDS)
 			snap[field] = cur.get('dhcp', sec_name, field);
 
 		if (!common.write_json_atomic(backup_path, snap, 0600)) {
+			discard_staged_acl_conf(stage);
 			cur.unload('dhcp');
 			return {
 				ok: false,
@@ -1225,8 +1276,8 @@ function apply_dns(uci_cfg, opts) {
 		}
 	}
 
-	let confdir = resolve_dnsmasq_confdir(cur, sec_name, options);
 	if (uci_changed && !cur.commit('dhcp')) {
+		discard_staged_acl_conf(stage);
 		cur.unload('dhcp');
 		return {
 			ok: false,
@@ -1236,34 +1287,17 @@ function apply_dns(uci_cfg, opts) {
 	}
 	cur.unload('dhcp');
 
-	let wres = write_acl_conf_if_changed(compiled.content, confdir, options);
-	if (!wres.ok)
-		return { ...wres, warnings: compiled.warnings };
-
-	let reloaded = false;
-	if (wres.changed || uci_changed) {
-		let action = wres.changed ? 'restart' : 'reload';
-		let rl = control_dnsmasq(action, options);
-		if (!rl.ok) {
-			return {
-				ok: false,
-				code: common.ERR_INTERNAL,
-				error: sprintf('dnsmasq %s failed (exit %d)', action, rl.rc ?? -1),
-				mode: mode,
-				reloaded: false,
-				warnings: compiled.warnings
-			};
-		}
-		reloaded = rl.reloaded;
-	}
+	let cres = commit_acl_and_control_dnsmasq(stage, uci_changed, options, compiled.warnings, { mode: mode }, '');
+	if (!cres.ok)
+		return cres;
 
 	return {
 		ok: true,
 		mode: mode,
 		rebind_disabled: disable_rebind,
-		reloaded: reloaded,
+		reloaded: cres.reloaded,
 		uci_changed: uci_changed,
-		acl_changed: wres.changed,
+		acl_changed: cres.changed,
 		domain_count: compiled.domain_count,
 		uses_direct_dns: compiled.uses_direct_dns === true,
 		direct_dns: compiled.direct_dns || null,
@@ -1271,8 +1305,6 @@ function apply_dns(uci_cfg, opts) {
 		warnings: compiled.warnings
 	};
 }
-
-const setup_dns = apply_dns;
 
 export {
 	BACKUP_FIELDS,
@@ -1286,7 +1318,7 @@ export {
 	diff_dom_rule_sigs,
 	compile_acl_dns,
 	sync_acl_dns,
+	validate_dns_params,
 	apply_dns,
-	setup_dns,
 	restore_dns
 };

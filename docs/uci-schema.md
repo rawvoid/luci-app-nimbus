@@ -63,13 +63,13 @@
 
 ### 2.3 `config dns 'dns'`（命名单例：`dnsmasq` 托管）
 
-接管前备份原始 `dhcp.@dnsmasq[0]` 配置至 `/etc/nimbus/dns_backup.json`，停用或切回 `'none'` 时按快照还原并清理动态 `99-nimbus-acl.conf`。`mode='dnsmasq_singbox'` 时同时设置 `noresolv='1'`、`cachesize='0'`、`dnssec='0'`（若生效 Fake-IP 命中私有/ULA 网段如 `fc00::/18`，按需同步设置 `rebind_protection='0'` 并于停用或切走时还原）。
+接管前备份匹配的 `dhcp.@dnsmasq` 配置（含 `_section` 节名亲和标识）至 `/etc/nimbus/dns_backup.json`，停用或切回 `'none'` 时按快照还原并清理动态 `99-nimbus-acl.conf`。`mode='dnsmasq_singbox'` 时同时设置 `noresolv='1'`、`cachesize='0'`、`dnssec='0'`（若生效 Fake-IP 命中私有/ULA 网段如 `fc00::/18`，按需同步设置 `rebind_protection='0'` 并于停用或切走时还原）。
 
 | Option | 类型 | 默认值 | 合法值 / 校验规则 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `mode` | `enum` | `'none'` | `'none'`, `'dnsmasq_singbox'`, `'dnsmasq_custom'` | `'none'`=不改写默认上游；`'dnsmasq_singbox'`=由 `dnsmasq` 转发至本机 `sing-box` DNS 入站（**严格防 DNS 泄漏必选**）；`'dnsmasq_custom'`=由 `dnsmasq` 转发至自定义上游 |
 | `singbox_dns_port` | `port` | `'5353'` | `1024`–`65535` | `mode='dnsmasq_singbox'` 且配置中无本地 DNS 入站时自动补齐的端口 |
-| `custom_servers` | `list(string)` | `[]` | `dnsmasq` 上游格式（如 `'127.0.0.1#5335'`、`'192.168.1.2#5353'`） | `mode='dnsmasq_custom'` 时写入 `dhcp.@dnsmasq[0].server` |
+| `custom_servers` | `list(string)` | `[]` | `dnsmasq` 上游格式（如 `'127.0.0.1#5335'`、`'192.168.1.2#5353'`） | `mode='dnsmasq_custom'` 时写入匹配 `dhcp.@dnsmasq` 节的 `server` |
 | `hijack_lan_dns` | `bool` | `'0'` | `'0'`, `'1'` | 在 `table inet nimbus` 中将受代理局域网设备发往外部的 `TCP/UDP 53` 重定向至路由器本机 `53`（命中 `lan_device` `bypass`/`block` 或 `access.lan_device_mode='default_bypass'` 的设备不劫持） |
 
 > **上游 DNS 自动识别（`type: "local"` 与访问控制直连域名）**：`sing-box` 配置中的 `type: "local"` DNS 服务器及 `dns.mode='dnsmasq_singbox'` 下的访问控制直连域名规则，统一由运行期自动探测 OpenWrt 网络接口下发的非回环单播上游 DNS（按自动识别的运行态拓扑：主路由优先自动发现的 WAN 接口，旁路由优先 LAN 及其别名接口上游），并通过 `hotplug` 实时感知运营商 DNS 变更；若启动时上游 DNS 尚未就绪，服务自动进入事件驱动的 `waiting` 态并在接口就绪后自动拉起。如需固定公共 DNS，请直接在 `sing-box` 配置中指定 `type: "udp"` / `"https"` 等服务器。

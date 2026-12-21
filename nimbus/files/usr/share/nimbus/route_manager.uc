@@ -417,17 +417,12 @@ function ensure_routes(opts) {
 	return { ok: true, repaired: false, params: params };
 }
 
-const apply_routes = setup_routes;
-const teardown_routes = cleanup_routes;
-
 export {
 	parse_route_params,
 	tune_udp_buffers,
 	apply_side_sysctls,
 	restore_side_sysctls,
 	setup_routes,
-	apply_routes,
 	cleanup_routes,
-	teardown_routes,
 	ensure_routes
 };

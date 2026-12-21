@@ -463,4 +463,24 @@ let non_iface_ctx = net.resolve_context({ global: { lan_interfaces: [ 'lan', 'gl
 check(length(non_iface_ctx.unknown_lan_interfaces) == 1 && non_iface_ctx.unknown_lan_interfaces[0] == 'globals',
 	'unknown_lan_interfaces flags non-interface network sections such as "globals"');
 
+// 6m. side_lan_risk detects IPv6 LAN subnet overlap
+let side_v6_risk = net.resolve_wan_upstream_dns({ global: {} }, {
+	skip_network_uci: true,
+	kernel_ipv6: true,
+	ubus_dump: {
+		interface: [
+			{
+				interface: 'lan',
+				up: true,
+				l3_device: 'br-lan',
+				'ipv6-address': [ { address: 'fd00:1234::2', mask: 64 } ],
+				route: [ { target: '::', mask: 0, nexthop: 'fd00:1234::1', metric: 0 } ],
+				'dns-server': [ 'fd00:1234::1' ]
+			}
+		]
+	}
+});
+check(side_v6_risk.server == 'fd00:1234::1' && side_v6_risk.side_lan_risk === true,
+	'resolve_wan_upstream_dns sets side_lan_risk=true when side-router IPv6 upstream DNS overlaps LAN subnet');
+
 printf('test_network.uc: %d assertions passed\n', passed);

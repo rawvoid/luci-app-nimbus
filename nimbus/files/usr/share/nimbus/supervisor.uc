@@ -154,7 +154,9 @@ function cmd_persist_cache(paths) {
 	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
 	if (!lock_fh)
 		return 0;
-	persist_cache_snapshot(paths);
+	let st = state_store.read(paths.state_file);
+	if (st?.state != 'lockdown')
+		persist_cache_snapshot(paths);
 	common.release_lock(lock_fh);
 	return 0;
 }
@@ -295,7 +297,8 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 			version: bctx.core_version || null,
 			bin_sha256: bctx.bin_sha256 ?? null,
 			bin_size: bctx.bin_size ?? null,
-			bin_mtime: bctx.bin_mtime ?? null
+			bin_mtime: bctx.bin_mtime ?? null,
+			bin_inode: bctx.bin_inode ?? null
 		},
 		effective: {
 			outbound_mark: out_mark,
@@ -548,11 +551,24 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 	let is_waiting = (mode_kind == 'waiting');
 	let extra = extra_opts || {};
 	let lock_fh = existing_lock || common.acquire_lock(LOCK_TIMEOUT_MS, paths.lock_file);
-	if (!(extra.preserve_live_pid === true && common.is_pid_alive(paths.pid_file)))
-		fs.unlink(paths.pid_file);
+	if (!lock_fh) {
+		common.log_msg('error', sprintf('failed to acquire lock for standby state (%s); aborting to avoid racing active operation: %s', mode_kind, reason), paths.log_file);
+		return;
+	}
 
 	let uci_cfg = extra.uci_cfg || common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
 	let old_state = extra.old_state || state_store.read(paths.state_file) || {};
+
+	if (extra.from_daemon === true && (uci_cfg?.global?.enabled != '1' || old_state.state == 'stopped')) {
+		common.log_msg('info', sprintf('daemon standby ignored because service is already stopped or disabled: %s', reason), paths.log_file);
+		if (!existing_lock)
+			common.release_lock(lock_fh);
+		return;
+	}
+
+	if (!(extra.preserve_live_pid === true && common.is_pid_alive(paths.pid_file)))
+		fs.unlink(paths.pid_file);
+
 	let fail_open = (uci_cfg?.global?.fail_open == '1');
 	let warnings = state_store.dedupe_warnings(extra.warnings || []);
 
@@ -703,6 +719,16 @@ function cmd_prepare_start(paths, mode) {
 		return rc;
 	}
 
+	let pre_dns_vcheck = dns.validate_dns_params(uci_cfg);
+	if (!pre_dns_vcheck.ok) {
+		let err_msg = pre_dns_vcheck.error || 'invalid DNS configuration';
+		let rc = has_healthy_live
+			? record_preserved_live_error(err_msg, paths, old_state)
+			: (execute_fail_handler(err_msg, paths, lock_fh, { preserve_live_pid: is_live_transition }), 1);
+		common.release_lock(lock_fh);
+		return rc;
+	}
+
 	let net_ctx = resolve_runtime_network(uci_cfg, paths, null);
 	if (!is_live_transition) {
 		let prep_state = build_state_payload('preparing', uci_cfg, {
@@ -779,7 +805,18 @@ function cmd_prepare_start(paths, mode) {
 				ver_rel_type = pver.release_type || 'unknown';
 		}
 	}
-	let new_bin_sha = common.sha256_file(core_bin);
+	let st_core_bin = fs.stat(core_bin);
+	let old_core = old_state?.core;
+	let can_reuse_sha = (
+		type(old_core?.bin_sha256) == 'string' && length(old_core.bin_sha256) > 0 &&
+		old_core.bin_path == core_bin &&
+		st_core_bin != null &&
+		old_core.bin_size == st_core_bin.size &&
+		old_core.bin_mtime == st_core_bin.mtime &&
+		old_core.bin_inode != null &&
+		old_core.bin_inode == st_core_bin.inode
+	);
+	let new_bin_sha = can_reuse_sha ? old_core.bin_sha256 : common.sha256_file(core_bin);
 	let effective_gomemlimit = compute_gomemlimit(uci_cfg?.global?.gomemlimit);
 	let core_stamp = compute_core_stamp(core_bin, ver_str, new_bin_sha, effective_gomemlimit);
 
@@ -807,14 +844,14 @@ function cmd_prepare_start(paths, mode) {
 		state_file: paths.state_file
 	});
 
-	// Always set up policy routes BEFORE applying nftables rules so marked UDP has zero leak window
-	if (!paths.skip_routes) {
-		let rt_res = route.setup_routes(make_route_opts(uci_cfg, paths, { net_ctx: net_ctx }));
-		if (!rt_res.ok) {
-			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
-			common.release_lock(lock_fh);
-			return 1;
-		}
+	let dns_vcheck = dns.validate_dns_params(uci_cfg, { effective_dns_port: bres.context?.effective_dns_port });
+	if (!dns_vcheck.ok) {
+		let err_msg = dns_vcheck.error || 'invalid DNS configuration';
+		let rc = has_healthy_live
+			? record_preserved_live_error(err_msg, paths, old_state)
+			: (execute_fail_handler(err_msg, paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx }), 1);
+		common.release_lock(lock_fh);
+		return rc;
 	}
 
 	let pre_dns_comp = dns.compile_acl_dns(uci_cfg, {
@@ -827,9 +864,28 @@ function cmd_prepare_start(paths, mode) {
 		resolv_auto_path: paths.resolv_auto_path,
 		wan_dns_servers: paths.wan_dns_servers
 	});
+	if (!pre_dns_comp.ok) {
+		let err_msg = pre_dns_comp.error || 'failed to compile ACL DNS configuration';
+		let rc = has_healthy_live
+			? record_preserved_live_error(err_msg, paths, old_state)
+			: (execute_fail_handler(err_msg, paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx }), 1);
+		common.release_lock(lock_fh);
+		return rc;
+	}
+
+	// Always set up policy routes BEFORE applying nftables rules so marked UDP has zero leak window
+	if (!paths.skip_routes) {
+		let rt_res = route.setup_routes(make_route_opts(uci_cfg, paths, { net_ctx: net_ctx }));
+		if (!rt_res.ok) {
+			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
+			common.release_lock(lock_fh);
+			return 1;
+		}
+	}
+
 	let reload_exclude_dom = dns.diff_dom_rule_sigs(
 		old_state?.dom_rule_sigs,
-		pre_dns_comp.ok ? pre_dns_comp.dom_rule_sigs : {}
+		pre_dns_comp.dom_rule_sigs
 	);
 	let pre_acl_direct_dns = (uci_cfg?.dns?.mode == 'dnsmasq_singbox' && pre_dns_comp.uses_direct_dns === true)
 		? (pre_dns_comp.direct_dns || dns.resolve_direct_dns_for_acl(uci_cfg, {
@@ -876,26 +932,31 @@ function cmd_prepare_start(paths, mode) {
 		warnings = state_store.merge_warnings(warnings, dns_res.warnings);
 
 	if (!paths.skip_cron_sync) {
-		lu.sync_cron(uci_cfg, {
+		let lu_cr = lu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
 		});
-		pu.sync_cron(uci_cfg, {
+		if (type(lu_cr) == 'object' && lu_cr.ok === false)
+			common.log_msg('warn', sprintf('list cron sync failed: %s', lu_cr.error || 'cron error'), paths.log_file);
+		let pu_cr = pu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
 		});
+		if (type(pu_cr) == 'object' && pu_cr.ok === false)
+			common.log_msg('warn', sprintf('profile cron sync failed: %s', pu_cr.error || 'cron error'), paths.log_file);
 	}
 
 	common.atomic_write(paths.core_stamp_file, core_stamp + '\n', 0600);
 
-	let nftset_cap = dns.probe_dnsmasq_capabilities({
+	let nftset_cap = dns.resolve_dnsmasq_nftset({
 		dnsmasq_bin: paths.dnsmasq_bin,
-		dnsmasq_has_nftset: paths.dnsmasq_has_nftset
-	}).nftset;
+		dnsmasq_has_nftset: paths.dnsmasq_has_nftset,
+		state_file: paths.state_file,
+		write_cache: false
+	});
 
-	let st_core_bin = fs.stat(core_bin);
 	let state_ctx = {
 		...(bres.context || {}),
 		topology: net_ctx.topology,
@@ -911,7 +972,8 @@ function cmd_prepare_start(paths, mode) {
 		core_release_type: ver_rel_type,
 		bin_sha256: new_bin_sha,
 		bin_size: st_core_bin?.size ?? null,
-		bin_mtime: st_core_bin?.mtime ?? null
+		bin_mtime: st_core_bin?.mtime ?? null,
+		bin_inode: st_core_bin?.inode ?? null
 	};
 	let acc_for_state = {
 		...acc_model.summary,
@@ -1038,16 +1100,20 @@ function cmd_stop(paths) {
 	}
 
 	if (!paths.skip_cron_sync && uci_cfg?.global?.enabled == '0') {
-		lu.sync_cron(uci_cfg, {
+		let lu_cr = lu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
 		});
-		pu.sync_cron(uci_cfg, {
+		if (type(lu_cr) == 'object' && lu_cr.ok === false)
+			common.log_msg('warn', sprintf('list cron sync failed on stop: %s', lu_cr.error || 'cron error'), paths.log_file);
+		let pu_cr = pu.sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
 		});
+		if (type(pu_cr) == 'object' && pu_cr.ok === false)
+			common.log_msg('warn', sprintf('profile cron sync failed on stop: %s', pu_cr.error || 'cron error'), paths.log_file);
 	}
 
 	write_stopped_state(stop_warnings, last_error);
@@ -1110,7 +1176,9 @@ function cmd_hotplug(paths, hotplug_action) {
 			}
 			if (!healed) {
 				common.log_msg('warn', 'hotplug static guard rules.nft missing or replay failed; rebuilding static guard', paths.log_file);
-				nft.apply_static_guard({ output_path: paths.rules_file, nft_bin: paths.nft_bin });
+				let sg_res = nft.apply_static_guard({ output_path: paths.rules_file, nft_bin: paths.nft_bin });
+				if (type(sg_res) == 'object' && sg_res.ok === false)
+					common.log_msg('error', sprintf('hotplug static guard rebuild failed: %s', sg_res.error || 'nft error'), paths.log_file);
 			}
 		}
 		common.release_lock(lock_fh);
@@ -1165,8 +1233,10 @@ function cmd_hotplug(paths, hotplug_action) {
 				}
 			}
 			if (!healed) {
-				execute_fail_handler('hotplug detected missing table inet nimbus and failed to replay rules.nft', paths, lock_fh);
+				execute_fail_handler('hotplug detected missing table inet nimbus and failed to replay rules.nft', paths, lock_fh, { preserve_live_pid: true, net_ctx: live_net_ctx });
 				common.release_lock(lock_fh);
+				if (!paths.skip_hotplug_reload && fs.access(paths.init_script, 'x'))
+					system([ paths.init_script, 'stop_daemon' ], 15000);
 				return 0;
 			}
 		} else {
@@ -1198,10 +1268,12 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	if (!need_full_reload && (st.state == 'running' || st.state == 'lockdown') && !paths.skip_routes) {
-		route.ensure_routes(make_route_opts(uci_cfg, paths, {
+		let er_res = route.ensure_routes(make_route_opts(uci_cfg, paths, {
 			topology: live_topology,
 			net_ctx: live_net_ctx
 		}));
+		if (type(er_res) == 'object' && er_res.ok === false)
+			common.log_msg('warn', sprintf('hotplug route ensure failed: %s', er_res.error || 'route error'), paths.log_file);
 	}
 
 	if (!need_full_reload && st.state == 'running' && hotplug_action != 'ifdown') {
@@ -1225,7 +1297,7 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	if (need_acl_reload && !need_full_reload) {
-		am.reload_access_control(uci_cfg, {
+		let acl_rl = am.reload_access_control(uci_cfg, {
 			skip_lock: true,
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
@@ -1247,6 +1319,8 @@ function cmd_hotplug(paths, hotplug_action) {
 			nft_dry_run: paths.nft_dry_run,
 			nft_check_only: paths.nft_check_only
 		});
+		if (type(acl_rl) == 'object' && acl_rl.ok === false)
+			common.log_msg('warn', sprintf('hotplug ACL reload failed: %s', acl_rl.error || 'acl error'), paths.log_file);
 	}
 
 	common.release_lock(lock_fh);
@@ -1261,7 +1335,7 @@ function run_supervisor_daemon(paths) {
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
 	let bin_path = resolve_core_bin(paths, uci_cfg);
 	if (!bin_path) {
-		execute_fail_handler('No active sing-box core configured; please select or install one in Core Management', paths, null, { allow_in_place: true });
+		execute_fail_handler('No active sing-box core configured; please select or install one in Core Management', paths, null, { allow_in_place: true, from_daemon: true });
 		return 1;
 	}
 	let gomemlimit = getenv('GOMEMLIMIT') || compute_gomemlimit(uci_cfg?.global?.gomemlimit);
@@ -1315,7 +1389,7 @@ function run_supervisor_daemon(paths) {
 		if (stopping)
 			return;
 
-		last_spawn_ts = time();
+		last_spawn_ts = clock(true)[0];
 		let child_env = {
 			PATH: getenv('PATH') || '/usr/sbin:/usr/bin:/sbin:/bin',
 			HOME: paths.work_dir,
@@ -1339,7 +1413,7 @@ function run_supervisor_daemon(paths) {
 					return;
 				}
 
-				let now = time();
+				let now = clock(true)[0];
 				if (window_start == 0 || (now - window_start) >= retry_window_sec ||
 					(last_spawn_ts > 0 && (now - last_spawn_ts) >= retry_window_sec)) {
 					window_start = now;
@@ -1366,14 +1440,14 @@ function run_supervisor_daemon(paths) {
 					'sing-box crashed repeatedly (%d retries exhausted within %ds, last exit code %d)',
 					max_retries, retry_window_sec, exit_code
 				);
-				execute_fail_handler(reason, paths, null, { allow_in_place: true });
+				execute_fail_handler(reason, paths, null, { allow_in_place: true, from_daemon: true });
 				uloop.end();
 			}
 		);
 
 		if (!child_proc) {
 			cleanup_timers();
-			execute_fail_handler(sprintf('failed to spawn sing-box binary: %s', bin_path), paths, null, { allow_in_place: true });
+			execute_fail_handler(sprintf('failed to spawn sing-box binary: %s', bin_path), paths, null, { allow_in_place: true, from_daemon: true });
 			uloop.end();
 			return;
 		}
@@ -1446,7 +1520,7 @@ function run_supervisor_daemon(paths) {
 			system([ '/bin/kill', '-TERM', '' + child_pid ]);
 		if (!stopping) {
 			let msg = err?.message || ('' + err) || 'unknown runtime error';
-			execute_fail_handler(sprintf('supervisor unexpected error: %s', msg), paths, null, { allow_in_place: true });
+			execute_fail_handler(sprintf('supervisor unexpected error: %s', msg), paths, null, { allow_in_place: true, from_daemon: true });
 			return 1;
 		}
 		unlink_own_pid(paths.pid_file, child_pid);

@@ -1948,4 +1948,101 @@ let sc_stop_st = state_store.read(sc_dir + '/state.json');
 check(sc_stop_st?.state == 'stopped' && sc_stop_st?.active_profile == 'comp_b' && sc_stop_st?.composer == null,
 	'cmd_stop clears stale comp_a composer summary after switching active_profile to comp_b');
 
+// --persist-cache skips write-back when state.json is in lockdown
+let ld_persist = work_dir + '/ld_persist_cache.db';
+let ld_run = work_dir + '/ld_run_cache.db';
+let ld_state = sc_dir + '/ld_state.json';
+let ld_cfg = sc_dir + '/ld_config.json';
+common.atomic_write(ld_run, 'CRASHED_CACHE_DATA', 0600);
+common.atomic_write(ld_persist, 'GOOD_CACHE_DATA', 0600);
+common.write_json_atomic(ld_cfg, { experimental: { cache_file: { enabled: true, path: 'cache.db' } } }, 0600);
+state_store.write({ state: 'lockdown', warnings: [], last_error: 'crash' }, ld_state);
+let ld_rc = run_sup_isolated('--persist-cache', {
+	...sc_env,
+	NIMBUS_STATE_FILE: ld_state,
+	NIMBUS_CONFIG_FILE: ld_cfg,
+	NIMBUS_RUNTIME_CACHE_FILE: ld_run,
+	NIMBUS_PERSIST_CACHE_FILE: ld_persist,
+	NIMBUS_CACHE_FREE_BYTES: '10485760'
+});
+check(ld_rc == 0 && fs.readfile(ld_persist) == 'GOOD_CACHE_DATA',
+	'--persist-cache skips persisting cache.db when state is lockdown');
+
+// Live reload with invalid dns.mode preserves healthy running service (EXIT_PRESERVE_LIVE_FAIL=13)
+let dp_dir = work_dir + '/dns_precheck';
+let dp_conf = dp_dir + '/conf';
+let dp_save = dp_dir + '/save';
+let dp_profs = dp_dir + '/profs';
+let dp_bin = dp_dir + '/sing-box';
+let dp_state = dp_dir + '/state.json';
+let dp_pid = dp_dir + '/sing-box.pid';
+let dp_rules = dp_dir + '/rules.nft';
+for (let d in [ dp_dir, dp_conf, dp_save, dp_profs ])
+	common.ensure_dir(d, 0755);
+common.atomic_write(dp_bin, '#!/bin/sh\nif [ "$1" = "version" ]; then echo "sing-box version 1.14.4"; exit 0; fi\nexit 0\n', 0755);
+common.write_json_atomic(dp_profs + '/main.json', {
+	log: { level: 'warn' },
+	inbounds: [],
+	outbounds: [ { type: 'direct', tag: 'direct' } ],
+	route: { rules: [] }
+}, 0600);
+common.atomic_write(dp_conf + '/nimbus',
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption active_profile 'p_main'\n\n" +
+	"config proxy 'proxy'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'dnsmasq_custom'\n\n" +
+	"config profile 'p_main'\n\toption name 'Main'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'main.json'\n",
+	0644);
+common.atomic_write(dp_pid, self_pid + '\n', 0644);
+state_store.write({ state: 'running', topology: 'main', warnings: [], last_error: null }, dp_state);
+let dp_rc = run_sup_isolated('--prepare-reload', {
+	...iso_env,
+	NIMBUS_UCI_CONFDIR: dp_conf,
+	NIMBUS_UCI_SAVEDIR: dp_save,
+	NIMBUS_PROFILES_DIR: dp_profs,
+	NIMBUS_RUNTIME_DIR: dp_dir,
+	NIMBUS_STATE_FILE: dp_state,
+	NIMBUS_PID_FILE: dp_pid,
+	NIMBUS_LOCK_FILE: dp_dir + '/nimbus.lock',
+	NIMBUS_LOG_FILE: dp_dir + '/nimbus.log',
+	NIMBUS_RULES_FILE: dp_rules,
+	NIMBUS_CONFIG_FILE: dp_dir + '/config.json',
+	NIMBUS_BIN_PATH: dp_bin,
+	NIMBUS_SKIP_ROUTES: '1',
+	NIMBUS_NFT_DRY_RUN: '1',
+	NIMBUS_NFT_CHECK_ONLY: '0'
+});
+let dp_after = state_store.read(dp_state);
+check(dp_rc == common.EXIT_PRESERVE_LIVE_FAIL &&
+	dp_after?.state == 'running' &&
+	fs.stat(dp_rules) == null &&
+	index(dp_after?.last_error || '', 'custom_servers') >= 0,
+	'live reload with empty dnsmasq_custom custom_servers returns EXIT_PRESERVE_LIVE_FAIL without touching rules.nft');
+
+// Hotplug unhealable missing table triggers stop_daemon on mock init_script
+let hp_dir = work_dir + '/hp_stop_daemon';
+let hp_init = hp_dir + '/init.sh';
+let hp_trace = hp_dir + '/init.trace';
+let hp_nft = hp_dir + '/nft.sh';
+common.ensure_dir(hp_dir, 0755);
+common.atomic_write(hp_init, '#!/bin/sh\necho "$1" >> "' + hp_trace + '"\nexit 0\n', 0755);
+common.atomic_write(hp_nft, '#!/bin/sh\nexit 1\n', 0755);
+state_store.write({ state: 'running', topology: 'main', static_guard: false, warnings: [], last_error: null }, hp_dir + '/state.json');
+let hp_rc = run_sup_isolated('--hotplug', {
+	...sc_env,
+	NIMBUS_RUNTIME_DIR: hp_dir,
+	NIMBUS_STATE_FILE: hp_dir + '/state.json',
+	NIMBUS_PID_FILE: hp_dir + '/sing-box.pid',
+	NIMBUS_LOCK_FILE: hp_dir + '/nimbus.lock',
+	NIMBUS_LOG_FILE: hp_dir + '/nimbus.log',
+	NIMBUS_RULES_FILE: hp_dir + '/rules.nft',
+	NIMBUS_INIT_SCRIPT: hp_init,
+	NIMBUS_NFT_BIN: hp_nft,
+	NIMBUS_NFT_DRY_RUN: '0',
+	NIMBUS_NFT_CHECK_ONLY: '0',
+	NIMBUS_SKIP_HOTPLUG_RELOAD: '0',
+	NIMBUS_SKIP_ROUTES: '1'
+});
+check(hp_rc == 0 && index(fs.readfile(hp_trace) || '', 'stop_daemon') >= 0,
+	'hotplug unhealable missing table invokes init.d stop_daemon');
+
 printf('test_supervisor.uc: %d assertions passed\n', passed);

@@ -138,7 +138,7 @@ check(dm_custom.noresolv == '1' &&
 	dm_custom.server[1] == '192.168.1.2#5353',
 	'dnsmasq_custom mode sets custom_servers and restores original cachesize/dnssec from backup');
 
-let res_upstream = dns.setup_dns(null, {
+let res_upstream = dns.apply_dns(null, {
 	mode: 'dnsmasq_singbox',
 	effective_dns_port: 5354,
 	uci_confdir: conf_dir,
@@ -147,7 +147,7 @@ let res_upstream = dns.setup_dns(null, {
 	runner: () => 0
 });
 check(res_upstream.ok === true && get_dnsmasq_uci().server[0] == '127.0.0.1#5354',
-	'setup_dns in dnsmasq_singbox mode forwards to 127.0.0.1#<port>');
+	'apply_dns in dnsmasq_singbox mode forwards to 127.0.0.1#<port>');
 
 // 4. Lossless restore_dns restores original state and deletes dns_backup.json
 let restore_calls = [];
@@ -739,5 +739,95 @@ check(apply_precomp_sb.ok === true && apply_precomp_sb.domain_count == 400 &&
 	apply_precomp_none.ok === true && apply_precomp_none.domain_count == 5000 &&
 	fs.stat(precomp_bkp) == null,
 	'apply_dns (both dnsmasq_singbox and none modes) reuses options.precompiled without recompiling ACL DNS');
+
+// Block-only domain rules must NOT report dnsmasq_nftset: true (avoids poisoning state.json)
+let blk_only_comp = dns.compile_acl_dns({
+	global: {},
+	dns: { mode: 'none' },
+	access: { enabled: '1' },
+	r_blk_only: { '.type': 'access_rule', enabled: '1', match_type: 'domain', domains: [ 'ads.example.com' ], proto: 'all', policy: 'block' }
+}, {
+	mode: 'none',
+	dnsmasq_has_nftset: false
+});
+check(blk_only_comp.ok === true &&
+	blk_only_comp.dnsmasq_nftset === null &&
+	blk_only_comp.has_nftset_rules === false,
+	'compile_acl_dns returns dnsmasq_nftset=null for block-only domain rules');
+
+// No-nftset dnsmasq with proxy-only domain rule yields empty output and has_nftset_rules=false
+let no_nftset_empty_comp = dns.compile_acl_dns({
+	global: {},
+	dns: { mode: 'none' },
+	access: { enabled: '1' },
+	r_px_only: { '.type': 'access_rule', enabled: '1', match_type: 'domain', domains: [ 'px.example.com' ], proto: 'all', policy: 'proxy' }
+}, {
+	mode: 'none',
+	dnsmasq_has_nftset: false
+});
+check(no_nftset_empty_comp.ok === true &&
+	no_nftset_empty_comp.content == '' &&
+	no_nftset_empty_comp.has_nftset_rules === false &&
+	no_nftset_empty_comp.dnsmasq_nftset === false,
+	'compile_acl_dns returns has_nftset_rules=false when no-nftset produces empty ACL');
+
+// validate_dns_params rejects unsupported mode and empty custom_servers
+let vp_bad_mode = dns.validate_dns_params({ dns: { mode: 'bogus' } });
+let vp_empty_srv = dns.validate_dns_params({ dns: { mode: 'dnsmasq_custom', custom_servers: [] } });
+let vp_ok = dns.validate_dns_params({ dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } });
+check(vp_bad_mode.ok === false && vp_empty_srv.ok === false && vp_ok.ok === true && vp_ok.dns_port == 5353,
+	'validate_dns_params validates mode, custom_servers, and singbox_dns_port');
+
+// Corrupted dns_backup.json fails fast in apply_dns without modifying dhcp UCI
+let corrupt_bkp = work_dir + '/corrupt_dns_backup.json';
+common.atomic_write(corrupt_bkp, '{not-valid-json', 0600);
+let corrupt_res = dns.apply_dns({ global: {}, dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } }, {
+	uci_confdir: multi_dhcp_dir,
+	uci_savedir: multi_save_dir,
+	backup_path: corrupt_bkp,
+	acl_conf_dir: precomp_cdir,
+	skip_test: true,
+	skip_reload: true
+});
+check(corrupt_res.ok === false && corrupt_res.code == common.ERR_VALIDATE_FAILED,
+	'apply_dns fails fast when existing dns_backup.json is corrupted');
+
+// Multi-instance dnsmasq _section affinity restores original section even if lan_interfaces changes
+let aff_conf = work_dir + '/aff_conf';
+let aff_save = work_dir + '/aff_save';
+let aff_bkp = work_dir + '/aff_backup.json';
+let aff_acl = work_dir + '/aff_acl';
+common.ensure_dir(aff_conf, 0755);
+common.ensure_dir(aff_save, 0755);
+common.ensure_dir(aff_acl, 0755);
+common.atomic_write(aff_conf + '/dhcp',
+	"config dnsmasq 'dm_a'\n\toption noresolv '0'\n\toption cachesize '1000'\n\tlist interface 'lan'\n\n" +
+	"config dnsmasq 'dm_b'\n\toption noresolv '0'\n\toption cachesize '2000'\n\tlist interface 'guest'\n",
+	0644);
+let aff_takeover = dns.apply_dns({ global: { lan_interfaces: [ 'lan' ] }, dns: { mode: 'dnsmasq_singbox', singbox_dns_port: '5353' } }, {
+	uci_confdir: aff_conf,
+	uci_savedir: aff_save,
+	backup_path: aff_bkp,
+	acl_conf_dir: aff_acl,
+	skip_test: true,
+	skip_reload: true
+});
+let aff_snap = common.read_json(aff_bkp);
+check(aff_takeover.ok === true && aff_snap?._section == 'dm_a',
+	'apply_dns records matched _section in dns_backup.json');
+let aff_restore = dns.restore_dns({
+	uci: { global: { lan_interfaces: [ 'guest' ] } },
+	uci_confdir: aff_conf,
+	uci_savedir: aff_save,
+	backup_path: aff_bkp,
+	acl_conf_dir: aff_acl,
+	skip_reload: true
+});
+let aff_cur = uci.cursor(aff_conf, aff_save);
+let aff_dm_a_cache = aff_cur.get('dhcp', 'dm_a', 'cachesize');
+let aff_dm_a_noresolv = aff_cur.get('dhcp', 'dm_a', 'noresolv');
+aff_cur.unload('dhcp');
+check(aff_restore.ok === true && aff_dm_a_cache == '1000' && aff_dm_a_noresolv == '0',
+	'restore_dns restores original _section even when lan_interfaces changed');
 
 printf('test_dns_manager.uc: %d assertions passed\n', passed);

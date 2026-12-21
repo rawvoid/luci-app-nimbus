@@ -584,7 +584,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 ## 6. `dnsmasq` 托管与访问控制域名编译规范 (`dns_manager.uc`)
 
 1. **UCI 上游接管与快照（`/etc/nimbus/dns_backup.json`）**：
-   - 首次接管（`dns.mode` 为 `'dnsmasq_singbox'` 或 `'dnsmasq_custom'`）时备份 `dhcp.@dnsmasq[0]` 原始字段（`noresolv`、`resolvfile`、`server`、`cachesize`、`dnssec`、`rebind_protection`），已有快照绝不覆写。
+   - 首次接管（`dns.mode` 为 `'dnsmasq_singbox'` 或 `'dnsmasq_custom'`）时备份所匹配 `dhcp.@dnsmasq` 节的 `_section` 标识及原始字段（`noresolv`、`resolvfile`、`server`、`cachesize`、`dnssec`、`rebind_protection`），已有快照绝不覆写（快照损坏时显式报错中止）。
    - `'dnsmasq_singbox'` 模式写入 `127.0.0.1#<port>`、`noresolv='1'`、`cachesize='0'`、`dnssec='0'`，按需关闭 `rebind_protection`；`'dnsmasq_custom'` 模式写入 `custom_servers`。
 2. **访问控制动态域名规则编译（`99-nimbus-acl.conf` 位于 `dnsmasq` 受管 `tmpfs` `confdir`）**：
    - **能力探测**：执行 `dnsmasq --version` 精确检测编译特性是否包含独立词 `nftset`（排除 `no-nftset`）。若不支持 `nftset`，跳过全部 `nftset=` 与关联直连 `server=` 输出，仅保留 `block` 规则的 `local=/.../`，并在 `warnings` 中提示安装 `dnsmasq-full`。
@@ -598,7 +598,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
      - 比对新生成内容与在用 `99-nimbus-acl.conf` 文本是否一致：若 UCI 未变且文本一致，跳过 `dnsmasq` 操作（0 开销）。
      - 若 `99-nimbus-acl.conf` 发生变化，先写入临时文件并执行 `dnsmasq --test -C <tmp>` 语法预检；通过后原子 `rename()` 并执行 `/etc/init.d/dnsmasq restart` 使新 `confdir` 规则立即生效。
 3. **无损还原（服务停止、`fail_open='1'` 回落直连或包卸载 `prerm`）**：
-   - 删除受管 `confdir` 下的 `99-nimbus-acl.conf`；若 `/etc/nimbus/dns_backup.json` 存在则完整恢复 `dhcp.@dnsmasq[0]` 并删除快照；随后重启/重载 `dnsmasq`。
+   - 删除受管 `confdir` 下的 `99-nimbus-acl.conf`；若 `/etc/nimbus/dns_backup.json` 存在则优先按 `_section` 完整恢复原 `dhcp.@dnsmasq` 节并删除快照；随后重启/重载 `dnsmasq`。
 
 ---
 

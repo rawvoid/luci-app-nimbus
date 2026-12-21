@@ -20,10 +20,8 @@ const CORE_TASK_FILE = '/var/run/nimbus/core_task.json';
 const RUNTIME_CACHE_FILE = '/var/run/nimbus/cache.db';
 
 // Persistent paths (/etc/nimbus)
-const ETC_DIR = '/etc/nimbus';
 const COMPOSERS_DIR = '/etc/nimbus/composers';
 const PROFILES_DIR = '/etc/nimbus/profiles';
-const LISTS_DIR = '/etc/nimbus/lists';
 const LOCAL_LISTS_DIR = '/etc/nimbus/lists/local';
 const CACHE_LISTS_DIR = '/etc/nimbus/lists/cache';
 const BIN_DIR = '/etc/nimbus/bin';
@@ -49,7 +47,6 @@ const MAX_DIRECT_TEXT_BYTES = 262144;
 const LOG_HIGH_BYTES = 524288;
 const LOG_KEEP_BYTES = 262144;
 
-const TABLE_NAME = 'inet nimbus';
 const NIMBUS_GROUP = 'nimbus';
 const LIST_MIN_PREFIX_V4 = 8;
 const LIST_MIN_PREFIX_V6 = 16;
@@ -1295,11 +1292,10 @@ function cron_sync_tag(tag, line_or_null, crontab_path, opts) {
 	if (!atomic_write(cpath, new_raw, 0600))
 		return { ok: false, changed: false, error: 'failed to write crontab' };
 
-	let changed = true;
-	if (changed === true && opts?.skip_reload !== true && cpath == CRONTABS_ROOT && fs.access('/etc/init.d/cron', 'x'))
+	if (opts?.skip_reload !== true && cpath == CRONTABS_ROOT && fs.access('/etc/init.d/cron', 'x'))
 		system([ '/etc/init.d/cron', 'reload' ], 5000);
 
-	return { ok: true, changed: changed };
+	return { ok: true, changed: true };
 }
 
 function sync_built_cron(b, opts) {
@@ -1614,10 +1610,8 @@ export {
 	CORE_TASK_FILE,
 	RUNTIME_CACHE_FILE,
 	LOG_FILE,
-	ETC_DIR,
 	COMPOSERS_DIR,
 	PROFILES_DIR,
-	LISTS_DIR,
 	LOCAL_LISTS_DIR,
 	CACHE_LISTS_DIR,
 	BIN_DIR,
@@ -1633,7 +1627,6 @@ export {
 	MAX_DIRECT_TEXT_BYTES,
 	LOG_HIGH_BYTES,
 	LOG_KEEP_BYTES,
-	TABLE_NAME,
 	NIMBUS_GROUP,
 	GROUP_FILE,
 	LIST_MIN_PREFIX_V4,

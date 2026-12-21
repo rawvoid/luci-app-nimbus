@@ -2610,3 +2610,12 @@ msgstr "请为该动作至少添加一条匹配条件；全量兜底请使用“
 
 msgid "Remove \"%s\"? It will be unlinked from rule(s): %s. Rule(s) left without conditions will be disabled: %s."
 msgstr "确定移除“%s”吗？将从以下规则解除关联：%s。移除后无剩余条件的规则将被自动禁用：%s。"
+
+msgid "Composer \"%s\" was saved to disk, but service reload failed: %s"
+msgstr "编排配置“%s”已写入磁盘，但服务重载失败：%s"
+
+msgid "Previous changes were saved, but newer edits remain unsaved."
+msgstr "先前的改动已保存，但期间产生的新编辑仍未保存。"
+
+msgid "Reset was skipped because the draft changed while reloading."
+msgstr "重新加载期间草稿已发生改动，已跳过重置以避免覆盖。"

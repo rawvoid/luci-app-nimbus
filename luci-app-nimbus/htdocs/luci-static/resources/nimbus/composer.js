@@ -491,6 +491,7 @@ function renderWorkspace(opts) {
 	var savedExists = Boolean(initComp.exists);
 	var savedMtime = initComp.mtime || null;
 	var dirty = false;
+	var draftRev = 0;
 	var busy = false;
 	var destroyed = false;
 	var unloadAttached = false;
@@ -586,6 +587,7 @@ function renderWorkspace(opts) {
 
 	function markDirty(optsDirty) {
 		dirty = true;
+		draftRev++;
 		setBeforeUnload(true);
 		renderHeader();
 		if (!optsDirty || !optsDirty.skipTabRender)
@@ -1273,6 +1275,7 @@ function renderWorkspace(opts) {
 		if (!jsonStr)
 			return Promise.resolve(false);
 
+		var saveRev = draftRev;
 		busy = true;
 		renderHeader();
 
@@ -1286,7 +1289,31 @@ function renderWorkspace(opts) {
 			busy = false;
 			if (destroyed)
 				return false;
+			var draftUnchanged = (draftRev === saveRev);
 			if (!res || res.ok === false) {
+				var persisted = Boolean(res && res.reload_required === true && res.reloaded === false && res.mtime != null);
+				if (persisted) {
+					savedExists = true;
+					savedMtime = res.mtime || savedMtime;
+					if (draftUnchanged) {
+						composerName = res.name || trimmedName;
+						nameInput.value = composerName;
+						draft = parseComposerFromPayload(res);
+						nodeCounts.key = '';
+						syncOverrideTextFromDraft();
+						dirty = false;
+						setBeforeUnload(false);
+					}
+					nimbusApi.notifyError(_('Composer "%s" was saved to disk, but service reload failed: %s').format(
+						res.name || trimmedName, nimbusApi.formatError(res)));
+					nimbusApi.notifyWarnings(_('Composer Warnings:'), res.warnings);
+					renderHeader();
+					if (draftUnchanged)
+						renderActiveTab();
+					if ((!saveOpts || !saveOpts.skipOnSaved) && typeof options.onSaved === 'function')
+						options.onSaved(res);
+					return false;
+				}
 				nimbusApi.notifyError(res);
 				if (res)
 					nimbusApi.notifyWarnings(_('Composer Warnings:'), res.warnings);
@@ -1294,21 +1321,26 @@ function renderWorkspace(opts) {
 				return false;
 			}
 
-			composerName = res.name || trimmedName;
-			nameInput.value = composerName;
-			draft = parseComposerFromPayload(res);
-			nodeCounts.key = '';
-			syncOverrideTextFromDraft();
-			dirty = false;
 			savedExists = true;
 			savedMtime = res.mtime || Math.floor(Date.now() / 1000);
-			setBeforeUnload(false);
+			if (draftUnchanged) {
+				composerName = res.name || trimmedName;
+				nameInput.value = composerName;
+				draft = parseComposerFromPayload(res);
+				nodeCounts.key = '';
+				syncOverrideTextFromDraft();
+				dirty = false;
+				setBeforeUnload(false);
+			} else {
+				nimbusApi.notifyWarning(_('Previous changes were saved, but newer edits remain unsaved.'));
+			}
 
 			if (!saveOpts || !saveOpts.silentSuccess) {
+				var savedLabel = draftUnchanged ? composerName : (res.name || trimmedName);
 				if (reload && res.reloaded && res.state === 'waiting')
-					nimbusApi.notifyWarning(_('Composer "%s" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(composerName));
+					nimbusApi.notifyWarning(_('Composer "%s" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(savedLabel));
 				else if (reload && !isActive)
-					nimbusApi.notifyWarning(_('Composer "%s" saved and validated. Select it as Active Configuration in Settings to apply.').format(composerName));
+					nimbusApi.notifyWarning(_('Composer "%s" saved and validated. Select it as Active Configuration in Settings to apply.').format(savedLabel));
 			}
 
 			var extraWarnings = (Array.isArray(res.warnings) ? res.warnings : []).filter(function(w) {
@@ -1320,7 +1352,8 @@ function renderWorkspace(opts) {
 			nimbusApi.notifyWarnings(_('Composer Warnings:'), extraWarnings);
 
 			renderHeader();
-			renderActiveTab();
+			if (draftUnchanged)
+				renderActiveTab();
 			if ((!saveOpts || !saveOpts.skipOnSaved) && typeof options.onSaved === 'function')
 				options.onSaved(res);
 			return true;
@@ -1338,6 +1371,7 @@ function renderWorkspace(opts) {
 		if (busy)
 			return Promise.resolve(false);
 		headerErrBox.hide();
+		var resetRev = draftRev;
 		busy = true;
 		renderHeader();
 
@@ -1350,20 +1384,25 @@ function renderWorkspace(opts) {
 				renderHeader();
 				return false;
 			}
-			composerName = res.name || composerId;
-			composerFilename = res.filename || composerFilename;
-			isActive = Boolean(res.active);
-			nameInput.value = composerName;
-			dom.content(filenameCode, composerFilename || '-');
-			draft = parseComposerFromPayload(res);
 			if (Array.isArray(res.profiles))
 				profiles = res.profiles.slice();
 			if (res.auto_inbounds)
 				autoInbounds = res.auto_inbounds;
 			if (res.upstream_dns !== undefined)
 				upstreamDns = res.upstream_dns || null;
+			isActive = Boolean(res.active);
 			savedExists = Boolean(res.exists);
 			savedMtime = res.mtime || null;
+			if (draftRev !== resetRev) {
+				nimbusApi.notifyWarning(_('Reset was skipped because the draft changed while reloading.'));
+				renderHeader();
+				return false;
+			}
+			composerName = res.name || composerId;
+			composerFilename = res.filename || composerFilename;
+			nameInput.value = composerName;
+			dom.content(filenameCode, composerFilename || '-');
+			draft = parseComposerFromPayload(res);
 			nodeCounts.key = '';
 			syncOverrideTextFromDraft();
 			dirty = false;
@@ -1480,6 +1519,11 @@ function renderWorkspace(opts) {
 			rawTextarea.disabled = state;
 		}
 
+		var modalEl = null;
+		function isModalStale() {
+			return cancelled || destroyed || !modalEl || modalEl.isConnected === false;
+		}
+
 		submitBtn.addEventListener('click', function() {
 			if (inFlight)
 				return;
@@ -1505,7 +1549,7 @@ function renderWorkspace(opts) {
 					source: 'profile',
 					profile_id: pid
 				}).then(function(res) {
-					if (cancelled)
+					if (isModalStale())
 						return;
 					setBusy(false);
 					if (!res || res.ok === false) {
@@ -1514,7 +1558,7 @@ function renderWorkspace(opts) {
 					}
 					applyNewDraft(parseComposerFromPayload(res), res.warnings);
 				}).catch(function(err) {
-					if (cancelled)
+					if (isModalStale())
 						return;
 					setBusy(false);
 					errBox.show(nimbusApi.formatError(err));
@@ -1541,7 +1585,7 @@ function renderWorkspace(opts) {
 				source: 'json',
 				content: raw
 			}).then(function(res) {
-				if (cancelled)
+				if (isModalStale())
 					return;
 				setBusy(false);
 				if (!res || res.ok === false) {
@@ -1550,7 +1594,7 @@ function renderWorkspace(opts) {
 				}
 				applyNewDraft(parseComposerFromPayload(res), res.warnings);
 			}).catch(function(err) {
-				if (cancelled)
+				if (isModalStale())
 					return;
 				setBusy(false);
 				errBox.show(nimbusApi.formatError(err));
@@ -1588,7 +1632,7 @@ function renderWorkspace(opts) {
 			])
 		);
 
-		ui.showModal(_('Presets & Import'), modalNodes, 'cbi-modal');
+		modalEl = ui.showModal(_('Presets & Import'), modalNodes, 'cbi-modal');
 	}
 
 	function renderHeader() {

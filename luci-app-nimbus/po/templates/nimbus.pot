@@ -2605,3 +2605,12 @@ msgstr ""
 
 msgid "Remove \"%s\"? It will be unlinked from rule(s): %s. Rule(s) left without conditions will be disabled: %s."
 msgstr ""
+
+msgid "Composer \"%s\" was saved to disk, but service reload failed: %s"
+msgstr ""
+
+msgid "Previous changes were saved, but newer edits remain unsaved."
+msgstr ""
+
+msgid "Reset was skipped because the draft changed while reloading."
+msgstr ""

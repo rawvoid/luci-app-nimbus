@@ -677,7 +677,7 @@ return view.extend({
 				rows.push([ _('Lockdown Rejected'), _('%d packets').format(cnt.lockdown_rejected_packets || 0) ]);
 			} else {
 				rows = [
-					[ _('TCP Proxied'), _('%d packets (%s)').format(cnt.tcp_packets || 0, nimbusApi.formatBytes(cnt.tcp_bytes || 0)) ],
+					[ _('TCP Proxied'), _('%d connections').format(cnt.tcp_connections || 0) ],
 					[ _('UDP Proxied'), _('%d packets (%s)').format(cnt.udp_packets || 0, nimbusApi.formatBytes(cnt.udp_bytes || 0)) ],
 					[ _('Access Control Blocked'), _('%d packets (%s)').format(cnt.acl_blocked_packets || 0, nimbusApi.formatBytes(cnt.acl_blocked_bytes || 0)) ]
 				];

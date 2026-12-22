@@ -284,7 +284,7 @@ check(state_store.write({
 let self_pid = fs.readlink('/proc/self');
 check(common.atomic_write(pid_file, self_pid + '\n', 0644), 'seed sing-box.pid with live pid');
 rpc_cfg.mock_counters = {
-	tcp_packets: 1234, tcp_bytes: 567890,
+	tcp_connections: 1234,
 	udp_packets: 42, udp_bytes: 8400,
 	acl_blocked_packets: 19, acl_blocked_bytes: 1520,
 	lockdown_rejected_packets: 0
@@ -309,7 +309,8 @@ check(st_res.ok === true && st_res.state == 'running' &&
 	st_res.effective.lan_ifaces?.[0] == 'br-lan' &&
 	st_res.effective.wan_interfaces?.[0] == 'wan' &&
 	st_res.access.v4_count == 100 && st_res.access.domain_count == 5 && st_res.access.dnsmasq_nftset === true &&
-	st_res.counters.tcp_packets == 1234 && st_res.counters.udp_packets == 42 &&
+	st_res.counters.tcp_connections == 1234 && !exists(st_res.counters, 'tcp_packets') && !exists(st_res.counters, 'tcp_bytes') &&
+	st_res.counters.udp_packets == 42 &&
 	st_res.counters.acl_blocked_packets == 19 && st_res.counters.acl_blocked_bytes == 1520 &&
 	st_res.apis.singbox_api.has_secret === true && st_res.apis.clash_api.has_secret === true,
 	'status aggregates state.json, live /proc/<pid>, core, access summary, counters, and API flags');
@@ -937,7 +938,8 @@ check(st_probe.ok === true && st_probe.process.running === false && st_probe.pro
 	st_probe.effective.outbound_mark == '0xfe' &&
 	st_probe.effective.proxy_mark == '0x2' &&
 	st_probe.effective.route_table == 102 &&
-	st_probe.counters.tcp_packets == 77 && st_probe.counters.udp_packets == 11 &&
+	st_probe.counters.tcp_connections == 77 && !exists(st_probe.counters, 'tcp_packets') && !exists(st_probe.counters, 'tcp_bytes') &&
+	st_probe.counters.udp_packets == 11 &&
 	st_probe.core.version == '1.14.4' && st_probe.active_kind == 'profile' && st_probe.active_name == 'Main Sub',
 	'status detects stale dead PID, exposes normalized effective proxy_mark/route_table, and probes nft counters + core version');
 
@@ -948,7 +950,7 @@ check(common.atomic_write(mock_nft_fail, '#!/bin/sh\necho "Error: No such file o
 rpc_cfg.nft_bin = mock_nft_fail;
 let st_probe_fail = call_rpc('status', {});
 check(st_probe_fail.ok === true &&
-	st_probe_fail.counters.tcp_packets == 0 &&
+	st_probe_fail.counters.tcp_connections == 0 &&
 	st_probe_fail.counters.udp_packets == 0 &&
 	!exists(st_probe_fail.counters, 'ok') &&
 	!exists(st_probe_fail.counters, 'error'),
@@ -1721,7 +1723,7 @@ let apply_cnt_after_edit = length(filter(split(fs.readfile(live_apply_log) || ''
 let applied_script_edit = fs.readfile(live_last_nft) || '';
 check(ar_live_edit.ok === true && ar_live_edit.hot_reloaded === true &&
 	apply_cnt_after_edit == 2 &&
-	index(applied_script_edit, 'counter tcp_proxied { packets 987 bytes 654321 }') >= 0 &&
+	index(applied_script_edit, 'counter tcp_proxied { packets 987 bytes 0 }') >= 0 &&
 	index(applied_script_edit, 'counter udp_proxied { packets 54 bytes 10800 }') >= 0 &&
 	index(applied_script_edit, 'counter acl_blocked { packets 33 bytes 3300 }') >= 0,
 	'active rule edit returns hot_reloaded=true and preserves live table inet nimbus counters');
@@ -1743,7 +1745,7 @@ let after_rule_ids = map(after_reord_astat.rules || [], (r) => r.id);
 let applied_script_reord = fs.readfile(live_last_nft) || '';
 check(reord_e2e.ok === true && reord_e2e.target == 'rule' && reord_e2e.hot_reloaded === true &&
 	join(',', after_rule_ids) == join(',', reversed_rule_ids) &&
-	index(applied_script_reord, 'counter tcp_proxied { packets 987 bytes 654321 }') >= 0,
+	index(applied_script_reord, 'counter tcp_proxied { packets 987 bytes 0 }') >= 0,
 	'access_reorder(target=rule) executes end-to-end via rpc_worker.uc, updates order, and preserves counters');
 
 // 15. Track 2 RPC hardening regressions: dnsmasq binary stat invalidation, >256KB upload list_save, status fallback, & core_install crash recovery

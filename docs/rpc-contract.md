@@ -122,8 +122,7 @@
     "dnsmasq_nftset": true
   },
   "counters": {
-    "tcp_packets": 152410,
-    "tcp_bytes": 184291020,
+    "tcp_connections": 15241,
     "udp_packets": 48920,
     "udp_bytes": 32910440,
     "acl_blocked_packets": 128,
@@ -157,6 +156,7 @@
 }
 ```
 > `state` 枚举值：`"stopped"` | `"preparing"` | `"waiting"` | `"running"` | `"lockdown"`。`static_guard` 为 `true` 表示当前 `table inet nimbus` 挂载的是 20 行极简静态护栏（阻断 LAN 公网转发与非 `lo` `:53` DNS，不接管 `dnsmasq`，路由器本机可自救）；在 `lockdown` 且 `static_guard == false` 时表示运行期崩溃后的原地保表锁定。`active_kind` 枚举值：`"composer"` | `"profile"` | `null`（仅当 `active_profile` 指向有效 `config composer` 时 `composer` 返回编排摘要，否则为 `null`）。`cache.source` 枚举值：`"runtime"` | `"persisted"` | `"none"`，`cache.size` 单位为字节。`status`（只读）不返回明文 API `secret`。`effective.local_dns_source` 枚举值：`"none"` | `"wan"` | `"pending"`。当前 `proxy_mode` 固定为 `"tproxy_redirect"`。
+> `counters` 口径说明：`tcp_connections` 来自 `type nat` 链（`prerouting_tcp`/`output_tcp`）的 `tcp_proxied` 计数器，反映新建 TCP 代理连接数（内核 NAT 链仅求值每条连接的首包，故不输出无意义的 SYN 字节数）；`udp_packets`/`udp_bytes` 为进入 `tproxy` 的上行 UDP 包数与字节数；`acl_blocked_*` 为 `forward_acl` 阻断包数与字节数；`lockdown_rejected_packets` 为静态护栏阻断包数。
 > `warnings` 数组元素为结构化对象 `{ "code": "W_...", "scope": "acl"|"config"|"fw4"|"runtime", "message": "..." }`（由 `state_store.uc` 统一去重与按 `scope` 替换，前端按 `code` 精确过滤）。
 
 ### 2.2 `api_secret`（写）

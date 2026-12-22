@@ -1150,15 +1150,13 @@ check(common.atomic_write(seeded_rules_file, seeded_rules, 0600) &&
 check(run_sup_cmd('--prepare-reload', restart_env) == 10, '--prepare-reload skips restart (rc=10) when unchanged');
 let ctrs_after_reload = nft.get_counters({ nft_bin: nft_bin });
 check(ctrs_after_reload.ok === true &&
-	ctrs_after_reload.tcp_packets == 7 &&
-	ctrs_after_reload.tcp_bytes == 700,
+	ctrs_after_reload.tcp_connections == 7,
 	'--prepare-reload preserves existing nftables counters');
 check(run_sup_cmd('--prepare-restart', restart_env) == 0, '--prepare-restart always returns 0 even when config/core/gid are unchanged');
 let ctrs_after_restart = nft.get_counters({ nft_bin: nft_bin });
 check(nft.table_exists({ nft_bin: nft_bin }) &&
 	ctrs_after_restart.ok === true &&
-	ctrs_after_restart.tcp_packets == 0 &&
-	ctrs_after_restart.tcp_bytes == 0 &&
+	ctrs_after_restart.tcp_connections == 0 &&
 	state_store.read(restart_env.NIMBUS_STATE_FILE)?.state == 'running',
 	'--prepare-restart keeps table inet nimbus intact, resets counters, and maintains state=running');
 

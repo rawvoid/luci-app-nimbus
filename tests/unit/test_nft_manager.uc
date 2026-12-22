@@ -548,10 +548,11 @@ check(reload_nonempty.ok === true && rc_list_set == 0 &&
 
 let live_ctrs = nft.get_counters({ nft_bin: nft_bin });
 check(live_ctrs.ok === true &&
-	live_ctrs.tcp_packets == 0 && live_ctrs.udp_packets == 0 &&
+	live_ctrs.tcp_connections == 0 && !exists(live_ctrs, 'tcp_packets') && !exists(live_ctrs, 'tcp_bytes') &&
+	live_ctrs.udp_packets == 0 &&
 	live_ctrs.acl_blocked_packets == 0 && live_ctrs.acl_blocked_bytes == 0 &&
 	live_ctrs.lockdown_rejected_packets == 0,
-	'live get_counters queries tcp_proxied, udp_proxied, acl_blocked, and lockdown_dropped');
+	'live get_counters queries tcp_proxied (as tcp_connections), udp_proxied, acl_blocked, and lockdown_dropped');
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'delete live_src table');
 
 // Verify reload_sets remains strictly single-batch atomic on nft -f failure (no two-step flush+add fallback)
@@ -575,7 +576,7 @@ check(reload_fail_res.ok === false && length(reload_fail_cmds) == 1 &&
 let sample_counters_json = sprintf('%J', {
 	nftables: [
 		{ metainfo: { version: '1.1.1', json_schema_version: 1 } },
-		{ counter: { family: 'inet', table: 'nimbus', name: 'tcp_proxied', packets: 152410, bytes: 184291020 } },
+		{ counter: { family: 'inet', table: 'nimbus', name: 'tcp_proxied', packets: 15241, bytes: 914460 } },
 		{ counter: { family: 'inet', table: 'nimbus', name: 'udp_proxied', packets: 48920, bytes: 32910440 } },
 		{ counter: { family: 'inet', table: 'nimbus', name: 'acl_blocked', packets: 128, bytes: 9720 } },
 		{ counter: { family: 'inet', table: 'nimbus', name: 'lockdown_dropped', packets: 312, bytes: 24960 } }
@@ -583,11 +584,11 @@ let sample_counters_json = sprintf('%J', {
 });
 let parsed_named = nft.parse_counters(sample_counters_json);
 check(parsed_named.ok === true &&
-	parsed_named.tcp_packets == 152410 &&
+	parsed_named.tcp_connections == 15241 && !exists(parsed_named, 'tcp_packets') && !exists(parsed_named, 'tcp_bytes') &&
 	parsed_named.udp_packets == 48920 &&
 	parsed_named.acl_blocked_packets == 128 && parsed_named.acl_blocked_bytes == 9720 &&
 	parsed_named.lockdown_rejected_packets == 312,
-	'parse_counters parses acl_blocked_packets and acl_blocked_bytes accurately');
+	'parse_counters maps tcp_proxied to tcp_connections and parses udp/acl_blocked/lockdown counters accurately');
 
 // Supernet poisoning defense inside filter_source_ip_list + 2500-CIDR chunking performance + fw4 diagnostics
 let poison_filtered = nft.filter_source_ip_list([ '1.0.0.0/1', '128.0.0.0/1', '198.0.0.0/8', '32.0.0.0/3', '1.0.1.0/24' ], 4);
@@ -839,7 +840,7 @@ check(common.atomic_write(seed_ctr_tmp, seed_ctr_script, 0600) &&
 fs.unlink(seed_ctr_tmp);
 
 let ctrs_seeded = nft.get_counters({ nft_bin: nft_bin });
-check(ctrs_seeded.tcp_packets == 77 && ctrs_seeded.tcp_bytes == 8888 &&
+check(ctrs_seeded.tcp_connections == 77 && !exists(ctrs_seeded, 'tcp_packets') && !exists(ctrs_seeded, 'tcp_bytes') &&
 	ctrs_seeded.acl_blocked_packets == 12 && ctrs_seeded.acl_blocked_bytes == 960,
 	'get_counters reads seeded kernel named counters');
 
@@ -857,11 +858,12 @@ let ctr_apply_2 = nft.apply_rules({
 let ctrs_after_rebuild = nft.get_counters({ nft_bin: nft_bin });
 let committed_structural = fs.readfile(live_ctr_nft) || '';
 check(ctr_apply_2.ok === true && ctr_apply_2.unchanged === false &&
-	ctrs_after_rebuild.tcp_packets == 77 && ctrs_after_rebuild.tcp_bytes == 8888 &&
+	ctrs_after_rebuild.tcp_connections == 77 &&
 	ctrs_after_rebuild.acl_blocked_packets == 12 && ctrs_after_rebuild.acl_blocked_bytes == 960 &&
+	index(ctr_apply_2.rules, 'counter tcp_proxied { packets 77 bytes 0 }') >= 0 &&
 	index(committed_structural, '\tcounter tcp_proxied {}') >= 0 &&
 	index(committed_structural, 'packets 77') < 0,
-	'apply_rules rebuild preserves live named counters in kernel while committing clean canonical rules.nft');
+	'apply_rules rebuild preserves live named counters (tcp_proxied as packets-only connection count) while committing clean canonical rules.nft');
 
 // Subsequent identical call after counter-preserved rebuild still fast-skips!
 let ctr_apply_noop2 = nft.apply_rules({
@@ -883,7 +885,7 @@ let ctr_apply_reset = nft.apply_rules({
 });
 let ctrs_after_reset = nft.get_counters({ nft_bin: nft_bin });
 check(ctr_apply_reset.ok === true && ctr_apply_reset.unchanged === false &&
-	ctrs_after_reset.tcp_packets == 0 && ctrs_after_reset.tcp_bytes == 0 &&
+	ctrs_after_reset.tcp_connections == 0 &&
 	ctrs_after_reset.acl_blocked_packets == 0 && ctrs_after_reset.acl_blocked_bytes == 0,
 	'apply_rules with reset_counters=true resets kernel named counters to 0');
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up live counter preservation test table');
@@ -1606,8 +1608,9 @@ let legacy_ctrs = nft.parse_counters({
 	]
 });
 check(legacy_ctrs.ok === true &&
-	legacy_ctrs.tcp_packets == 0 && legacy_ctrs.udp_packets == 0 &&
+	legacy_ctrs.tcp_connections == 0 && legacy_ctrs.udp_packets == 0 &&
 	legacy_ctrs.lockdown_rejected_packets == 5 && legacy_ctrs.lockdown_rejected_bytes == 500 &&
+	!exists(legacy_ctrs, 'tcp_packets') && !exists(legacy_ctrs, 'tcp_bytes') &&
 	!exists(legacy_ctrs, 'lockdown_dropped_packets') && !exists(legacy_ctrs, 'tun_packets'),
 	'parse_counters parses only the 4 canonical v1.0 named counters and drops legacy/unused fields');
 
@@ -2412,9 +2415,9 @@ let gc_to = nft.get_counters({
 	runner: () => ({ rc: -9, output: 'timed out' })
 });
 let gc_bad_json = nft.parse_counters('{bad json');
-check(gc_err.ok === false && index(gc_err.error, 'No such file') >= 0 && !exists(gc_err, 'tcp_packets') &&
+check(gc_err.ok === false && index(gc_err.error, 'No such file') >= 0 && !exists(gc_err, 'tcp_connections') &&
 	gc_to.ok === false && index(gc_to.error, 'timed out') >= 0 &&
-	gc_bad_json.ok === false && gc_bad_json.code == common.ERR_VALIDATE_FAILED && !exists(gc_bad_json, 'tcp_packets'),
+	gc_bad_json.ok === false && gc_bad_json.code == common.ERR_VALIDATE_FAILED && !exists(gc_bad_json, 'tcp_connections'),
 	'get_counters and parse_counters return ok=false without fake zero fields on nft error, timeout, or invalid JSON');
 
 // check_only writes canonical structural script to out_path while validating live dynamic script

@@ -236,8 +236,7 @@ function table_exists(opts) {
 function parse_counters(raw_input) {
 	let result = {
 		ok: true,
-		tcp_packets: 0,
-		tcp_bytes: 0,
+		tcp_connections: 0,
 		udp_packets: 0,
 		udp_bytes: 0,
 		acl_blocked_packets: 0,
@@ -276,8 +275,7 @@ function parse_counters(raw_input) {
 		let cname = c.name || '';
 
 		if (cname == 'tcp_proxied') {
-			result.tcp_packets += pkts;
-			result.tcp_bytes += bytes;
+			result.tcp_connections += pkts;
 		} else if (cname == 'udp_proxied') {
 			result.udp_packets += pkts;
 			result.udp_bytes += bytes;
@@ -478,7 +476,7 @@ function apply_rules(opts) {
 		let c = get_counters(options);
 		if (c?.ok === true) {
 			preserved_counters = {
-				tcp_proxied: [ c.tcp_packets, c.tcp_bytes ],
+				tcp_proxied: [ c.tcp_connections, 0 ],
 				udp_proxied: [ c.udp_packets, c.udp_bytes ],
 				acl_blocked: [ c.acl_blocked_packets, c.acl_blocked_bytes ]
 			};

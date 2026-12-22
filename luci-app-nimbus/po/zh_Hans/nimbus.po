@@ -1973,7 +1973,10 @@ msgid "None detected"
 msgstr "未检测到"
 
 msgid "TCP Proxied"
-msgstr "TCP 代理流量"
+msgstr "TCP 代理连接"
+
+msgid "%d connections"
+msgstr "%d 个连接"
 
 msgid "%d packets (%s)"
 msgstr "%d 数据包 (%s)"

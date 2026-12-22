@@ -1970,6 +1970,9 @@ msgstr ""
 msgid "TCP Proxied"
 msgstr ""
 
+msgid "%d connections"
+msgstr ""
+
 msgid "%d packets (%s)"
 msgstr ""
 

@@ -468,6 +468,8 @@ function build_runtime_ctx_from_state(st) {
 	let ctx = {};
 	if (eff.outbound_mark != null)
 		ctx.effective_outbound_mark = eff.outbound_mark;
+	if (eff.proxy_mark != null)
+		ctx.effective_proxy_mark = eff.proxy_mark;
 	if (eff.redirect_port != null)
 		ctx.effective_redirect_port = eff.redirect_port;
 	if (eff.tproxy_port != null)

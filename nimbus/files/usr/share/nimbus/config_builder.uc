@@ -629,11 +629,18 @@ function parse_transform_params(uci_cfg, options) {
 	if (cfg_dns_port == null)
 		return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid dns.singbox_dns_port: %s', '' + d.singbox_dns_port));
 
+	let route_table = (p.route_table == null || p.route_table === '')
+		? common.DEFAULT_ROUTE_TABLE
+		: common.parse_int_range(p.route_table, 1, 252);
+	if (route_table == null)
+		return fail(common.ERR_VALIDATE_FAILED, sprintf('invalid proxy.route_table: %s', '' + p.route_table));
+
 	return {
 		ok: true,
 		kernel_ipv6: common.has_kernel_ipv6(options),
 		outbound_mark: outbound_mark,
 		proxy_mark: proxy_mark,
+		route_table: route_table,
 		cfg_redirect_port: cfg_redirect_port,
 		cfg_tproxy_port: cfg_tproxy_port,
 		cfg_dns_port: cfg_dns_port,
@@ -1022,6 +1029,8 @@ function transform_config(raw_cfg, uci_cfg, opts) {
 			core_release_type: options.core_release_type || null,
 			proxy_local: params.proxy_local,
 			effective_outbound_mark: mark_res.effective_outbound_mark,
+			effective_proxy_mark: params.proxy_mark,
+			effective_route_table: params.route_table,
 			effective_redirect_port: inb_res.effective_redirect_port,
 			effective_tproxy_port: inb_res.effective_tproxy_port,
 			effective_dns_port: dns_res.effective_dns_port,

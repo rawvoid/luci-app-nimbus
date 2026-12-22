@@ -9,14 +9,7 @@ const UDP_BUF_MIN_BYTES = 4194304;
 const CMD_TIMEOUT_MS = 5000;
 
 function parse_route_table(val) {
-	if (type(val) == 'int')
-		return (val >= 1 && val <= 252) ? val : common.DEFAULT_ROUTE_TABLE;
-	if (type(val) == 'string' && match(trim(val), /^[0-9]+$/)) {
-		let n = int(trim(val), 10);
-		if (!common.isnan(n) && n >= 1 && n <= 252)
-			return n;
-	}
-	return common.DEFAULT_ROUTE_TABLE;
+	return common.parse_int_range(val, 1, 252) ?? common.DEFAULT_ROUTE_TABLE;
 }
 
 function get_ip_bin(opts) {

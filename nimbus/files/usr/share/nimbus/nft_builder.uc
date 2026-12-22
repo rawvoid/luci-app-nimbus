@@ -624,6 +624,24 @@ function prepare_eval_inputs(uci_cfg, options) {
 	};
 }
 
+function resolve_mark_param(raw, fallback, label) {
+	if (raw == null || raw === '')
+		return { ok: true, value: fallback };
+	let parsed = common.hex_u32_parse(raw);
+	if (parsed == null)
+		return common.fail(common.ERR_VALIDATE_FAILED, sprintf('invalid %s: %s', label, '' + raw));
+	return { ok: true, value: parsed };
+}
+
+function resolve_port_param(raw, fallback, label) {
+	if (raw == null || raw === '')
+		return { ok: true, value: fallback };
+	let parsed = common.parse_int_range(raw, 1, 65535);
+	if (parsed == null)
+		return common.fail(common.ERR_VALIDATE_FAILED, sprintf('invalid %s: %s', label, '' + raw));
+	return { ok: true, value: parsed };
+}
+
 function prepare_rules_plan_ctx(uci_cfg, options) {
 	let p = uci_cfg?.proxy || {};
 	let d = uci_cfg?.dns || {};
@@ -636,31 +654,51 @@ function prepare_rules_plan_ctx(uci_cfg, options) {
 	let hijack_dns_raw = options.hijack_lan_dns ?? d.hijack_lan_dns ?? '0';
 	let hijack_lan_dns = (hijack_dns_raw == '1' || hijack_dns_raw === 1 || hijack_dns_raw === true);
 
-	let outbound_mark_int = common.hex_u32_parse(
-		options.outbound_mark ?? ctx.effective_outbound_mark ?? p.outbound_mark ?? common.DEFAULT_OUTBOUND_MARK
-	) ?? common.DEFAULT_OUTBOUND_MARK;
-	let proxy_mark_int = common.hex_u32_parse(
-		options.proxy_mark ?? p.proxy_mark ?? common.DEFAULT_PROXY_MARK
-	) ?? common.DEFAULT_PROXY_MARK;
+	let om_res = resolve_mark_param(
+		options.outbound_mark ?? ctx.effective_outbound_mark ?? p.outbound_mark,
+		common.DEFAULT_OUTBOUND_MARK,
+		'proxy.outbound_mark'
+	);
+	if (!om_res.ok)
+		return om_res;
 
-	let redirect_port = common.parse_int_range(
-		options.redirect_port ?? ctx.effective_redirect_port ?? p.redirect_port ?? common.DEFAULT_REDIRECT_PORT,
-		1, 65535
-	) ?? common.DEFAULT_REDIRECT_PORT;
-	let tproxy_port = common.parse_int_range(
-		options.tproxy_port ?? ctx.effective_tproxy_port ?? p.tproxy_port ?? common.DEFAULT_TPROXY_PORT,
-		1, 65535
-	) ?? common.DEFAULT_TPROXY_PORT;
+	let pm_res = resolve_mark_param(
+		options.proxy_mark ?? ctx.effective_proxy_mark ?? p.proxy_mark,
+		common.DEFAULT_PROXY_MARK,
+		'proxy.proxy_mark'
+	);
+	if (!pm_res.ok)
+		return pm_res;
+
+	if (om_res.value == pm_res.value)
+		return common.fail(common.ERR_VALIDATE_FAILED, 'proxy.outbound_mark and proxy.proxy_mark must not be equal');
+
+	let rp_res = resolve_port_param(
+		options.redirect_port ?? ctx.effective_redirect_port ?? p.redirect_port,
+		common.DEFAULT_REDIRECT_PORT,
+		'proxy.redirect_port'
+	);
+	if (!rp_res.ok)
+		return rp_res;
+
+	let tp_res = resolve_port_param(
+		options.tproxy_port ?? ctx.effective_tproxy_port ?? p.tproxy_port,
+		common.DEFAULT_TPROXY_PORT,
+		'proxy.tproxy_port'
+	);
+	if (!tp_res.ok)
+		return tp_res;
 
 	let eval_in = prepare_eval_inputs(uci_cfg, options);
 
 	return {
+		ok: true,
 		topology: topology,
 		hijack_lan_dns: hijack_lan_dns,
-		outbound_mark_hex: common.format_hex_u32(outbound_mark_int),
-		proxy_mark_hex: common.format_hex_u32(proxy_mark_int),
-		redirect_port: redirect_port,
-		tproxy_port: tproxy_port,
+		outbound_mark_hex: common.format_hex_u32(om_res.value),
+		proxy_mark_hex: common.format_hex_u32(pm_res.value),
+		redirect_port: rp_res.value,
+		tproxy_port: tp_res.value,
 		lan_bypass_prefixes: (topology == 'main') ? [ 'reserved', 'wan' ] : [ 'reserved' ],
 		out_bypass_prefixes: (topology == 'main') ? [ 'reserved', 'lan', 'wan' ] : [ 'reserved', 'lan' ],
 		...eval_in
@@ -955,6 +993,8 @@ function emit_output_chains(chains, pctx, used_sets, options, verdict_bypass) {
 function build_rules_plan(uci_cfg, opts) {
 	let options = opts || {};
 	let pctx = prepare_rules_plan_ctx(uci_cfg, options);
+	if (!pctx.ok)
+		return pctx;
 	let chains = [];
 	let used_sets = {};
 
@@ -988,6 +1028,7 @@ function build_rules_plan(uci_cfg, opts) {
 	emit_output_chains(chains, pctx, used_sets, options, verdict_bypass);
 
 	return {
+		ok: true,
 		chains: chains,
 		used_sets: used_sets,
 		acl_rules: pctx.acl_rules,
@@ -1021,6 +1062,8 @@ function get_declared_src_sets(uci_cfg, opts) {
 function build_rules_bundle(uci_cfg, net_ctx, opts) {
 	let options = opts || {};
 	let plan = build_rules_plan(uci_cfg, { ...options, topology: net_ctx.topology });
+	if (!plan.ok)
+		return plan;
 	let used_sets = plan.used_sets;
 	let source_map = (type(options.source_entries) == 'object') ? options.source_entries : {};
 	let interval_flags = [ 'flags interval', 'auto-merge' ];
@@ -1101,6 +1144,7 @@ function build_rules_bundle(uci_cfg, net_ctx, opts) {
 	}
 
 	return {
+		ok: true,
 		set_slots: set_slots,
 		target_dom_sets: target_dom_sets,
 		chains_text: join('\n', plan.chains)
@@ -1140,6 +1184,8 @@ function generate_rules(opts) {
 	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let net_ctx = net.resolve_context(uci_cfg, options);
 	let bundle = build_rules_bundle(uci_cfg, net_ctx, options);
+	if (!bundle.ok)
+		die(bundle.error || 'failed to build nftables rules');
 	return render_rules_bundle(bundle, options.preserved_dom_sets, options.preserved_counters);
 }
 

@@ -86,6 +86,8 @@
   },
   "effective": {
     "outbound_mark": "0xff",
+    "proxy_mark": "0x1",
+    "route_table": 100,
     "proxy_local": false,
     "skgid": 450,
     "redirect_port": 7891,

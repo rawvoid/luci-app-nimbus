@@ -1753,34 +1753,34 @@ check(index(explicit_dns_rules, 'ip daddr 222.246.129.80 tcp dport 53 return') >
 	index(omitted_dns_rules, '223.5.5.5') < 0,
 	'generate_rules honors explicit options.acl_direct_dns and never resurrects stale context.acl_direct_dns or options.direct_dns_server when null or omitted');
 
-// 12c. delete_table() fallback flush runs ONLY on res.rc > 0 without creating a zombie table, and skips flush on negative timeout/spawn rc
+// 12c. delete_table() runs inline atomic add+delete without temp files, runs flush-only fallback ONLY on res.rc > 0, and skips flush on negative timeout/spawn rc
 let del_calls = [];
 let del_fb = nft.delete_table({
 	nft_bin: '/usr/sbin/nft',
 	runner: (argv) => {
-		let script_txt = fs.readfile(argv[2]) || '';
-		push(del_calls, script_txt);
+		push(del_calls, argv);
 		if (length(del_calls) == 1)
 			return { rc: 1, output: 'Device or resource busy' };
 		return { rc: 0, output: '' };
 	}
 });
 check(del_fb.ok === false && length(del_calls) == 2 &&
-	del_calls[0] == 'table inet nimbus\ndelete table inet nimbus\n' &&
-	del_calls[1] == 'flush table inet nimbus\n',
-	'delete_table runs flush-only fallback (without table inet nimbus declaration) on rc > 0 and still returns ok=false');
+	length(del_calls[0]) == 2 &&
+	del_calls[0][1] == 'add table inet nimbus; delete table inet nimbus' &&
+	length(del_calls[1]) == 2 &&
+	del_calls[1][1] == 'flush table inet nimbus',
+	'delete_table runs inline add+delete and flush-only fallback on rc > 0 without temp scripts and still returns ok=false');
 
 let del_to_calls = [];
 let del_to = nft.delete_table({
 	nft_bin: '/usr/sbin/nft',
 	runner: (argv) => {
-		let script_txt = fs.readfile(argv[2]) || '';
-		push(del_to_calls, script_txt);
+		push(del_to_calls, argv);
 		return { rc: -9, output: 'command timed out' };
 	}
 });
 check(del_to.ok === false && length(del_to_calls) == 1 &&
-	del_to_calls[0] == 'table inet nimbus\ndelete table inet nimbus\n',
+	del_to_calls[0][1] == 'add table inet nimbus; delete table inet nimbus',
 	'delete_table skips fallback flush on negative timeout/spawn rc (-9) and returns ok=false');
 
 // 13. Vetted nftables dataplane optimization regressions (1A, 1B, 4A+4B, 4D, 4E)
@@ -2323,5 +2323,217 @@ check(nft.resolve_skgid({ skgid: false }) === null &&
 	nft.resolve_skgid({ skgid: '4294967295' }) === null &&
 	nft.resolve_skgid({ skgid: 4294967294 }) === 4294967294,
 	'resolve_skgid delegates bounds validation cleanly to common.parse_int_range');
+
+// 18. Commit 1 hardening: runtime effective_proxy_mark pinning, strict fail-fast mark/port validation,
+//     get_counters error signaling, check_only structural disk invariant, staging/rename/timeout failures,
+//     and tmpfs-unwritable fallback for delete_table & apply_static_guard
+let pin_rules = nft.generate_rules({
+	uci: {
+		global: { proxy_local: '1' },
+		proxy: { proxy_mark: '0x9', outbound_mark: '0xfe', redirect_port: '9991', tproxy_port: '9992' },
+		access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' }
+	},
+	context: {
+		effective_outbound_mark: '0xff',
+		effective_proxy_mark: '0x3',
+		effective_redirect_port: 7891,
+		effective_tproxy_port: 7892
+	},
+	topology: 'main',
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	skip_skgid: true
+});
+check(index(pin_rules, 'meta mark set 0x3') >= 0 &&
+	index(pin_rules, 'meta mark 0x3 iifname "lo"') >= 0 &&
+	index(pin_rules, 'meta mark set 0x9') < 0 &&
+	index(pin_rules, 'meta mark 0xff return') >= 0,
+	'generate_rules pins runtime context.effective_proxy_mark over modified UCI proxy.proxy_mark');
+
+let bad_pm = nft.apply_rules({
+	dry_run: true,
+	output_path: work_dir + '/bad_pm.nft',
+	uci: { proxy: { proxy_mark: 'not_hex' }, access: { enabled: '1' } },
+	topology: 'main',
+	lan_ifaces: [ 'br-lan' ]
+});
+let bad_om = nft.apply_rules({
+	dry_run: true,
+	output_path: work_dir + '/bad_om.nft',
+	uci: { proxy: { outbound_mark: '0x0' }, access: { enabled: '1' } },
+	topology: 'main',
+	lan_ifaces: [ 'br-lan' ]
+});
+let eq_marks = nft.apply_rules({
+	dry_run: true,
+	output_path: work_dir + '/eq_marks.nft',
+	uci: { proxy: { outbound_mark: '0x5', proxy_mark: '0x5' }, access: { enabled: '1' } },
+	topology: 'main',
+	lan_ifaces: [ 'br-lan' ]
+});
+let bad_rp = nft.apply_rules({
+	dry_run: true,
+	output_path: work_dir + '/bad_rp.nft',
+	uci: { proxy: { redirect_port: '70000' }, access: { enabled: '1' } },
+	topology: 'main',
+	lan_ifaces: [ 'br-lan' ]
+});
+let bad_tp = nft.apply_rules({
+	dry_run: true,
+	output_path: work_dir + '/bad_tp.nft',
+	uci: { proxy: { tproxy_port: '0' }, access: { enabled: '1' } },
+	topology: 'main',
+	lan_ifaces: [ 'br-lan' ]
+});
+let gen_threw = false;
+try {
+	nft.generate_rules({
+		uci: { proxy: { proxy_mark: 'zzz' } },
+		topology: 'main',
+		lan_ifaces: [ 'br-lan' ]
+	});
+} catch (e) {
+	gen_threw = (index('' + e, 'proxy.proxy_mark') >= 0);
+}
+check(bad_pm.ok === false && bad_pm.code == common.ERR_VALIDATE_FAILED &&
+	bad_om.ok === false && bad_om.code == common.ERR_VALIDATE_FAILED &&
+	eq_marks.ok === false && eq_marks.code == common.ERR_VALIDATE_FAILED &&
+	bad_rp.ok === false && bad_rp.code == common.ERR_VALIDATE_FAILED &&
+	bad_tp.ok === false && bad_tp.code == common.ERR_VALIDATE_FAILED &&
+	gen_threw === true,
+	'invalid or colliding mark/port parameters fail fast with E_VALIDATE_FAILED instead of silently falling back to defaults');
+
+let gc_err = nft.get_counters({
+	nft_bin: '/usr/sbin/nft',
+	runner: () => ({ rc: 1, output: 'Error: No such file or directory' })
+});
+let gc_to = nft.get_counters({
+	nft_bin: '/usr/sbin/nft',
+	runner: () => ({ rc: -9, output: 'timed out' })
+});
+let gc_bad_json = nft.parse_counters('{bad json');
+check(gc_err.ok === false && index(gc_err.error, 'No such file') >= 0 && !exists(gc_err, 'tcp_packets') &&
+	gc_to.ok === false && index(gc_to.error, 'timed out') >= 0 &&
+	gc_bad_json.ok === false && gc_bad_json.code == common.ERR_VALIDATE_FAILED && !exists(gc_bad_json, 'tcp_packets'),
+	'get_counters and parse_counters return ok=false without fake zero fields on nft error, timeout, or invalid JSON');
+
+// check_only writes canonical structural script to out_path while validating live dynamic script
+let ck_dyn_path = work_dir + '/check_only_dyn.nft';
+let ck_dyn = nft.apply_rules({
+	nft_bin: nft_bin,
+	check_only: true,
+	output_path: ck_dyn_path,
+	uci: mt_uci,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	preserved_dom_sets: { dom_r_dom_v4: [ '93.184.216.34 timeout 2h expires 120s' ] },
+	preserved_counters: { tcp_proxied: [ 5, 500 ], udp_proxied: [ 0, 0 ], acl_blocked: [ 0, 0 ] }
+});
+let ck_dyn_disk = fs.readfile(ck_dyn_path) || '';
+check(ck_dyn.ok === true &&
+	index(ck_dyn.rules, '93.184.216.34') >= 0 &&
+	index(ck_dyn.rules, 'packets 5 bytes 500') >= 0 &&
+	index(ck_dyn_disk, '93.184.216.34') < 0 &&
+	index(ck_dyn_disk, 'packets 5') < 0,
+	'check_only validates live script with dynamic elements while committing canonical structural rules.nft');
+
+// Staging failure, rename failure, and nft timeout (rc < 0) clean up all staged temp files
+let blocker_file = work_dir + '/stage_blocker';
+check(common.write_new_file(blocker_file, 'x', 0600), 'create regular file blocker for staging failure test');
+let stage_fail_apply = nft.apply_rules({
+	nft_bin: '/usr/sbin/nft',
+	output_path: blocker_file + '/rules.nft',
+	uci: mt_uci,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	runner: () => ({ rc: 0, output: '' })
+});
+check(stage_fail_apply.ok === false && stage_fail_apply.stage_failed === true,
+	'apply_rules returns ok=false when staging temp file cannot be created');
+
+let rename_dir = work_dir + '/rename_target_dir';
+let rename_out = rename_dir + '/rules.nft';
+check(common.ensure_dir(rename_out, 0755) && common.write_new_file(rename_out + '/keep', '1', 0600),
+	'create non-empty directory at out_path to trigger rename EISDIR/ENOTEMPTY failure');
+let rename_fail = nft.apply_rules({
+	nft_bin: '/usr/sbin/nft',
+	output_path: rename_out,
+	uci: mt_uci,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	preserved_counters: { tcp_proxied: [ 3, 180 ], udp_proxied: [ 0, 0 ], acl_blocked: [ 0, 0 ] },
+	runner: () => ({ rc: 0, output: '' })
+});
+let leftover_tmps = [];
+for (let entry in (fs.lsdir(rename_dir) || [])) {
+	if (index(entry, '.tmp.') >= 0)
+		push(leftover_tmps, entry);
+}
+check(rename_fail.ok === false && index(rename_fail.error, 'failed to commit') >= 0 && length(leftover_tmps) == 0,
+	'apply_rules cleans up staged temp files when fs.rename fails');
+
+let to_dir = work_dir + '/nft_timeout_dir';
+check(common.ensure_dir(to_dir, 0755), 'create nft_timeout_dir');
+let to_apply = nft.apply_rules({
+	nft_bin: '/usr/sbin/nft',
+	output_path: to_dir + '/rules.nft',
+	uci: mt_uci,
+	lan_ifaces: [ 'br-lan' ],
+	lan_v4: [ '192.168.1.0/24' ],
+	preserved_counters: { tcp_proxied: [ 2, 120 ], udp_proxied: [ 0, 0 ], acl_blocked: [ 0, 0 ] },
+	runner: () => ({ rc: -9, output: '' })
+});
+let to_reload = nft.reload_sets({
+	src_cn_ipv4_v4: [ '1.0.1.0/24' ]
+}, {
+	nft_bin: '/usr/sbin/nft',
+	force_apply: true,
+	output_path: to_dir + '/list_sets.nft',
+	runner: () => ({ rc: -9, output: '' })
+});
+let to_leftovers = [];
+for (let entry in (fs.lsdir(to_dir) || [])) {
+	if (index(entry, '.tmp.') >= 0)
+		push(to_leftovers, entry);
+}
+check(to_apply.ok === false && index(to_apply.error, '-9') >= 0 &&
+	to_reload.ok === false && index(to_reload.error, '-9') >= 0 &&
+	fs.stat(to_dir + '/rules.nft') == null &&
+	fs.stat(to_dir + '/list_sets.nft') == null &&
+	length(to_leftovers) == 0,
+	'apply_rules and reload_sets handle nft timeout (rc < 0) cleanly without leaving staged files or out_path');
+
+// Live kernel test: delete_table and apply_static_guard succeed even when TMPDIR & out_path staging are unwritable
+let repo_root = getenv('NIMBUS_REPO_ROOT') || '/work';
+let nimbus_lib = repo_root + '/nimbus/files/usr/share/nimbus';
+let blocked_tmp = blocker_file + '/unwritable_tmp';
+let sg_fallback_rc = system([
+	'/usr/bin/env', 'TMPDIR=' + blocked_tmp, 'NFT_BIN=' + nft_bin,
+	'/usr/bin/ucode', '-S', '-L', nimbus_lib, '-e',
+	sprintf("import * as nft from 'nft_manager'; let r = nft.apply_static_guard({ output_path: '%s/rules.nft' }); exit((r.ok === true && r.rules_file_unwritten === true) ? 0 : 1);", blocked_tmp)
+]);
+check(sg_fallback_rc == 0 && nft.table_exists({ nft_bin: nft_bin }) === true,
+	'apply_static_guard falls back to inline nft execution when tmpfs/staging is unwritable');
+
+let del_fallback_rc = system([
+	'/usr/bin/env', 'TMPDIR=' + blocked_tmp, 'NFT_BIN=' + nft_bin,
+	'/usr/bin/ucode', '-S', '-L', nimbus_lib, '-e',
+	"import * as nft from 'nft_manager'; let r = nft.delete_table(); exit((r.ok === true) ? 0 : 1);"
+]);
+check(del_fallback_rc == 0 && nft.table_exists({ nft_bin: nft_bin }) === false,
+	'delete_table succeeds via zero-tmpfs inline nft fallback even when TMPDIR is completely unwritable');
+
+// Live kernel test: writable out_path + unwritable TMPDIR (staging succeeds, run_cmd_capture tmp_failed -> direct fallback commits both kernel table and rules.nft)
+let sg_writable_out = work_dir + '/sg_tmpfail_rules.nft';
+let sg_tmpfail_rc = system([
+	'/usr/bin/env', 'TMPDIR=' + blocked_tmp, 'NFT_BIN=' + nft_bin,
+	'/usr/bin/ucode', '-S', '-L', nimbus_lib, '-e',
+	sprintf("import * as nft from 'nft_manager'; let r = nft.apply_static_guard({ output_path: '%s' }); exit((r.ok === true && r.rules_file_unwritten !== true) ? 0 : 1);", sg_writable_out)
+]);
+check(sg_tmpfail_rc == 0 &&
+	nft.table_exists({ nft_bin: nft_bin }) === true &&
+	fs.stat(sg_writable_out) != null &&
+	nft.delete_table({ nft_bin: nft_bin }).ok === true,
+	'apply_static_guard falls back to direct nft execution and still commits rules.nft when out_path is writable but TMPDIR is unwritable');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

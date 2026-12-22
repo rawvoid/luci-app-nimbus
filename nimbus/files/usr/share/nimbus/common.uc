@@ -177,7 +177,7 @@ function ensure_dir(path, mode) {
 	return (st2 != null && st2.type == 'directory');
 }
 
-function atomic_write(path, content, mode) {
+function write_new_file(path, content, mode) {
 	if (type(path) != 'string' || length(path) == 0 || type(content) != 'string')
 		return false;
 
@@ -186,33 +186,44 @@ function atomic_write(path, content, mode) {
 	if (parent && parent != '.' && parent != '/' && !ensure_dir(parent, 0755))
 		return false;
 
-	let tmp_path = next_tmp_path(path);
-	let fh = fs.open(tmp_path, 'wx', 0600);
+	let fh = fs.open(path, 'wx', 0600);
 	if (!fh)
 		return false;
 
 	let written = fh.write(content);
 	if (written == null || written != length(content)) {
 		fh.close();
-		fs.unlink(tmp_path);
+		fs.unlink(path);
 		return false;
 	}
 
 	if (!fh.flush()) {
 		fh.close();
-		fs.unlink(tmp_path);
+		fs.unlink(path);
 		return false;
 	}
 
 	if (!fh.close()) {
-		fs.unlink(tmp_path);
+		fs.unlink(path);
 		return false;
 	}
 
-	if (!fs.chmod(tmp_path, file_mode)) {
-		fs.unlink(tmp_path);
+	if (!fs.chmod(path, file_mode)) {
+		fs.unlink(path);
 		return false;
 	}
+
+	return true;
+}
+
+function atomic_write(path, content, mode) {
+	if (type(path) != 'string' || length(path) == 0 || type(content) != 'string')
+		return false;
+
+	let file_mode = (mode != null) ? mode : 0644;
+	let tmp_path = next_tmp_path(path);
+	if (!write_new_file(tmp_path, content, file_mode))
+		return false;
 
 	if (!fs.rename(tmp_path, path)) {
 		fs.unlink(tmp_path);
@@ -945,7 +956,7 @@ function run_cmd_capture(argv, timeout_ms, runner_fn) {
 
 	let tmp_out = create_secure_tmp_file('nimbus-cmd-out');
 	if (!tmp_out)
-		return { rc: -1, output: 'failed to create temporary output file' };
+		return { rc: -1, output: 'failed to create temporary output file', tmp_failed: true };
 	tmp_out.fh.close();
 
 	let sh_argv = [ '/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>&1', 'sh', tmp_out.path, ...argv ];
@@ -1675,6 +1686,7 @@ export {
 	remove_tree,
 	next_tmp_path,
 	ensure_dir,
+	write_new_file,
 	atomic_write,
 	copy_file_atomic,
 	read_json,

@@ -6,6 +6,9 @@ import * as uloop from 'uloop';
 import * as common from 'common';
 import * as state_store from 'state_store';
 import * as nft from 'nft_manager';
+import * as route from 'route_manager';
+import * as am from 'access_manager';
+import * as cb from 'config_builder';
 
 let passed = 0;
 
@@ -2044,5 +2047,124 @@ let hp_rc = run_sup_isolated('--hotplug', {
 });
 check(hp_rc == 0 && index(fs.readfile(hp_trace) || '', 'stop_daemon') >= 0,
 	'hotplug unhealable missing table invokes init.d stop_daemon');
+
+// 19. Runtime proxy_mark & route_table pinning across preserved-live reload failure, ACL hot-reload, and hotplug ensure_routes
+let pm_dir = work_dir + '/proxy_mark_pin';
+let pm_conf = pm_dir + '/etc_config';
+let pm_save = pm_dir + '/tmp_uci';
+let pm_profs = pm_dir + '/profiles';
+let pm_state = pm_dir + '/state.json';
+let pm_pid = pm_dir + '/sing-box.pid';
+let pm_rules = pm_dir + '/rules.nft';
+let pm_bin = pm_dir + '/mock-sing-box.sh';
+common.ensure_dir(pm_conf, 0755);
+common.ensure_dir(pm_save, 0755);
+common.ensure_dir(pm_profs, 0755);
+common.atomic_write(pm_bin, '#!/bin/sh\nif [ "$1" = "version" ]; then echo "sing-box version 1.14.4"; exit 0; fi\nexit 0\n', 0755);
+common.write_json_atomic(pm_profs + '/main.json', {
+	inbounds: [],
+	outbounds: [ { type: 'direct', tag: 'direct' } ],
+	route: { rules: [] }
+}, 0600);
+common.atomic_write(pm_conf + '/nimbus',
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption proxy_local '1'\n\toption active_profile 'p_main'\n\n" +
+	"config proxy 'proxy'\n\toption outbound_mark '0xff'\n\toption proxy_mark '0x2'\n\toption route_table '102'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'none'\n\n" +
+	"config profile 'p_main'\n\toption name 'Main'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'main.json'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n",
+	0644);
+let pm_env = {
+	...iso_env,
+	NIMBUS_UCI_CONFDIR: pm_conf,
+	NIMBUS_UCI_SAVEDIR: pm_save,
+	NIMBUS_PROFILES_DIR: pm_profs,
+	NIMBUS_RUNTIME_DIR: pm_dir,
+	NIMBUS_STATE_FILE: pm_state,
+	NIMBUS_PID_FILE: pm_pid,
+	NIMBUS_LOCK_FILE: pm_dir + '/nimbus.lock',
+	NIMBUS_LOG_FILE: pm_dir + '/nimbus.log',
+	NIMBUS_RULES_FILE: pm_rules,
+	NIMBUS_LIST_SETS_FILE: pm_dir + '/list_sets.nft',
+	NIMBUS_WAN_SETS_FILE: pm_dir + '/wan_sets.nft',
+	NIMBUS_CONFIG_FILE: pm_dir + '/config.json',
+	NIMBUS_ROUTE_STATE_FILE: pm_dir + '/route_state.json',
+	NIMBUS_SYSCTL_BACKUP_FILE: pm_dir + '/sysctl_backup.json',
+	NIMBUS_BIN_PATH: pm_bin,
+	NIMBUS_SKIP_ROUTES: '1',
+	NIMBUS_NFT_DRY_RUN: '1',
+	NIMBUS_NFT_CHECK_ONLY: '0'
+};
+check(run_sup_isolated('--prepare-start', pm_env) == 0, 'prepare-start succeeds with proxy_mark=0x2 route_table=102');
+let pm_st1 = state_store.read(pm_state);
+check(pm_st1?.effective?.proxy_mark == '0x2' && pm_st1?.effective?.route_table == 102,
+	'state.json.effective persists runtime proxy_mark=0x2 and route_table=102');
+
+// Now mutate UCI proxy_mark -> 0x9 and route_table -> 109 while breaking DNS config so live reload preserves old service
+common.atomic_write(pm_pid, self_pid + '\n', 0644);
+common.atomic_write(pm_conf + '/nimbus',
+	"config main 'global'\n\toption enabled '1'\n\toption fail_open '0'\n\toption proxy_local '1'\n\toption active_profile 'p_main'\n\n" +
+	"config proxy 'proxy'\n\toption outbound_mark '0xff'\n\toption proxy_mark '0x9'\n\toption route_table '109'\n\toption redirect_port '7891'\n\toption tproxy_port '7892'\n\n" +
+	"config dns 'dns'\n\toption mode 'dnsmasq_custom'\n\n" +
+	"config profile 'p_main'\n\toption name 'Main'\n\toption type 'local'\n\toption as_config '1'\n\toption filename 'main.json'\n\n" +
+	"config access 'access'\n\toption enabled '1'\n\toption default_policy 'proxy'\n\toption lan_device_mode 'default_proxy'\n\n" +
+	"config access_rule 'r_byp'\n\toption enabled '1'\n\toption match_type 'ip'\n\toption proto 'all'\n\tlist ips '8.8.8.8'\n\toption policy 'bypass'\n",
+	0644);
+check(run_sup_isolated('--prepare-reload', pm_env) == common.EXIT_PRESERVE_LIVE_FAIL,
+	'failed live reload preserves running service with effective proxy_mark=0x2 route_table=102');
+
+// ACL hot-reload must keep live proxy_mark=0x2 (NOT unapplied UCI 0x9)
+let pm_acl_res = am.reload_access_control(null, {
+	uci_confdir: pm_conf,
+	uci_savedir: pm_save,
+	state_file: pm_state,
+	rules_file: pm_rules,
+	list_sets_file: pm_dir + '/list_sets.nft',
+	skip_dns: true,
+	skip_ubus: true,
+	skip_network_uci: true,
+	nft_dry_run: true,
+	net_ctx: { topology: 'main', lan_interfaces: [ 'lan' ], lan_ifaces: [ 'br-lan' ], lan_v4: [ '192.168.1.0/24' ], lan_v6: [], wan_interfaces: [ 'wan' ], wan_v4: [], wan_v6: [] }
+});
+let pm_rules_after = fs.readfile(pm_rules) || '';
+check(pm_acl_res.ok === true &&
+	index(pm_rules_after, 'meta mark set 0x2') >= 0 &&
+	index(pm_rules_after, 'meta mark set 0x9') < 0,
+	'ACL hot-reload keeps runtime state.effective.proxy_mark=0x2 instead of unapplied UCI 0x9');
+
+// Verify config_builder rejects invalid proxy.route_table fail-fast
+let bad_rt_res = cb.build_config({
+	uci: {
+		global: { active_profile: 'p_main', proxy_mode: 'tproxy_redirect' },
+		proxy: { outbound_mark: '0xff', proxy_mark: '0x1', route_table: '300', redirect_port: '7891', tproxy_port: '7892' },
+		dns: { mode: 'none' },
+		profile: { '.type': 'profile', name: 'Main', type: 'local', as_config: '1', filename: 'main.json' }
+	},
+	profile_path: pm_profs + '/main.json',
+	output_path: pm_dir + '/bad_rt.json',
+	skip_check: true,
+	core_version: '1.14.4',
+	core_release_type: 'stable'
+});
+check(bad_rt_res.ok === false && bad_rt_res.code == common.ERR_VALIDATE_FAILED &&
+	index(bad_rt_res.error, 'route_table') >= 0,
+	'config_builder rejects out-of-range proxy.route_table with E_VALIDATE_FAILED');
+
+// Hotplug ensure_routes must pin runtime state.effective (0x2 / table 102) instead of unapplied UCI 0x9 / 109
+let pm_hp_rc = run_sup_isolated('--hotplug', {
+	...pm_env,
+	NIMBUS_SKIP_ROUTES: '0',
+	NIMBUS_SKIP_HOTPLUG_RELOAD: '1'
+});
+let pm_rt_state = common.read_json(pm_dir + '/route_state.json');
+route.cleanup_routes({
+	uci_confdir: pm_conf,
+	uci_savedir: pm_save,
+	route_state_path: pm_dir + '/route_state.json',
+	sysctl_backup_path: pm_dir + '/sysctl_backup.json',
+	proxy_mark: '0x2',
+	route_table: '102'
+});
+check(pm_hp_rc == 0 && pm_rt_state?.proxy_mark == '0x2' && pm_rt_state?.route_table == '102',
+	'hotplug ensure_routes repairs policy routes using runtime state.effective (0x2 / table 102) instead of unapplied UCI (0x9 / 109)');
 
 printf('test_supervisor.uc: %d assertions passed\n', passed);

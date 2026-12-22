@@ -624,11 +624,19 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 	let active_kind = active_target?.ok ? active_target.kind : null;
 	let active_name = active_target?.ok ? active_target.name : '';
 
-	let out_mark = eff.outbound_mark;
-	if (type(out_mark) == 'int')
-		out_mark = common.format_hex_u32(out_mark);
-	if (type(out_mark) != 'string' || length(out_mark) == 0)
-		out_mark = p.outbound_mark || '0xff';
+	let out_mark = common.format_hex_u32(
+		common.hex_u32_parse(eff.outbound_mark) ??
+		common.hex_u32_parse(p.outbound_mark) ??
+		common.DEFAULT_OUTBOUND_MARK
+	);
+	let prx_mark = common.format_hex_u32(
+		common.hex_u32_parse(eff.proxy_mark) ??
+		common.hex_u32_parse(p.proxy_mark) ??
+		common.DEFAULT_PROXY_MARK
+	);
+	let rt_table = common.parse_int_range(eff.route_table, 1, 252) ??
+		common.parse_int_range(p.route_table, 1, 252) ??
+		common.DEFAULT_ROUTE_TABLE;
 
 	return {
 		ok: true,
@@ -654,6 +662,8 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 		},
 		effective: {
 			outbound_mark: out_mark,
+			proxy_mark: prx_mark,
+			route_table: rt_table,
 			proxy_local: to_bool(eff.proxy_local ?? g.proxy_local, false),
 			skgid: (type(eff.skgid) == 'int' && eff.skgid > 0) ? eff.skgid : null,
 			redirect_port: eff.redirect_port ?? null,

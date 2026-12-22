@@ -24,6 +24,16 @@ function run_nft_cmd(argv, opts) {
 	return common.run_cmd_capture(argv, opts?.timeout_ms || NFT_TIMEOUT_MS, opts?.runner);
 }
 
+function run_nft_direct_fallback(argv, opts) {
+	let options = opts || {};
+	let res = run_nft_cmd(argv, options);
+	if (res.tmp_failed === true && type(options.runner) != 'function') {
+		let rc = system(argv, options.timeout_ms || NFT_TIMEOUT_MS);
+		return { rc: (type(rc) == 'int') ? rc : -1, output: '' };
+	}
+	return res;
+}
+
 function get_nft_bin(opts) {
 	return opts?.nft_bin || getenv('NFT_BIN') || DEFAULT_NFT_BIN;
 }
@@ -243,7 +253,7 @@ function parse_counters(raw_input) {
 		try {
 			parsed = json(raw_input);
 		} catch (e) {
-			return { ...result, ok: false, code: common.ERR_VALIDATE_FAILED, error: 'invalid nft JSON output' };
+			return common.fail(common.ERR_VALIDATE_FAILED, 'invalid nft JSON output');
 		}
 	} else if (type(raw_input) == 'object') {
 		parsed = raw_input;
@@ -287,8 +297,12 @@ function get_counters(opts) {
 	let options = opts || {};
 	let nft_bin = get_nft_bin(options);
 	let res = run_nft_cmd([ nft_bin, '-j', 'list', 'counters', 'table', 'inet', 'nimbus' ], options);
-	if (res.rc != 0)
-		return parse_counters(null);
+	if (res.rc != 0) {
+		return common.fail(
+			common.ERR_INTERNAL,
+			length(res.output) > 0 ? res.output : sprintf('nft list counters exited with code %d', res.rc)
+		);
+	}
 
 	return parse_counters(res.output);
 }
@@ -312,26 +326,48 @@ function unlink_sidecar_sets(out_path, opts) {
 		fs.unlink(sidecars.wan_sets_path);
 }
 
-function stage_and_commit_nft(script, out_path, opts) {
+function stage_and_commit_nft(exec_script, out_path, opts) {
 	let options = opts || {};
 	let label = options.label || 'nftables rules';
 	let run_label = options.run_label || 'nft';
-	let tmp_path = common.next_tmp_path(out_path);
-	if (!common.atomic_write(tmp_path, script, 0600)) {
+	let commit_script = (type(options.commit_script) == 'string') ? options.commit_script : exec_script;
+	let same_script = (commit_script == exec_script);
+
+	let exec_tmp = common.next_tmp_path(out_path);
+	if (!common.write_new_file(exec_tmp, exec_script, 0600)) {
 		return {
 			ok: false,
+			stage_failed: true,
 			code: common.ERR_INTERNAL,
-			error: sprintf('failed to stage %s at %s', label, tmp_path)
+			error: sprintf('failed to stage %s at %s', label, exec_tmp)
 		};
+	}
+
+	let commit_tmp = exec_tmp;
+	if (!same_script) {
+		commit_tmp = common.next_tmp_path(out_path);
+		if (!common.write_new_file(commit_tmp, commit_script, 0600)) {
+			fs.unlink(exec_tmp);
+			return {
+				ok: false,
+				stage_failed: true,
+				code: common.ERR_INTERNAL,
+				error: sprintf('failed to stage %s at %s', label, commit_tmp)
+			};
+		}
 	}
 
 	let nft_bin = get_nft_bin(options);
 	let argv = options.check_only
-		? [ nft_bin, '-c', '-f', tmp_path ]
-		: [ nft_bin, '-f', tmp_path ];
-	let res = run_nft_cmd(argv, options);
+		? [ nft_bin, '-c', '-f', exec_tmp ]
+		: [ nft_bin, '-f', exec_tmp ];
+	let res = (options.allow_direct_fallback === true && !options.check_only)
+		? run_nft_direct_fallback(argv, options)
+		: run_nft_cmd(argv, options);
 	if (res.rc != 0) {
-		fs.unlink(tmp_path);
+		fs.unlink(exec_tmp);
+		if (!same_script)
+			fs.unlink(commit_tmp);
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
@@ -339,8 +375,11 @@ function stage_and_commit_nft(script, out_path, opts) {
 		};
 	}
 
-	if (!fs.rename(tmp_path, out_path)) {
-		fs.unlink(tmp_path);
+	if (!same_script)
+		fs.unlink(exec_tmp);
+
+	if (!fs.rename(commit_tmp, out_path)) {
+		fs.unlink(commit_tmp);
 		return {
 			ok: false,
 			code: common.ERR_INTERNAL,
@@ -364,6 +403,9 @@ function apply_rules(opts) {
 
 	let net_ctx = net.resolve_context(uci_cfg, options);
 	let bundle = nb.build_rules_bundle(uci_cfg, net_ctx, options);
+	if (!bundle.ok)
+		return bundle;
+
 	let out_path = options.output_path || common.RULES_NFT_FILE;
 	let sidecars = resolve_sidecar_paths(out_path, options);
 
@@ -379,15 +421,25 @@ function apply_rules(opts) {
 		return { ok: true, rules: script, output_path: out_path };
 	}
 
+	let structural_script = nb.render_rules_bundle(bundle, null, null);
+
 	if (options.check_only === true) {
-		let script = nb.render_rules_bundle(bundle, options.preserved_dom_sets, options.preserved_counters);
-		let sres = stage_and_commit_nft(script, out_path, options);
+		let has_explicit_dyn = (
+			(type(options.preserved_dom_sets) == 'object' && length(keys(options.preserved_dom_sets)) > 0) ||
+			nb.has_nonzero_counters(options.preserved_counters)
+		);
+		let exec_script = has_explicit_dyn
+			? nb.render_rules_bundle(bundle, options.preserved_dom_sets, options.preserved_counters)
+			: structural_script;
+		let sres = stage_and_commit_nft(exec_script, out_path, {
+			...options,
+			commit_script: structural_script
+		});
 		if (!sres.ok)
-			return { ...sres, rules: script, output_path: out_path };
-		return { ok: true, rules: script, output_path: out_path };
+			return { ...sres, rules: exec_script, output_path: out_path };
+		return { ok: true, rules: exec_script, output_path: out_path };
 	}
 
-	let structural_script = nb.render_rules_bundle(bundle, null, null);
 	let table_present = null;
 	let excluded_map = build_exclude_dom_map(options.exclude_dom_sets);
 	if (options.force_apply !== true &&
@@ -439,37 +491,12 @@ function apply_rules(opts) {
 		? nb.render_rules_bundle(bundle, preserved_dom, preserved_counters)
 		: structural_script;
 
-	let tmp_path = common.next_tmp_path(out_path);
-	if (!common.atomic_write(tmp_path, live_script, 0600)) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to stage nftables rules at %s', tmp_path)
-		};
-	}
-
-	let nft_bin = get_nft_bin(options);
-	let res = run_nft_cmd([ nft_bin, '-f', tmp_path ], options);
-	fs.unlink(tmp_path);
-	if (res.rc != 0) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: length(res.output) > 0 ? res.output : sprintf('nft exited with code %d', res.rc),
-			rules: live_script,
-			output_path: out_path
-		};
-	}
-
-	if (!common.atomic_write(out_path, structural_script, 0600)) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to commit nftables rules to %s', out_path),
-			rules: live_script,
-			output_path: out_path
-		};
-	}
+	let sres = stage_and_commit_nft(live_script, out_path, {
+		...options,
+		commit_script: structural_script
+	});
+	if (!sres.ok)
+		return { ...sres, rules: live_script, output_path: out_path };
 
 	unlink_sidecar_sets(out_path, options);
 
@@ -494,11 +521,37 @@ function apply_static_guard(opts) {
 
 	let sres = stage_and_commit_nft(script, out_path, {
 		...options,
+		allow_direct_fallback: true,
 		label: 'static guard rules',
 		run_label: 'nft static guard'
 	});
-	if (!sres.ok)
+	if (!sres.ok) {
+		if (sres.stage_failed === true && !options.check_only) {
+			let nft_bin = get_nft_bin(options);
+			let fb = run_nft_direct_fallback([ nft_bin, script ], options);
+			if (fb.rc == 0) {
+				unlink_sidecar_sets(out_path, options);
+				fs.unlink(out_path);
+				return {
+					ok: true,
+					rules: script,
+					output_path: out_path,
+					static_guard: true,
+					rules_file_unwritten: true
+				};
+			}
+			return {
+				ok: false,
+				code: common.ERR_INTERNAL,
+				error: length(fb.output) > 0
+					? fb.output
+					: sprintf('%s (direct fallback exited with code %d)', sres.error, fb.rc),
+				rules: script,
+				output_path: out_path
+			};
+		}
 		return { ...sres, rules: script, output_path: out_path };
+	}
 
 	if (!options.check_only)
 		unlink_sidecar_sets(out_path, options);
@@ -511,29 +564,12 @@ function delete_table(opts) {
 	if (options.dry_run === true)
 		return { ok: true };
 
-	let tmp_dir = getenv('TMPDIR') || '/tmp';
-	common.ensure_dir(tmp_dir, 0755);
-	let del_path = common.next_tmp_path(tmp_dir + '/nimbus-del');
-	if (!common.atomic_write(del_path, 'table inet nimbus\ndelete table inet nimbus\n', 0600)) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to stage delete script at %s', del_path)
-		};
-	}
-
 	let nft_bin = get_nft_bin(options);
-	let res = run_nft_cmd([ nft_bin, '-f', del_path ], options);
-	fs.unlink(del_path);
-
+	let res = run_nft_direct_fallback([ nft_bin, 'add table inet nimbus; delete table inet nimbus' ], options);
 	if (res.rc != 0) {
 		if (res.rc > 0) {
 			// If atomic table delete fails (e.g. kernel EBUSY), clear rules so base chains fall back to policy accept without creating a zombie table
-			let fl_path = common.next_tmp_path(tmp_dir + '/nimbus-flush');
-			if (common.atomic_write(fl_path, 'flush table inet nimbus\n', 0600)) {
-				run_nft_cmd([ nft_bin, '-f', fl_path ], options);
-				fs.unlink(fl_path);
-			}
+			run_nft_direct_fallback([ nft_bin, 'flush table inet nimbus' ], options);
 		}
 		return {
 			ok: false,

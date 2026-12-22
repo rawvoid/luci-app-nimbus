@@ -921,16 +921,39 @@ check(common.atomic_write(mock_nft_bin,
 	'#!/bin/sh\n' +
 	'printf \'{"nftables":[{"counter":{"table":"nimbus","name":"tcp_proxied","packets":77,"bytes":8888}},{"counter":{"table":"nimbus","name":"udp_proxied","packets":11,"bytes":222}}]}\n\'\n',
 	0755), 'write mock_nft_bin');
-check(state_store.write({ state: 'running', core: { bin_path: installed_target, version: null }, warnings: [], last_error: null }, state_file),
+check(state_store.write({
+	state: 'running',
+	core: { bin_path: installed_target, version: null },
+	effective: { outbound_mark: '0x00fe', proxy_mark: '0x0002', route_table: 102 },
+	warnings: [],
+	last_error: null
+}, state_file),
 	'seed state without core version for async status_probe');
 rpc_cfg.mock_counters = null;
 rpc_cfg.skip_nft = false;
 rpc_cfg.nft_bin = mock_nft_bin;
 let st_probe = call_rpc('status', {});
 check(st_probe.ok === true && st_probe.process.running === false && st_probe.process.pid == null &&
+	st_probe.effective.outbound_mark == '0xfe' &&
+	st_probe.effective.proxy_mark == '0x2' &&
+	st_probe.effective.route_table == 102 &&
 	st_probe.counters.tcp_packets == 77 && st_probe.counters.udp_packets == 11 &&
 	st_probe.core.version == '1.14.4' && st_probe.active_kind == 'profile' && st_probe.active_name == 'Main Sub',
-	'status detects stale dead PID, resolves active standalone profile, and probes nft counters + core version');
+	'status detects stale dead PID, exposes normalized effective proxy_mark/route_table, and probes nft counters + core version');
+
+// Verify nft failure inside status_probe (get_counters ok=false) degrades cleanly to zeroed counters without leaking error keys
+let mock_nft_fail = work_dir + '/mock-nft-fail.sh';
+check(common.atomic_write(mock_nft_fail, '#!/bin/sh\necho "Error: No such file or directory" >&2\nexit 1\n', 0755),
+	'write mock_nft_fail');
+rpc_cfg.nft_bin = mock_nft_fail;
+let st_probe_fail = call_rpc('status', {});
+check(st_probe_fail.ok === true &&
+	st_probe_fail.counters.tcp_packets == 0 &&
+	st_probe_fail.counters.udp_packets == 0 &&
+	!exists(st_probe_fail.counters, 'ok') &&
+	!exists(st_probe_fail.counters, 'error'),
+	'status degrades cleanly to zeroed counters without leaking error fields when nft get_counters fails');
+rpc_cfg.nft_bin = mock_nft_bin;
 
 // Test profile_meta_save edit existing + disable auto_update removes cron
 let pm_edit = call_rpc('profile_meta_save', {

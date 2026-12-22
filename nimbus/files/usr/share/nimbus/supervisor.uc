@@ -254,15 +254,34 @@ function resolve_runtime_network(uci_cfg, paths, override_topology) {
 	return net.resolve_context(uci_cfg, nopts);
 }
 
+function resolve_effective_proxy_fields(bctx, prev, uci_cfg) {
+	let peff = (type(prev?.effective) == 'object') ? prev.effective : {};
+	let p = uci_cfg?.proxy || {};
+	let out_mark_int = common.hex_u32_parse(bctx?.effective_outbound_mark) ??
+		common.hex_u32_parse(peff.outbound_mark) ??
+		common.hex_u32_parse(p.outbound_mark) ??
+		common.DEFAULT_OUTBOUND_MARK;
+	let prx_mark_int = common.hex_u32_parse(bctx?.effective_proxy_mark) ??
+		common.hex_u32_parse(peff.proxy_mark) ??
+		common.hex_u32_parse(p.proxy_mark) ??
+		common.DEFAULT_PROXY_MARK;
+	let rt_table = common.parse_int_range(bctx?.effective_route_table, 1, 252) ??
+		common.parse_int_range(peff.route_table, 1, 252) ??
+		common.parse_int_range(p.route_table, 1, 252) ??
+		common.DEFAULT_ROUTE_TABLE;
+	return {
+		outbound_mark: common.format_hex_u32(out_mark_int),
+		proxy_mark: common.format_hex_u32(prx_mark_int),
+		route_table: rt_table
+	};
+}
+
 function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, last_error, acc_summary, old_state, paths) {
 	let g = uci_cfg?.global || {};
 	let d = uci_cfg?.dns || {};
 	let bctx = ctx || {};
 	let prev = (type(old_state) == 'object') ? old_state : {};
-
-	let out_mark = (type(bctx.effective_outbound_mark) == 'int')
-		? common.format_hex_u32(bctx.effective_outbound_mark)
-		: (uci_cfg?.proxy?.outbound_mark || '0xff');
+	let proxy_eff = resolve_effective_proxy_fields(bctx, prev, uci_cfg);
 	let active_target = common.resolve_active_target(uci_cfg, {
 		composers_dir: paths?.composers_dir,
 		profiles_dir: paths?.profiles_dir
@@ -301,7 +320,7 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 			bin_inode: bctx.bin_inode ?? null
 		},
 		effective: {
-			outbound_mark: out_mark,
+			...proxy_eff,
 			proxy_local: exists(bctx, 'proxy_local')
 				? (bctx.proxy_local === true)
 				: common.is_proxy_local(uci_cfg),
@@ -347,11 +366,10 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 function build_standby_base_state(is_waiting, uci_cfg, old_state, net_ctx, bctx, extra, paths, fail_open) {
 	let eff_fakeip = bctx?.fakeip || old_state?.effective?.fakeip;
 	let eff_dns_port = bctx?.effective_dns_port ?? old_state?.effective?.dns_port;
-	let out_mark = bctx?.outbound_mark || uci_cfg?.proxy?.outbound_mark || old_state?.effective?.outbound_mark || '0xff';
 	let net_eff = extract_net_effective(net_ctx);
 	let next_effective = is_waiting
 		? {
-			outbound_mark: out_mark,
+			...resolve_effective_proxy_fields(bctx, old_state, uci_cfg),
 			proxy_local: common.is_proxy_local(uci_cfg),
 			skgid: common.resolve_group_gid(common.NIMBUS_GROUP, paths.group_file),
 			gomemlimit: compute_gomemlimit(uci_cfg?.global?.gomemlimit),
@@ -875,7 +893,11 @@ function cmd_prepare_start(paths, mode) {
 
 	// Always set up policy routes BEFORE applying nftables rules so marked UDP has zero leak window
 	if (!paths.skip_routes) {
-		let rt_res = route.setup_routes(make_route_opts(uci_cfg, paths, { net_ctx: net_ctx }));
+		let rt_res = route.setup_routes(make_route_opts(uci_cfg, paths, {
+			net_ctx: net_ctx,
+			proxy_mark: bres.context?.effective_proxy_mark,
+			route_table: bres.context?.effective_route_table
+		}));
 		if (!rt_res.ok) {
 			execute_fail_handler(rt_res.error || 'failed to apply policy routes', paths, lock_fh, { preserve_live_pid: is_live_transition, net_ctx: net_ctx });
 			common.release_lock(lock_fh);
@@ -1270,7 +1292,9 @@ function cmd_hotplug(paths, hotplug_action) {
 	if (!need_full_reload && (st.state == 'running' || st.state == 'lockdown') && !paths.skip_routes) {
 		let er_res = route.ensure_routes(make_route_opts(uci_cfg, paths, {
 			topology: live_topology,
-			net_ctx: live_net_ctx
+			net_ctx: live_net_ctx,
+			proxy_mark: st?.effective?.proxy_mark,
+			route_table: st?.effective?.route_table
 		}));
 		if (type(er_res) == 'object' && er_res.ok === false)
 			common.log_msg('warn', sprintf('hotplug route ensure failed: %s', er_res.error || 'route error'), paths.log_file);

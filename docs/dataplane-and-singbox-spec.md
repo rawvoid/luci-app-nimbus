@@ -48,7 +48,7 @@
 
 1. **空集合禁写 `elements`**：`nftables` 不允许 `elements = { }` 语法。当某 Set 为空时，必须省略 `elements = { ... }` 行，仅声明集合定义。
 2. **原子替换主表、未变更快速跳过与动态状态（域名 IP + 具名计数器）无损保留**：
-   - 每次全量加载 `/var/run/nimbus/rules.nft` 时，文件顶部固定使用 `table inet nimbus` + `delete table inet nimbus` 两行幂等原子重建事务。`/var/run/nimbus/rules.nft` 始终持久化不含运行态动态元素与计数值的规范化结构脚本（供等价性比对与 `hotplug` `replay_rules_file` 自愈使用）。
+   - 每次全量加载 `/var/run/nimbus/rules.nft` 时，文件顶部固定使用 `table inet nimbus` + `delete table inet nimbus` 两行幂等原子重建事务。`/var/run/nimbus/rules.nft` 始终持久化不含运行态动态元素与计数值的规范化结构脚本（供等价性比对与 `hotplug` `replay_rules_file` 自愈使用），且执行稿与结构提交稿均在执行 `nft -f` 之前预先落盘至同目录临时文件，`nft -f` 成功后仅执行零块分配的同目录原子 `rename()` 提交，避免内核表已切换但落盘失败导致状态撕裂；停机/放行删表（`delete_table`）直接以参数数组执行 `nft 'add table inet nimbus; delete table inet nimbus'`（失败回退 `nft 'flush table inet nimbus'`），并在 `/tmp` 写满时绕过临时输出文件直接 `system()` 执行；静态护栏加载（`apply_static_guard`）在暂存落盘失败时同样自动回退参数数组直刷内核，确保 `tmpfs` 满时仍守住干净卸载与 Fail-Closed 底线。
    - **未变更快速跳过（No-Op Skip）**：`apply_rules` 先生成规范化结构脚本并与上一次提交的 `rules.nft` 比对；若完全一致且内核中 `table inet nimbus` 已存在（同时未指定 `force_apply`、`reset_counters`、`exclude_dom_sets` 或显式快照覆盖），直接跳过 `nft -f` 重建。
    - **防客户端 DNS 缓存期漏匹配（Terse 预筛选快照）**：在执行删表重建前，`snapshot_dynamic_dom_sets` 先通过轻量级 `nft -j -t list sets table inet nimbus`（`terse` 模式，零元素导出，绝不导出大型静态区间集合）预筛选当前表中实际存在的 `dom_<rule_id>_v4/v6` 集合名，再仅对目标 `dom_*` 集合逐个执行 `nft -j list set inet nimbus <name>` 导出尚未过期的元素及剩余 `expires` 秒数，并在新表声明中以 `<ip> timeout 2h expires <N>s` 原地回填。
    - **具名计数器跨重载保留**：重建已有表前（除非新启动或重启服务传入 `reset_counters: true`），`nft_manager.uc` 先快照非零表级具名计数器（`tcp_proxied`、`udp_proxied`、`acl_blocked`），并在新表加载脚本中以 `counter <name> { packets <P> bytes <B> }` 原地恢复，避免规则热重载清零累计流量统计。
@@ -460,6 +460,8 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
       "active_kind": "composer",
       "core_version": "1.14.4",
       "effective_outbound_mark": 255,
+      "effective_proxy_mark": 1,
+      "effective_route_table": 100,
       "effective_redirect_port": 7891,
       "effective_tproxy_port": 7892,
       "effective_dns_port": 5353,
@@ -492,7 +494,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 #### Step 2：日志与防环路标记
 - **日志覆写**：设置 `cfg.log = { ...(cfg.log || {}), disabled: false, level: uci.global.log_level, output: "/var/log/nimbus.log", timestamp: true }`（显式确保 `disabled: false`）。
 - **防环路标记与全配置 `routing_mark` 静态安全审查**：
-  - 使用 `ucode` 内置函数 `int(uci.proxy.outbound_mark, 16)` 解析 UCI `outbound_mark` 与 `proxy_mark`（严禁使用不存在的 `parseInt()`，并校验 `!common.isnan(...)`）。
+  - 使用 `ucode` 内置函数 `int(uci.proxy.outbound_mark, 16)` 解析 UCI `outbound_mark` 与 `proxy_mark`（严禁使用不存在的 `parseInt()`，并校验 `!common.isnan(...)`），并校验 `proxy.route_table` 处于合法范围 `1–252`（非法值立即返回 `E_VALIDATE_FAILED`）；实际生效的 `proxy_mark` 与 `route_table` 随 `outbound_mark`/`redirect_port`/`tproxy_port` 一并持久化至 `state.json.effective`，供访问控制热重载与 `hotplug` 路由自愈严格复用运行态值，杜绝未生效 UCI 变更导致策略路由与防火墙标记漂移。
   - 若 `cfg.route.default_mark` 已有非零整数值，校验其不得等于 `proxy_mark`（碰撞时立即中止并报校验错）；否则尊重原值作为 `effective_outbound_mark` 同步给 `nft_manager.uc`；若未设则写入 `cfg.route.default_mark = int(uci.proxy.outbound_mark, 16)`。
   - 遍历 `cfg.outbounds`、`cfg.endpoints`、`cfg.dns.servers`、`cfg.http_clients`、`cfg.ntp` 与 `cfg.certificate_providers` 中显式设置的 `routing_mark`：
     - 若任意对象设置 `routing_mark == proxy_mark`（即使开启 `meta skgid` 仍会命中内核 `ip rule fwmark $PROXY_MARK lookup $ROUTE_TABLE` 触发策略路由硬自环），立即中止合成并返回 `E_VALIDATE_FAILED`；
@@ -687,7 +689,7 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 1. **进程托管、缓存还原与 PID**：启动 `sing-box` 前，若 `/var/run/nimbus/config.json` 未显式指定绝对 `experimental.cache_file.path`、`/var/run/nimbus/cache.db` 不存在且 `/etc/nimbus/cache.db` 为非空普通文件，原子还原至 `/var/run/nimbus/cache.db`（权限 `0600`）；随后注入 `GOMEMLIMIT` 与 `GOGC=50`，拉起 `sing-box run -c /var/run/nimbus/config.json -D /var/run/nimbus`，将真实子进程 PID 写入 `/var/run/nimbus/sing-box.pid`。
 2. **主动停机、缓存回写、等待退出与异常崩溃区分**：
    - 通过 `uloop.signal` 捕获 `SIGTERM` / `SIGINT`：置 `stopping = true`，向 `sing-box` 发送 `SIGTERM`（最多等待 5 秒后发送 `SIGKILL`），按自身 PID 校验清理 `sing-box.pid`（严禁误删新启动实例的 PID）后干净退出，**不触发** Fail Handler；`init.d/nimbus` 声明 `procd_set_param term_timeout 10` 确保 `procd` 不提前 `SIGKILL` 监督器。
-   - `init.d/nimbus` 在 `service_stopped()`（`rc.common` 保证在 `procd_kill` 之后无条件执行）中先调用 `supervisor.uc --wait-exit >/dev/null || true`（`ucode` 内部 `sleep(50)` 轮询最多 6s，避免 BusyBox `sleep` 不支持小数及 `restart` 并发抢端口），随后执行 `supervisor.uc --stop >/dev/null`（保留 stderr 诊断输出并向上传递拆表/还原异常退出码，卸载钩子 `prerm` 另行兜底非阻塞）。`cmd_stop()` 先以 `10s` 超时尝试获取互斥锁：若停机前 `state` 为 `running`，先执行 `cache.db` 持久化回写（确认进程已退出、未配置显式绝对 `cache_file.path`、`SHA256` 相对 `/etc/nimbus/cache.db` 有变化且目标闪存剩余空间可查且 `>= 文件体积 + 512 KiB` 时原子回写权限 `0600`；回写成功或内容已一致时清理 `/var/run/nimbus/cache.db` 释放 `tmpfs`），再正常持锁完成拆表、清路由与还原 `dnsmasq` 后统一写入一次最终 `state: "stopped"`；仅在锁超时无锁强制拆机（`!lock_fh`）时先于拆机前提前写入 `state: "stopped"` 以阻断并发 `hotplug` 自愈或唤醒重入，并在拆机完成后再次写入最终状态与全部警告/错误并返回非零退出码，严禁停机留残。`delete_table()` 仅在主原子 `delete table` 返回正退出码（`res.rc > 0`，如内核 `EBUSY`；绝不在负值超时或 spawn 失败如 `-9` 时重入）时，追加仅含 `flush table inet nimbus\n`（不写 `table inet nimbus\n`，绝不凭空创建僵尸空表）的独立事务清空规则，使现有基础链回落至 `policy accept`，且所有 `res.rc != 0` 均向上返回 `{ ok: false }`。
+   - `init.d/nimbus` 在 `service_stopped()`（`rc.common` 保证在 `procd_kill` 之后无条件执行）中先调用 `supervisor.uc --wait-exit >/dev/null || true`（`ucode` 内部 `sleep(50)` 轮询最多 6s，避免 BusyBox `sleep` 不支持小数及 `restart` 并发抢端口），随后执行 `supervisor.uc --stop >/dev/null`（保留 stderr 诊断输出并向上传递拆表/还原异常退出码，卸载钩子 `prerm` 另行兜底非阻塞）。`cmd_stop()` 先以 `10s` 超时尝试获取互斥锁：若停机前 `state` 为 `running`，先执行 `cache.db` 持久化回写（确认进程已退出、未配置显式绝对 `cache_file.path`、`SHA256` 相对 `/etc/nimbus/cache.db` 有变化且目标闪存剩余空间可查且 `>= 文件体积 + 512 KiB` 时原子回写权限 `0600`；回写成功或内容已一致时清理 `/var/run/nimbus/cache.db` 释放 `tmpfs`），再正常持锁完成拆表、清路由与还原 `dnsmasq` 后统一写入一次最终 `state: "stopped"`；仅在锁超时无锁强制拆机（`!lock_fh`）时先于拆机前提前写入 `state: "stopped"` 以阻断并发 `hotplug` 自愈或唤醒重入，并在拆机完成后再次写入最终状态与全部警告/错误并返回非零退出码，严禁停机留残。`delete_table()` 直接以参数数组执行 `nft 'add table inet nimbus; delete table inet nimbus'`（`/tmp` 写满时绕过临时输出文件直接 `system()` 执行），仅在主原子删表返回正退出码（`res.rc > 0`，如内核 `EBUSY`；绝不在负值超时或 spawn 失败如 `-9` 时重入）时，再以参数数组执行仅含 `flush table inet nimbus`（不写 `add table`，绝不凭空创建僵尸空表）的独立事务清空规则，使现有基础链回落至 `policy accept`，且所有 `res.rc != 0` 均向上返回 `{ ok: false }`。
 3. **崩溃重试窗口、开机前置护栏、退出码与 Fail Handler**：
    - `/etc/init.d/nimbus-guard`（`START=18`，早于 `S19dnsmasq` 与 `S20network`）在开机阶段检查 `/etc/init.d/nimbus enabled`、`global.enabled == '1'` 且 `fail_open != '1'` 后调用 `supervisor.uc --boot-guard`，抢先载入极简静态护栏并写入 `state: "preparing"`、`static_guard: true`，彻底消除开机空档期泄漏窗口。
    - 若非 `stopping` 下 `sing-box` 异常退出，内部维护重试窗口（默认阈值 `60s`、退避 `1s`、最多重试 `3` 次）：窗口内瞬时崩溃直接拉起并更新 `sing-box.pid`，期间防火墙表与路由保持在线零泄漏。

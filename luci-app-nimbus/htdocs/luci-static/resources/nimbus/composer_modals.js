@@ -665,20 +665,23 @@ function openNodeSetModal(ctx, editIndex, seedItem, initialError) {
 	var defaultExcludeTypes = ctx.getDefaultExcludeTypes();
 	var defaultStripFields = ctx.getDefaultStripFields();
 	var isEdit = (editIndex != null && editIndex >= 0);
-	var seedCfg;
-	if (seedItem && typeof seedItem === 'object' && !Array.isArray(seedItem)) {
-		seedCfg = snippets.deepClone(seedItem);
-		seedCfg.id = model.makeUniqueNodeSetId(draft);
-		seedCfg.name = seedItem.name ? _('%s (Copy)').format(seedItem.name) : '';
+	var base;
+	if (isEdit) {
+		base = model.defaultNodeSetConfig(draft.node_sets[editIndex], defaultExcludeTypes, defaultStripFields);
 	} else {
-		seedCfg = {
-			id: model.makeUniqueNodeSetId(draft),
-			enabled: true
-		};
+		var seedCfg;
+		if (seedItem && typeof seedItem === 'object' && !Array.isArray(seedItem)) {
+			seedCfg = snippets.deepClone(seedItem);
+			seedCfg.id = model.makeUniqueNodeSetId(draft);
+			seedCfg.name = seedItem.name ? _('%s (Copy)').format(seedItem.name) : '';
+		} else {
+			seedCfg = {
+				id: model.makeUniqueNodeSetId(draft),
+				enabled: true
+			};
+		}
+		base = model.defaultNodeSetConfig(seedCfg, defaultExcludeTypes, defaultStripFields);
 	}
-	var base = isEdit
-		? model.defaultNodeSetConfig(draft.node_sets[editIndex], defaultExcludeTypes, defaultStripFields)
-		: model.defaultNodeSetConfig(seedCfg, defaultExcludeTypes, defaultStripFields);
 
 	var errBox = uiHelpers.createErrBox();
 	var testResultBox = E('div', {});

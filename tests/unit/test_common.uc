@@ -720,14 +720,24 @@ let m2 = common.load_module('state_store');
 check(type(m1) == 'object' && m1 === m2 && type(m1.read) == 'function',
 	'common.load_module loads module cleanly and caches the module object');
 
-for (let bad in [ '../foo', "a'; exit(1); '", '', null ]) {
-	let threw = false;
+for (let bad in [ '../foo', "a'; exit(1); '", '', null, 'State_store', 'nimbus.common' ]) {
+	let threw_invalid = false;
 	try {
 		common.load_module(bad);
 	} catch (e) {
-		threw = true;
+		threw_invalid = (index('' + e, 'invalid module name') >= 0);
 	}
-	check(threw, sprintf('common.load_module rejects invalid module name: %s', '' + bad));
+	check(threw_invalid, sprintf('common.load_module rejects invalid module name: %s', '' + bad));
+}
+
+for (let attempt = 0; attempt < 2; attempt++) {
+	let threw_missing = false;
+	try {
+		common.load_module('no_such_mod_xyz');
+	} catch (e) {
+		threw_missing = true;
+	}
+	check(threw_missing, sprintf('common.load_module throws on missing module without poisoning cache (attempt %d)', attempt + 1));
 }
 
 printf('test_common.uc: %d assertions passed\n', passed);

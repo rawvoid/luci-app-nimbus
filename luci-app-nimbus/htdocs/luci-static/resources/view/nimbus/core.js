@@ -458,6 +458,16 @@ return view.extend({
 
 				var uploadBtn = (btn && btn.isConnected !== false) ? btn : null;
 				return uiHelpers.uploadCoreFile(uploadBtn).then(function() {
+					return true;
+				}, function(err) {
+					uploadingCore = false;
+					syncUi();
+					if (!nimbusApi.isUploadCancelled(err))
+						uiHelpers.notifyError(err);
+					return false;
+				}).then(function(uploaded) {
+					if (!uploaded)
+						return;
 					uploadingCore = false;
 					return runBusy(function(v) { startingInstall = v; }, function() {
 						return runInstallRequest('', 'upload');
@@ -468,8 +478,7 @@ return view.extend({
 					uploadingCore = false;
 					syncUi();
 				}
-				if (!nimbusApi.isUploadCancelled(err))
-					uiHelpers.notifyError(err);
+				uiHelpers.notifyError(err);
 			});
 		}
 

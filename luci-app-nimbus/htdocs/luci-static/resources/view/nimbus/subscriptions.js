@@ -34,15 +34,23 @@ return view.extend({
 			return (Array.isArray(profile.used_by_composers) && profile.used_by_composers.length > 0);
 		}
 
-		function refreshAll() {
+		function refreshAll(clearBusy) {
 			return nimbusApi.profileList().then(function(pRes) {
+				if (clearBusy)
+					busy = false;
 				if (!pRes || pRes.ok === false) {
 					uiHelpers.notifyError(pRes);
+					if (clearBusy)
+						renderTable();
 					return;
 				}
 				listData = pRes;
 				renderTable();
 			}).catch(function(err) {
+				if (clearBusy) {
+					busy = false;
+					renderTable();
+				}
 				uiHelpers.notifyError(err);
 			});
 		}
@@ -68,10 +76,7 @@ return view.extend({
 						uiHelpers.notifyError(res);
 						return;
 					}
-					return refreshAll().then(function() {
-						busy = false;
-						renderTable();
-					});
+					return refreshAll(true);
 				});
 			}).catch(function(err) {
 				if (ownsBusy) {
@@ -103,13 +108,15 @@ return view.extend({
 					isBusy: function() { return busy; },
 					extraNodes: [
 						E('div', { 'class': 'cbi-section-node' }, [
-							E('div', { 'class': 'cbi-value' }, [
-								E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-edit-validate' }, _('Validate with sing-box check before saving')),
-								E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [
+							uiHelpers.cbiRow(
+								_('Validate with sing-box check before saving'),
+								E('div', { 'class': 'cbi-checkbox' }, [
 									validateCb,
 									E('label', { 'for': 'nimbus-sub-edit-validate' })
-								]))
-							])
+								]),
+								null,
+								'nimbus-sub-edit-validate'
+							)
 						])
 					],
 					onUpload: function() {
@@ -228,29 +235,26 @@ return view.extend({
 				'value': String(p.update_interval_hours || 24)
 			});
 
-			var urlRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-url' }, _('Subscription URL')),
-				E('div', { 'class': 'cbi-value-field' }, urlInput)
-			]);
-			var uaRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-ua' }, _('User-Agent')),
-				E('div', { 'class': 'cbi-value-field' }, uaInput)
-			]);
-			var viaProxyRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-via-proxy' }, _('Fetch via Proxy')),
-				E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ viaProxyCb, E('label', { 'for': 'nimbus-sub-via-proxy' }) ]))
-			]);
-			var autoUpdateRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-auto-update' }, _('Auto Update')),
-				E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ autoUpdateCb, E('label', { 'for': 'nimbus-sub-auto-update' }) ]))
-			]);
-			var intervalRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-interval' }, _('Update Interval (Hours)')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					intervalInput,
-					E('div', { 'class': 'cbi-value-description' }, _('Allowed range: 1 to 720 hours.'))
-				])
-			]);
+			var urlRow = uiHelpers.cbiRow(_('Subscription URL'), urlInput, null, 'nimbus-sub-url');
+			var uaRow = uiHelpers.cbiRow(_('User-Agent'), uaInput, null, 'nimbus-sub-ua');
+			var viaProxyRow = uiHelpers.cbiRow(
+				_('Fetch via Proxy'),
+				E('div', { 'class': 'cbi-checkbox' }, [ viaProxyCb, E('label', { 'for': 'nimbus-sub-via-proxy' }) ]),
+				null,
+				'nimbus-sub-via-proxy'
+			);
+			var autoUpdateRow = uiHelpers.cbiRow(
+				_('Auto Update'),
+				E('div', { 'class': 'cbi-checkbox' }, [ autoUpdateCb, E('label', { 'for': 'nimbus-sub-auto-update' }) ]),
+				null,
+				'nimbus-sub-auto-update'
+			);
+			var intervalRow = uiHelpers.cbiRow(
+				_('Update Interval (Hours)'),
+				intervalInput,
+				_('Allowed range: 1 to 720 hours.'),
+				'nimbus-sub-interval'
+			);
 			var subRows = [ urlRow, uaRow, viaProxyRow, autoUpdateRow, intervalRow ];
 
 			function syncTypeVisibility() {
@@ -323,30 +327,22 @@ return view.extend({
 			ui.showModal(isEdit ? _('Edit Subscription: %s').format(p.name || p.id) : _('Add Subscription'), [
 				errBox.el,
 				E('div', { 'class': 'cbi-section-node' }, [
-					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-name' }, _('Name')),
-						E('div', { 'class': 'cbi-value-field' }, nameInput)
-					]),
-					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-type' }, _('Type')),
-						E('div', { 'class': 'cbi-value-field' }, typeSelect)
-					]),
-					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-file' }, _('Filename')),
-						E('div', { 'class': 'cbi-value-field' }, [
-							fileInput,
-							E('div', { 'class': 'cbi-value-description' }, _('Stored read-only under /etc/nimbus/profiles/, e.g. main_sub.json.'))
-						])
-					]),
-					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-sub-as-config' }, _('Allow as Active Configuration')),
-						E('div', { 'class': 'cbi-value-field' }, [
-							E('div', { 'class': 'cbi-checkbox' }, [ asConfigCb, E('label', { 'for': 'nimbus-sub-as-config' }) ]),
-							E('div', { 'class': 'cbi-value-description' }, lockAsConfig
-								? _('Currently selected as the active configuration in Settings. Switch active configuration first to disable.')
-								: _('Allow selecting this file directly as the Active Configuration in Settings (requires a complete sing-box JSON object).'))
-						])
-					])
+					uiHelpers.cbiRow(_('Name'), nameInput, null, 'nimbus-sub-name'),
+					uiHelpers.cbiRow(_('Type'), typeSelect, null, 'nimbus-sub-type'),
+					uiHelpers.cbiRow(
+						_('Filename'),
+						fileInput,
+						_('Stored read-only under /etc/nimbus/profiles/, e.g. main_sub.json.'),
+						'nimbus-sub-file'
+					),
+					uiHelpers.cbiRow(
+						_('Allow as Active Configuration'),
+						E('div', { 'class': 'cbi-checkbox' }, [ asConfigCb, E('label', { 'for': 'nimbus-sub-as-config' }) ]),
+						lockAsConfig
+							? _('Currently selected as the active configuration in Settings. Switch active configuration first to disable.')
+							: _('Allow selecting this file directly as the Active Configuration in Settings (requires a complete sing-box JSON object).'),
+						'nimbus-sub-as-config'
+					)
 				].concat(subRows)),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
@@ -363,7 +359,6 @@ return view.extend({
 			renderTable();
 
 			return nimbusApi.profileUpdate(sectionId || '').then(function(res) {
-				busy = false;
 				var results = (res && Array.isArray(res.results)) ? res.results : [];
 				var updated = 0, unchanged = 0, failed = 0;
 				var errs = [];
@@ -386,11 +381,10 @@ return view.extend({
 						: E('p', {}, summary);
 					uiHelpers.notifyWarning(notice);
 				}
-				return refreshAll();
+				return refreshAll(true);
 			}).catch(function(err) {
-				busy = false;
 				uiHelpers.notifyError(err);
-				return refreshAll();
+				return refreshAll(true);
 			});
 		}
 
@@ -408,10 +402,7 @@ return view.extend({
 				return nimbusApi.profileDelete(profile.id).then(function(res) {
 					if (!res || res.ok === false)
 						uiHelpers.notifyError(res);
-					return refreshAll().then(function() {
-						busy = false;
-						renderTable();
-					});
+					return refreshAll(true);
 				});
 			}).catch(function(err) {
 				busy = false;

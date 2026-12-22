@@ -672,24 +672,6 @@ function makeId(prefix) {
 	return '%s_%s_%s'.format(prefix || 'item', Date.now().toString(36), idSeq.toString(36));
 }
 
-function prettyJson(obj) {
-	return JSON.stringify(obj != null ? obj : {}, null, 2);
-}
-
-function parseJsonObject(str) {
-	var text = str != null ? String(str).trim() : '';
-	if (!text)
-		return { ok: true, value: {} };
-	try {
-		var parsed = JSON.parse(text);
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-			return { ok: false, error: _('Value must be a JSON object.') };
-		return { ok: true, value: parsed };
-	} catch (e) {
-		return { ok: false, error: _('Invalid JSON syntax: %s').format(e.message) };
-	}
-}
-
 function createComboInput(value, suggestions, placeholder) {
 	var choices = {};
 	(Array.isArray(suggestions) ? suggestions : []).forEach(function(item) {
@@ -1190,8 +1172,6 @@ return baseclass.extend({
 	extractRuleSetRefs: extractRuleSetRefs,
 	removeRuleSetRef: removeRuleSetRef,
 	resolveRuleSetSnippetConfig: resolveRuleSetSnippetConfig,
-	prettyJson: prettyJson,
-	parseJsonObject: parseJsonObject,
 	summarizeInbound: summarizeInbound,
 	summarizeOutbound: summarizeOutbound,
 	summarizeDnsServer: summarizeDnsServer,

@@ -161,18 +161,9 @@ function renderDnsTab(ctx) {
 	}, _('Extra JSON...'));
 
 	var globalBar = E('div', { 'class': 'cbi-section-node' }, [
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Final Server')),
-			E('div', { 'class': 'cbi-value-field' }, finalCombo.container)
-		]),
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-dns-strategy' }, _('Strategy')),
-			E('div', { 'class': 'cbi-value-field' }, strategySelect)
-		]),
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Advanced Options')),
-			E('div', { 'class': 'cbi-value-field' }, E('div', {}, extraBtn))
-		])
+		uiHelpers.cbiRow(_('Final Server'), finalCombo.container),
+		uiHelpers.cbiRow(_('Strategy'), strategySelect, null, 'nimbus-dns-strategy'),
+		uiHelpers.cbiRow(_('Advanced Options'), E('div', {}, extraBtn))
 	]);
 
 	function formatDnsTypeHint(t) {
@@ -347,18 +338,9 @@ function renderRouteTab(ctx) {
 	}, _('Extra JSON...'));
 
 	var globalBar = E('div', { 'class': 'cbi-section-node' }, [
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Final Outbound')),
-			E('div', { 'class': 'cbi-value-field' }, finalCombo.container)
-		]),
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Default Domain Resolver')),
-			E('div', { 'class': 'cbi-value-field' }, resolverCombo.container)
-		]),
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Advanced Options')),
-			E('div', { 'class': 'cbi-value-field' }, E('div', {}, extraBtn))
-		])
+		uiHelpers.cbiRow(_('Final Outbound'), finalCombo.container),
+		uiHelpers.cbiRow(_('Default Domain Resolver'), resolverCombo.container),
+		uiHelpers.cbiRow(_('Advanced Options'), E('div', {}, extraBtn))
 	]);
 
 	dom.content(ctx.getTabPanel(), [
@@ -557,7 +539,7 @@ function renderOverrideTab(ctx) {
 	function validateOverrideText() {
 		var text = textarea.value;
 		ctx.setOverrideText(text);
-		var res = snippets.parseJsonObject(text);
+		var res = uiHelpers.parseJsonObject(text);
 		if (res.ok) {
 			draft.override = res.value;
 			ctx.setOverrideError(null);
@@ -595,7 +577,7 @@ function renderOverrideTab(ctx) {
 			});
 			if (!found)
 				return;
-			var cur = snippets.parseJsonObject(textarea.value);
+			var cur = uiHelpers.parseJsonObject(textarea.value);
 			if (!cur.ok) {
 				ctx.setOverrideError(cur.error);
 				errBox.show(cur.error);
@@ -613,7 +595,7 @@ function renderOverrideTab(ctx) {
 		'type': 'button',
 		'class': 'btn cbi-button cbi-button-neutral',
 		'click': function() {
-			var cur = snippets.parseJsonObject(textarea.value);
+			var cur = uiHelpers.parseJsonObject(textarea.value);
 			if (!cur.ok) {
 				ctx.setOverrideError(cur.error);
 				errBox.show(cur.error);

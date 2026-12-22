@@ -83,16 +83,13 @@ function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 	}
 
 	var rows = [
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Endpoint URL')),
-			E('div', { 'class': 'cbi-value-field' }, E('div', {}, urlFieldChildren))
-		])
+		uiHelpers.cbiRow(_('Endpoint URL'), E('div', {}, urlFieldChildren))
 	];
 
 	if (hasSecret && secretText) {
-		rows.push(E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-api-secret' }, _('API Secret')),
-			E('div', { 'class': 'cbi-value-field' }, E('div', {}, [
+		rows.push(uiHelpers.cbiRow(
+			_('API Secret'),
+			E('div', {}, [
 				E('div', { 'class': 'control-group' }, [
 					secretInput,
 					E('button', {
@@ -113,14 +110,16 @@ function showSecretModal(title, apiUrl, secretVal, hasSecret) {
 						}
 					}, _('Copy'))
 				])
-			]))
-		]));
+			]),
+			null,
+			'nimbus-api-secret'
+		));
 	} else {
-		rows.push(E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('API Secret')),
-			E('div', { 'class': 'cbi-value-field' }, E('div', {}, E('em', {},
-				hasSecret ? _('Secret is not available in the current runtime configuration.') : _('No API secret is configured.'))))
-		]));
+		rows.push(uiHelpers.cbiRow(
+			_('API Secret'),
+			E('div', {}, E('em', {},
+				hasSecret ? _('Secret is not available in the current runtime configuration.') : _('No API secret is configured.')))
+		));
 	}
 
 	ui.showModal(title, [

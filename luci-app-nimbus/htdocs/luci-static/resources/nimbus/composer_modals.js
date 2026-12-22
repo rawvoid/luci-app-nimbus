@@ -12,7 +12,7 @@ function createFormatJsonBtn(textarea, errBox, onError) {
 		'type': 'button',
 		'class': 'btn cbi-button cbi-button-neutral',
 		'click': function() {
-			var parsed = snippets.parseJsonObject(textarea.value);
+			var parsed = uiHelpers.parseJsonObject(textarea.value);
 			if (!parsed.ok) {
 				if (typeof onError === 'function')
 					onError(parsed.error);
@@ -22,7 +22,7 @@ function createFormatJsonBtn(textarea, errBox, onError) {
 			}
 			if (errBox)
 				errBox.hide();
-			textarea.value = snippets.prettyJson(parsed.value);
+			textarea.value = uiHelpers.prettyJson(parsed.value);
 		}
 	}, _('Format JSON'));
 }
@@ -36,7 +36,7 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 	};
 	if (textareaId)
 		taAttrs['id'] = textareaId;
-	var textarea = E('textarea', taAttrs, snippets.prettyJson(initialObj));
+	var textarea = E('textarea', taAttrs, uiHelpers.prettyJson(initialObj));
 
 	var snipAttrs = { 'class': 'cbi-input-select' };
 	if (snippetSelectId)
@@ -81,7 +81,7 @@ function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, r
 		quickFillRow: quickFillRow,
 		textarea: textarea,
 		parse: function() {
-			return snippets.parseJsonObject(textarea.value);
+			return uiHelpers.parseJsonObject(textarea.value);
 		}
 	};
 }
@@ -499,7 +499,7 @@ function openPresetsImportModal(ctx) {
 			errBox.show(_('Content exceeds the 256 KiB inline transfer limit.'));
 			return;
 		}
-		var parsed = snippets.parseJsonObject(raw);
+		var parsed = uiHelpers.parseJsonObject(raw);
 		if (!parsed.ok) {
 			errBox.show(parsed.error);
 			return;
@@ -665,15 +665,20 @@ function openNodeSetModal(ctx, editIndex, seedItem, initialError) {
 	var defaultExcludeTypes = ctx.getDefaultExcludeTypes();
 	var defaultStripFields = ctx.getDefaultStripFields();
 	var isEdit = (editIndex != null && editIndex >= 0);
-	var base = isEdit
-		? model.defaultNodeSetConfig(draft.node_sets[editIndex], defaultExcludeTypes, defaultStripFields)
-		: model.defaultNodeSetConfig(seedItem ? Object.assign({}, seedItem, {
-			id: model.makeUniqueNodeSetId(draft),
-			name: seedItem.name ? _('%s (Copy)').format(seedItem.name) : ''
-		}) : {
+	var seedCfg;
+	if (seedItem && typeof seedItem === 'object' && !Array.isArray(seedItem)) {
+		seedCfg = snippets.deepClone(seedItem);
+		seedCfg.id = model.makeUniqueNodeSetId(draft);
+		seedCfg.name = seedItem.name ? _('%s (Copy)').format(seedItem.name) : '';
+	} else {
+		seedCfg = {
 			id: model.makeUniqueNodeSetId(draft),
 			enabled: true
-		}, defaultExcludeTypes, defaultStripFields);
+		};
+	}
+	var base = isEdit
+		? model.defaultNodeSetConfig(draft.node_sets[editIndex], defaultExcludeTypes, defaultStripFields)
+		: model.defaultNodeSetConfig(seedCfg, defaultExcludeTypes, defaultStripFields);
 
 	var errBox = uiHelpers.createErrBox();
 	var testResultBox = E('div', {});
@@ -761,14 +766,14 @@ function openNodeSetModal(ctx, editIndex, seedItem, initialError) {
 		'rows': '5',
 		'spellcheck': 'false',
 		'style': 'width:100%;font-family:monospace;resize:vertical;'
-	}, snippets.prettyJson(base.node_override));
+	}, uiHelpers.prettyJson(base.node_override));
 
 	var hasCustomAdvanced = !model.sameStringList(base.exclude_types, defaultExcludeTypes) ||
 		!model.sameStringList(base.strip_fields, defaultStripFields) ||
 		Object.keys(base.node_override || {}).length > 0;
 
 	function readNodeSetForm(forTest) {
-		var ov = snippets.parseJsonObject(nodeOvTextarea.value);
+		var ov = uiHelpers.parseJsonObject(nodeOvTextarea.value);
 		if (!ov.ok)
 			return { ok: false, error: ov.error, tab: 'advanced' };
 		var nameVal = nsNameInput.value.trim();
@@ -1125,7 +1130,7 @@ function openGroupModal(ctx, editIndex, initialError) {
 			}
 			if (!isEdit && Array.isArray(snip.outbounds))
 				explicitTextarea.value = model.resolveSnippetTags(curDraft, snip.outbounds).join(', ');
-			ta.value = snippets.prettyJson(model.resolveSnippetTags(curDraft, snip.config || {}));
+			ta.value = uiHelpers.prettyJson(model.resolveSnippetTags(curDraft, snip.config || {}));
 		},
 		errBox,
 		8,
@@ -1321,7 +1326,7 @@ function openTypedItemModal(ctx, cfg) {
 				remarkInput.value = snip.remark || '';
 				lastSnipRemark = remarkInput.value;
 			}
-			ta.value = snippets.prettyJson(model.resolveSnippetTags(ctx.getDraft(), snip.config || {}));
+			ta.value = uiHelpers.prettyJson(model.resolveSnippetTags(ctx.getDraft(), snip.config || {}));
 		},
 		errBox,
 		10,
@@ -1438,11 +1443,6 @@ function openRuleItemModal(ctx, cfg) {
 	});
 
 	var errBox = uiHelpers.createErrBox();
-	function showModalError(msg) {
-		errBox.show(msg);
-		if (errBox.el && typeof errBox.el.scrollIntoView === 'function')
-			errBox.el.scrollIntoView({ block: 'nearest' });
-	}
 	var enabledCb = E('input', { 'id': 'nimbus-rule-item-enabled', 'type': 'checkbox', 'checked': rule.enabled !== false ? 'checked' : null });
 	var actionCombo = snippets.createComboInput(rule.action || '', cfg.actionSuggestions, null);
 	var targetCombo = snippets.createComboInput(rule[cfg.targetKey] || '', cfg.targetSuggestions, cfg.targetPlaceholder || '');
@@ -1497,9 +1497,9 @@ function openRuleItemModal(ctx, cfg) {
 		'rows': isLogical ? '10' : '6',
 		'spellcheck': 'false',
 		'style': 'width:100%;font-family:monospace;resize:vertical;'
-	}, snippets.prettyJson(initialSplit.extra));
+	}, uiHelpers.prettyJson(initialSplit.extra));
 
-	var formatBtn = createFormatJsonBtn(extraTextarea, errBox, showModalError);
+	var formatBtn = createFormatJsonBtn(extraTextarea, errBox, errBox.showAndScroll);
 
 	var extraRemoveBtn = E('button', {
 		'type': 'button',
@@ -1641,7 +1641,7 @@ function openRuleItemModal(ctx, cfg) {
 				}
 			});
 		}
-		extraTextarea.value = snippets.prettyJson(splitObj.extra);
+		extraTextarea.value = uiHelpers.prettyJson(splitObj.extra);
 		showExtraJson = !isLogical && Object.keys(splitObj.extra || {}).length > 0;
 		renderConditions();
 	}
@@ -1700,9 +1700,9 @@ function openRuleItemModal(ctx, cfg) {
 			errBox.hide();
 			var extraObj = {};
 			if (isLogical || showExtraJson) {
-				var parsedExtra = snippets.parseJsonObject(extraTextarea.value);
+				var parsedExtra = uiHelpers.parseJsonObject(extraTextarea.value);
 				if (!parsedExtra.ok) {
-					showModalError(parsedExtra.error);
+					errBox.showAndScroll(parsedExtra.error);
 					return;
 				}
 				extraObj = parsedExtra.value;
@@ -1716,7 +1716,7 @@ function openRuleItemModal(ctx, cfg) {
 						continue;
 					var res = ctrl.read();
 					if (!res.ok) {
-						showModalError(res.error);
+						errBox.showAndScroll(res.error);
 						return;
 					}
 					values[key] = res.value;
@@ -1724,18 +1724,18 @@ function openRuleItemModal(ctx, cfg) {
 			}
 			if (enabledCb.checked && !isLogical && activeKeys.indexOf('rule_set') >= 0 &&
 				(!Array.isArray(values.rule_set) || values.rule_set.length === 0)) {
-				showModalError(_('Select at least one rule set, or remove the Rule Sets condition.'));
+				errBox.showAndScroll(_('Select at least one rule set, or remove the Rule Sets condition.'));
 				return;
 			}
 			var merged = snippets.mergeRuleConfig(values, extraObj, scope, isLogical);
 			if (!merged.ok) {
-				showModalError(merged.error);
+				errBox.showAndScroll(merged.error);
 				return;
 			}
 			var act = actionCombo.getValue();
 			if (enabledCb.checked && (!act || [ 'route', 'bypass', 'reject', 'predefined', 'evaluate', 'respond' ].indexOf(act) >= 0) &&
 				model.hasEmptyRuleCondition(merged.value)) {
-				showModalError(_('Add at least one match condition for this action. Use Final routing for catch-all traffic.'));
+				errBox.showAndScroll(_('Add at least one match condition for this action. Use Final routing for catch-all traffic.'));
 				return;
 			}
 			var saved = {
@@ -1792,7 +1792,7 @@ function openExtraJsonModal(ctx, title, descr, currentObj, onApply) {
 		'rows': '12',
 		'spellcheck': 'false',
 		'style': 'width:100%;font-family:monospace;resize:vertical;'
-	}, snippets.prettyJson(currentObj || {}));
+	}, uiHelpers.prettyJson(currentObj || {}));
 
 	var formatBtn = createFormatJsonBtn(textarea, errBox);
 
@@ -1801,7 +1801,7 @@ function openExtraJsonModal(ctx, title, descr, currentObj, onApply) {
 		'class': 'btn cbi-button cbi-button-save',
 		'click': function() {
 			errBox.hide();
-			var parsed = snippets.parseJsonObject(textarea.value);
+			var parsed = uiHelpers.parseJsonObject(textarea.value);
 			if (!parsed.ok) {
 				errBox.show(parsed.error);
 				return;

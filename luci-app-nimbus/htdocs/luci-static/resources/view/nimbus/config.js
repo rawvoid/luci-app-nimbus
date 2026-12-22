@@ -5,22 +5,44 @@
 'require nimbus.api as nimbusApi';
 'require nimbus.ui_helpers as uiHelpers';
 
-function prettyJson(obj) {
-	return JSON.stringify(obj || {}, null, 2);
-}
-
-function parseJsonObject(raw) {
-	var text = String(raw == null ? '' : raw).trim();
-	if (!text)
-		return { ok: true, value: {} };
-	try {
-		var parsed = JSON.parse(text);
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-			return { ok: false, error: _('Value must be a JSON object.') };
-		return { ok: true, value: parsed };
-	} catch (e) {
-		return { ok: false, error: _('Invalid JSON syntax: %s').format(e && e.message ? e.message : String(e)) };
+function renderPreviewResultBlocks(res, trailingNode) {
+	var statusBadge;
+	if (res.checked) {
+		statusBadge = [
+			E('span', {}, _('sing-box check:')),
+			' ',
+			res.check_ok
+				? E('span', { 'class': 'label success' }, _('Passed'))
+				: E('span', { 'class': 'label warning' }, _('Failed'))
+		];
+	} else {
+		statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
 	}
+
+	var headNodes = Array.isArray(statusBadge) ? statusBadge.slice() : [ statusBadge ];
+	if (trailingNode != null) {
+		headNodes.push(
+			' ',
+			(typeof trailingNode === 'string') ? E('code', {}, trailingNode || '-') : trailingNode
+		);
+	}
+
+	var blocks = [ E('p', {}, headNodes) ];
+	if (res.checked && !res.check_ok && res.check_error) {
+		blocks.push(E('div', { 'class': 'alert-message error' }, [
+			E('strong', {}, _('Validation Error:')),
+			E('pre', { 'style': 'white-space:pre-wrap;word-break:break-word;' }, res.check_error)
+		]));
+	}
+	if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+		blocks.push(E('div', { 'class': 'alert-message warning' }, [
+			E('strong', {}, _('Warnings:')),
+			E('ul', {}, res.warnings.map(function(w) {
+				return E('li', {}, nimbusApi.formatWarning(w));
+			}))
+		]));
+	}
+	return blocks;
 }
 
 function showPreviewModal(opts) {
@@ -67,12 +89,12 @@ function showPreviewModal(opts) {
 			return;
 		}
 
-		effectiveText = res.effective_json || prettyJson(res.effective || {});
+		effectiveText = res.effective_json || uiHelpers.prettyJson(res.effective || {});
 		copyBtn.disabled = false;
 
 		var trailingNode;
 		if (isComposer) {
-			composedText = res.composed_json || prettyJson(res.composed || {});
+			composedText = res.composed_json || uiHelpers.prettyJson(res.composed || {});
 			var sum = res.summary || {};
 			trailingNode = E('small', {},
 				_('%d node sets · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets').format(
@@ -88,7 +110,7 @@ function showPreviewModal(opts) {
 			trailingNode = profile.filename || '-';
 		}
 
-		var blocks = uiHelpers.renderPreviewResultBlocks(res, trailingNode);
+		var blocks = renderPreviewResultBlocks(res, trailingNode);
 		var previewTextarea = E('textarea', {
 			'class': 'cbi-input-textarea',
 			'rows': '17',
@@ -211,7 +233,7 @@ return view.extend({
 			self._composerCtrl = null;
 		}
 
-		function refreshLists() {
+		function refreshLists(clearBusy) {
 			return Promise.all([
 				nimbusApi.composerList(),
 				nimbusApi.profileList()
@@ -228,8 +250,14 @@ return view.extend({
 				else if (pRes && pRes.ok === false)
 					uiHelpers.notifyError(pRes);
 
+				if (clearBusy)
+					busy = false;
 				renderListViews();
 			}).catch(function(err) {
+				if (clearBusy) {
+					busy = false;
+					renderListViews();
+				}
 				uiHelpers.notifyError(err);
 			});
 		}
@@ -398,14 +426,8 @@ return view.extend({
 				'style': 'width:100%;font-family:monospace;resize:vertical;'
 			});
 
-			var importProfRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-prof' }, _('Source Profile')),
-				E('div', { 'class': 'cbi-value-field' }, profSelect)
-			]);
-			var importJsonRow = E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-json' }, _('sing-box JSON')),
-				E('div', { 'class': 'cbi-value-field' }, jsonTextarea)
-			]);
+			var importProfRow = uiHelpers.cbiRow(_('Source Profile'), profSelect, null, 'nimbus-comp-create-prof');
+			var importJsonRow = uiHelpers.cbiRow(_('sing-box JSON'), jsonTextarea, null, 'nimbus-comp-create-json');
 
 			function syncModeRows() {
 				var mode = isClone ? 'clone' : initSelect.value;
@@ -460,7 +482,7 @@ return view.extend({
 						errBox.show(_('Content exceeds the 256 KiB inline transfer limit.'));
 						return;
 					}
-					var parsed = parseJsonObject(raw);
+					var parsed = uiHelpers.parseJsonObject(raw);
 					if (!parsed.ok) {
 						errBox.show(parsed.error);
 						return;
@@ -489,29 +511,19 @@ return view.extend({
 			});
 
 			var formRows = [
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-name' }, _('Name')),
-					E('div', { 'class': 'cbi-value-field' }, nameInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-file' }, _('Filename')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						fileInput,
-						E('div', { 'class': 'cbi-value-description' }, _('Stored under /etc/nimbus/composers/. Leave empty to auto-generate.'))
-					])
-				])
+				uiHelpers.cbiRow(_('Name'), nameInput, null, 'nimbus-comp-create-name'),
+				uiHelpers.cbiRow(
+					_('Filename'),
+					fileInput,
+					_('Stored under /etc/nimbus/composers/. Leave empty to auto-generate.'),
+					'nimbus-comp-create-file'
+				)
 			];
 
 			if (isClone) {
-				formRows.push(E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Clone Source')),
-					E('div', { 'class': 'cbi-value-field' }, E('div', {}, E('strong', {}, opts.cloneSourceName || opts.cloneFrom)))
-				]));
+				formRows.push(uiHelpers.cbiRow(_('Clone Source'), E('div', {}, E('strong', {}, opts.cloneSourceName || opts.cloneFrom))));
 			} else {
-				formRows.push(E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-comp-create-init' }, _('Initialization')),
-					E('div', { 'class': 'cbi-value-field' }, initSelect)
-				]));
+				formRows.push(uiHelpers.cbiRow(_('Initialization'), initSelect, null, 'nimbus-comp-create-init'));
 				formRows.push(importProfRow);
 				formRows.push(importJsonRow);
 			}
@@ -547,10 +559,7 @@ return view.extend({
 				return nimbusApi.composerDelete(comp.id).then(function(res) {
 					if (!res || res.ok === false)
 						uiHelpers.notifyError(res);
-					return refreshLists().then(function() {
-						busy = false;
-						renderListViews();
-					});
+					return refreshLists(true);
 				});
 			}).catch(function(err) {
 				busy = false;

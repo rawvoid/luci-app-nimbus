@@ -107,7 +107,7 @@ function makeLuciEnv() {
 		},
 		_(s) { return s; },
 		E(tag, attrs, children) {
-			return { tag, attrs: attrs || {}, children };
+			return { tag, attrs: attrs || {}, children, style: {} };
 		}
 	};
 
@@ -314,6 +314,35 @@ check(() => assert.equal(uiHelpers.isHttpUrl('  http://10.0.0.1:8080/a  '), true
 check(() => assert.equal(uiHelpers.isHttpUrl('ftp://example.com/a'), false));
 check(() => assert.equal(uiHelpers.isHttpUrl('https://bad url.com'), false));
 check(() => assert.equal(uiHelpers.isHttpUrl(''), false));
+
+check(() => assert.equal(uiHelpers.prettyJson(null), '{}'));
+check(() => assert.equal(uiHelpers.prettyJson(undefined), '{}'));
+check(() => assert.equal(uiHelpers.prettyJson(0), '0'));
+check(() => assert.equal(uiHelpers.prettyJson({ a: 1 }), '{\n  "a": 1\n}'));
+
+check(() => deepEq(uiHelpers.parseJsonObject('   '), { ok: true, value: {} }));
+check(() => deepEq(uiHelpers.parseJsonObject('{"x":2}'), { ok: true, value: { x: 2 } }));
+check(() => deepEq(uiHelpers.parseJsonObject('[1,2]'), { ok: false, error: 'Value must be a JSON object.' }));
+check(() => deepEq(uiHelpers.parseJsonObject('42'), { ok: false, error: 'Value must be a JSON object.' }));
+check(() => {
+	const bad = uiHelpers.parseJsonObject('{oops');
+	assert.equal(bad.ok, false);
+	assert.ok(String(bad.error).startsWith('Invalid JSON syntax: '));
+});
+
+check(() => {
+	const box = uiHelpers.createErrBox();
+	let scrolledWith = null;
+	box.el.scrollIntoView = (arg) => { scrolledWith = arg; };
+	const detached = box.showAndScroll;
+	detached('boom');
+	assert.equal(box.el.style.display, '');
+	deepEq(scrolledWith, { block: 'nearest' });
+
+	const boxNoScroll = uiHelpers.createErrBox();
+	boxNoScroll.showAndScroll('no-scroll');
+	assert.equal(boxNoScroll.el.style.display, '');
+});
 
 // 4. nimbus/access_shared.js
 check(() => deepEq(accessShared.splitTokens('1.1.1.1, 2.2.2.2\n3.3.3.3; 4.4.4.4\t5.5.5.5'), [

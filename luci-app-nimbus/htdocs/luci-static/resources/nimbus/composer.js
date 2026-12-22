@@ -48,7 +48,7 @@ function renderWorkspace(opts) {
 	if (typeof options.onTabChange === 'function')
 		options.onTabChange(activeTab);
 
-	var overrideText = snippets.prettyJson(draft.override);
+	var overrideText = uiHelpers.prettyJson(draft.override);
 	var overrideError = null;
 
 	var nodeCounts = {
@@ -70,27 +70,16 @@ function renderWorkspace(opts) {
 	});
 	var filenameCode = E('code', {}, composerFilename || '-');
 	var headerMetaEl = E('div', { 'class': 'cbi-section-node' }, [
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-composer-name' }, _('Configuration Name')),
-			E('div', { 'class': 'cbi-value-field' }, [
-				nameInput,
-				E('div', { 'class': 'cbi-value-description' }, [
-					_('File:'),
-					' ',
-					filenameCode
-				])
-			])
-		])
+		uiHelpers.cbiRow(
+			_('Configuration Name'),
+			nameInput,
+			[ _('File:'), ' ', filenameCode ],
+			'nimbus-composer-name'
+		)
 	]);
 	var headerDescrEl = E('p', {});
 	var headerActionsEl = E('div', { 'class': 'cbi-section-create' });
 	var headerErrBox = uiHelpers.createErrBox();
-
-	function showHeaderError(msg) {
-		headerErrBox.show(msg);
-		if (headerErrBox.el && typeof headerErrBox.el.scrollIntoView === 'function')
-			headerErrBox.el.scrollIntoView({ block: 'nearest' });
-	}
 
 	var headerBox = E('div', { 'class': 'cbi-section' }, [
 		E('h3', {}, _('Composer')),
@@ -143,7 +132,7 @@ function renderWorkspace(opts) {
 	}
 
 	function syncOverrideTextFromDraft() {
-		overrideText = snippets.prettyJson(draft.override);
+		overrideText = uiHelpers.prettyJson(draft.override);
 		overrideError = null;
 	}
 
@@ -254,20 +243,20 @@ function renderWorkspace(opts) {
 				if (tabPanel && typeof tabPanel.scrollIntoView === 'function')
 					tabPanel.scrollIntoView({ block: 'nearest' });
 			} else if (check.error) {
-				showHeaderError(check.error);
+				headerErrBox.showAndScroll(check.error);
 			}
 			return false;
 		}
 		return check.json;
 	}
 
-	function saveComposer(reload, saveOpts) {
+	function saveComposer(reload) {
 		if (busy)
 			return Promise.resolve(false);
 		headerErrBox.hide();
 		var trimmedName = String(composerName || '').trim();
 		if (!trimmedName) {
-			showHeaderError(_('Configuration name cannot be empty.'));
+			headerErrBox.showAndScroll(_('Configuration name cannot be empty.'));
 			nameInput.focus();
 			return Promise.resolve(false);
 		}
@@ -310,7 +299,7 @@ function renderWorkspace(opts) {
 					renderHeader();
 					if (draftUnchanged)
 						renderActiveTab();
-					if ((!saveOpts || !saveOpts.skipOnSaved) && typeof options.onSaved === 'function')
+					if (typeof options.onSaved === 'function')
 						options.onSaved(res);
 					return false;
 				}
@@ -335,13 +324,11 @@ function renderWorkspace(opts) {
 				uiHelpers.notifyWarning(_('Previous changes were saved, but newer edits remain unsaved.'));
 			}
 
-			if (!saveOpts || !saveOpts.silentSuccess) {
-				var savedLabel = draftUnchanged ? composerName : (res.name || trimmedName);
-				if (reload && res.reloaded && res.state === 'waiting')
-					uiHelpers.notifyWarning(_('Composer "%s" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(savedLabel));
-				else if (reload && !isActive)
-					uiHelpers.notifyWarning(_('Composer "%s" saved and validated. Select it as Active Configuration in Settings to apply.').format(savedLabel));
-			}
+			var savedLabel = draftUnchanged ? composerName : (res.name || trimmedName);
+			if (reload && res.reloaded && res.state === 'waiting')
+				uiHelpers.notifyWarning(_('Composer "%s" saved and validated. Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(savedLabel));
+			else if (reload && !isActive)
+				uiHelpers.notifyWarning(_('Composer "%s" saved and validated. Select it as Active Configuration in Settings to apply.').format(savedLabel));
 
 			var extraWarnings = (Array.isArray(res.warnings) ? res.warnings : []).filter(function(w) {
 				if (reload && res.reloaded && res.state === 'waiting' &&
@@ -354,7 +341,7 @@ function renderWorkspace(opts) {
 			renderHeader();
 			if (draftUnchanged)
 				renderActiveTab();
-			if ((!saveOpts || !saveOpts.skipOnSaved) && typeof options.onSaved === 'function')
+			if (typeof options.onSaved === 'function')
 				options.onSaved(res);
 			return true;
 		}).catch(function(err) {
@@ -602,9 +589,6 @@ function renderWorkspace(opts) {
 		options.onController({
 			isDirty: function() {
 				return dirty;
-			},
-			isBusy: function() {
-				return busy;
 			},
 			save: function(reload) {
 				return saveComposer(reload === true);

@@ -94,6 +94,7 @@ return view.extend({
 		var checkingUpdate = false;
 		var switchingBin = '';
 		var savingSettings = false;
+		var uploadingCore = false;
 		var startingInstall = false;
 		var removingChannel = '';
 		var taskPollFn = null;
@@ -105,12 +106,6 @@ return view.extend({
 		var settingsSection = E('div', { 'class': 'cbi-section' });
 		var progressBox = E('div', { 'style': 'display:none;' });
 		var settingsErrBox = uiHelpers.createErrBox();
-
-		function showSettingsError(msg) {
-			settingsErrBox.show(msg);
-			if (settingsErrBox.el && typeof settingsErrBox.el.scrollIntoView === 'function')
-				settingsErrBox.el.scrollIntoView({ block: 'nearest' });
-		}
 
 		var dirInput = E('input', {
 			'id': 'nimbus-core-dir',
@@ -209,6 +204,7 @@ return view.extend({
 			return Boolean(
 				isTaskActive(task.state) ||
 				checkingUpdate ||
+				uploadingCore ||
 				startingInstall ||
 				switchingBin ||
 				savingSettings ||
@@ -321,7 +317,7 @@ return view.extend({
 			var cur = readFormSettings();
 			var vErr = validateFormSettings(cur);
 			if (vErr) {
-				showSettingsError(vErr);
+				settingsErrBox.showAndScroll(vErr);
 				return Promise.resolve(false);
 			}
 
@@ -333,9 +329,7 @@ return view.extend({
 			return runBusy(function(v) { savingSettings = v; }, function() {
 				return nimbusApi.coreSettingsSave(cur).then(function(res) {
 					if (!res || res.ok === false) {
-						savingSettings = false;
-						syncUi();
-						showSettingsError(nimbusApi.formatError(res));
+						settingsErrBox.showAndScroll(nimbusApi.formatError(res));
 						return false;
 					}
 					savedSettings = normalizeLoadedSettings(cur);
@@ -359,7 +353,7 @@ return view.extend({
 					});
 				});
 			}).catch(function(err) {
-				showSettingsError(nimbusApi.formatError(err));
+				settingsErrBox.showAndScroll(nimbusApi.formatError(err));
 				return false;
 			});
 		}
@@ -382,7 +376,7 @@ return view.extend({
 				return;
 
 			ensureSettingsSaved().then(function(ok) {
-				if (!ok)
+				if (!ok || isAnyBusy())
 					return;
 
 				return runBusy(function(v) { checkingUpdate = v; }, function() {
@@ -435,16 +429,15 @@ return view.extend({
 			});
 		}
 
-		function triggerInstall(channel, source) {
+		function triggerInstall(channel) {
 			if (isAnyBusy())
 				return Promise.resolve();
 
 			return runBusy(function(v) { startingInstall = v; }, function() {
-				var prep = (source === 'github') ? ensureSettingsSaved() : Promise.resolve(true);
-				return prep.then(function(ok) {
+				return ensureSettingsSaved().then(function(ok) {
 					if (!ok)
 						return;
-					return runInstallRequest(channel, source);
+					return runInstallRequest(channel, 'github');
 				});
 			}).catch(function(err) {
 				uiHelpers.notifyError(err);
@@ -455,16 +448,26 @@ return view.extend({
 			if (isAnyBusy())
 				return Promise.resolve();
 
-			return runBusy(function(v) { startingInstall = v; }, function() {
-				return ensureSettingsSaved().then(function(ok) {
-					if (!ok)
-						return;
+			uploadingCore = true;
+			return ensureSettingsSaved().then(function(ok) {
+				if (!ok) {
+					uploadingCore = false;
+					syncUi();
+					return;
+				}
 
-					return uiHelpers.uploadCoreFile(btn).then(function() {
+				var uploadBtn = (btn && btn.isConnected !== false) ? btn : null;
+				return uiHelpers.uploadCoreFile(uploadBtn).then(function() {
+					uploadingCore = false;
+					return runBusy(function(v) { startingInstall = v; }, function() {
 						return runInstallRequest('', 'upload');
 					});
 				});
 			}).catch(function(err) {
+				if (uploadingCore) {
+					uploadingCore = false;
+					syncUi();
+				}
 				if (!nimbusApi.isUploadCancelled(err))
 					uiHelpers.notifyError(err);
 			});
@@ -504,7 +507,7 @@ return view.extend({
 				_('Delete Core Binary'),
 				confirmMsg
 			).then(function(yes) {
-				if (!yes)
+				if (!yes || isAnyBusy())
 					return;
 
 				return runBusy(function(v) { removingChannel = v ? slot.channel : ''; }, function() {
@@ -703,7 +706,7 @@ return view.extend({
 				'class': ghBtnClass,
 				'disabled': busy ? 'disabled' : null,
 				'click': function() {
-					triggerInstall(channelKey, 'github');
+					triggerInstall(channelKey);
 				}
 			}, ghBtnLabel));
 
@@ -843,10 +846,7 @@ return view.extend({
 						_('Route GitHub API queries and asset downloads through an active local proxy inbound when available.'),
 						'nimbus-core-via-proxy'
 					),
-					E('div', { 'class': 'cbi-value' }, [
-						E('label', { 'class': 'cbi-value-title' }, ''),
-						E('div', { 'class': 'cbi-value-field' }, E('div', {}, [ settingsSaveBtn, ' ', settingsUnsavedBadge ]))
-					])
+					uiHelpers.cbiRow('', E('div', {}, [ settingsSaveBtn, ' ', settingsUnsavedBadge ]))
 				])
 			]);
 		}

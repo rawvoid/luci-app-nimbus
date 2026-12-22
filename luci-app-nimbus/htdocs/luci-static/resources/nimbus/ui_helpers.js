@@ -73,16 +73,41 @@ function notifyWarnings(title, warnings) {
 	]));
 }
 
+function prettyJson(obj) {
+	return JSON.stringify(obj != null ? obj : {}, null, 2);
+}
+
+function parseJsonObject(raw) {
+	var text = raw != null ? String(raw).trim() : '';
+	if (!text)
+		return { ok: true, value: {} };
+	try {
+		var parsed = JSON.parse(text);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+			return { ok: false, error: _('Value must be a JSON object.') };
+		return { ok: true, value: parsed };
+	} catch (e) {
+		return { ok: false, error: _('Invalid JSON syntax: %s').format(e && e.message ? e.message : String(e)) };
+	}
+}
+
 function createErrBox() {
 	var el = E('div', { 'class': 'alert-message error', 'style': 'display:none;' });
+	function show(msgOrNode) {
+		el.style.display = '';
+		dom.content(el, (msgOrNode != null && (typeof msgOrNode === 'object' || Array.isArray(msgOrNode)))
+			? msgOrNode
+			: String(msgOrNode || ''));
+	}
+	function showAndScroll(msgOrNode) {
+		show(msgOrNode);
+		if (el && typeof el.scrollIntoView === 'function')
+			el.scrollIntoView({ block: 'nearest' });
+	}
 	return {
 		el: el,
-		show: function(msgOrNode) {
-			el.style.display = '';
-			dom.content(el, (msgOrNode != null && (typeof msgOrNode === 'object' || Array.isArray(msgOrNode)))
-				? msgOrNode
-				: String(msgOrNode || ''));
-		},
+		show: show,
+		showAndScroll: showAndScroll,
 		hide: function() {
 			el.style.display = 'none';
 			dom.content(el, '');
@@ -286,50 +311,12 @@ function openTextEditorModal(opts) {
 	showEditorModal();
 }
 
-function renderPreviewResultBlocks(res, trailingNode) {
-	var statusBadge;
-	if (res.checked) {
-		statusBadge = [
-			E('span', {}, _('sing-box check:')),
-			' ',
-			res.check_ok
-				? E('span', { 'class': 'label success' }, _('Passed'))
-				: E('span', { 'class': 'label warning' }, _('Failed'))
-		];
-	} else {
-		statusBadge = E('em', {}, _('Preview Only (sing-box binary not installed)'));
-	}
-
-	var headNodes = Array.isArray(statusBadge) ? statusBadge.slice() : [ statusBadge ];
-	if (trailingNode != null) {
-		headNodes.push(
-			' ',
-			(typeof trailingNode === 'string') ? E('code', {}, trailingNode || '-') : trailingNode
-		);
-	}
-
-	var blocks = [ E('p', {}, headNodes) ];
-	if (res.checked && !res.check_ok && res.check_error) {
-		blocks.push(E('div', { 'class': 'alert-message error' }, [
-			E('strong', {}, _('Validation Error:')),
-			E('pre', { 'style': 'white-space:pre-wrap;word-break:break-word;' }, res.check_error)
-		]));
-	}
-	if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-		blocks.push(E('div', { 'class': 'alert-message warning' }, [
-			E('strong', {}, _('Warnings:')),
-			E('ul', {}, res.warnings.map(function(w) {
-				return E('li', {}, nimbusApi.formatWarning(w));
-			}))
-		]));
-	}
-	return blocks;
-}
-
 return baseclass.extend({
 	isValidJsonFilename: isValidJsonFilename,
 	isValidListFilename: isValidListFilename,
 	isHttpUrl: isHttpUrl,
+	prettyJson: prettyJson,
+	parseJsonObject: parseJsonObject,
 	cbiRow: cbiRow,
 	renderOrderCell: renderOrderCell,
 	notifyError: notifyError,
@@ -339,7 +326,6 @@ return baseclass.extend({
 	confirmAction: confirmAction,
 	copyWithFeedback: copyWithFeedback,
 	openTextEditorModal: openTextEditorModal,
-	renderPreviewResultBlocks: renderPreviewResultBlocks,
 
 	uploadProfileFile: function(btn) {
 		return ui.uploadFile(nimbusApi.UPLOAD_PROFILE_PATH, btn);

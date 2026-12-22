@@ -76,12 +76,6 @@ return view.extend({
 			window.history.replaceState(null, '', '#' + tabId);
 		}
 
-		function showTabError(msg) {
-			tabErrBox.show(msg);
-			if (tabErrBox.el && typeof tabErrBox.el.scrollIntoView === 'function')
-				tabErrBox.el.scrollIntoView({ block: 'nearest' });
-		}
-
 		function getSourceById(id) {
 			var list = statusData.sources || [];
 			for (var i = 0; i < list.length; i++) {
@@ -193,7 +187,7 @@ return view.extend({
 				? String(patch.update_cron || '').trim()
 				: String(cur.update_cron || nimbusApi.DEFAULT_UPDATE_CRON).trim();
 			if (!cronExpr) {
-				showTabError(_('Cron expression must have 5 valid fields (e.g. "30 3 * * *").'));
+				tabErrBox.showAndScroll(_('Cron expression must have 5 valid fields (e.g. "30 3 * * *").'));
 				if (focusEl && typeof focusEl.focus === 'function')
 					focusEl.focus();
 				return Promise.resolve(false);
@@ -219,7 +213,7 @@ return view.extend({
 				busy = false;
 				if (!res || res.ok === false) {
 					renderActiveTab();
-					showTabError(nimbusApi.formatError(res));
+					tabErrBox.showAndScroll(nimbusApi.formatError(res));
 					return false;
 				}
 				Object.keys(patch).forEach(function(k) {
@@ -230,7 +224,7 @@ return view.extend({
 			}).catch(function(err) {
 				busy = false;
 				renderActiveTab();
-				showTabError(nimbusApi.formatError(err));
+				tabErrBox.showAndScroll(nimbusApi.formatError(err));
 				return false;
 			});
 		}

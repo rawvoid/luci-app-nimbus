@@ -2487,10 +2487,11 @@ check(ps_big.ok === false && ps_big.code == common.ERR_INVALID_ARG && fs.stat(bi
 // (h) rpc_worker.uc ALLOWED_MODS entries must all load cleanly via loadstring
 let worker_src = fs.readfile(repo_root + '/nimbus/files/usr/share/nimbus/rpc_worker.uc') || '';
 let am_start = index(worker_src, 'const ALLOWED_MODS = {');
-let am_end = (am_start >= 0) ? index(worker_src, '};', am_start) : -1;
-check(am_start >= 0 && am_end > am_start, 'rpc_worker.uc declares ALLOWED_MODS');
+let am_tail = (am_start >= 0) ? substr(worker_src, am_start) : '';
+let am_len = (am_start >= 0) ? index(am_tail, '};') : -1;
+check(am_start >= 0 && am_len > 0, 'rpc_worker.uc declares ALLOWED_MODS');
 let allowed_mods = [];
-for (let line in split(substr(worker_src, am_start, am_end - am_start), '\n')) {
+for (let line in split(substr(am_tail, 0, am_len), '\n')) {
 	let mm = match(trim(line), /^([a-z0-9_]+)[ \t]*:[ \t]*true/);
 	if (mm)
 		push(allowed_mods, mm[1]);

@@ -6,17 +6,38 @@ import * as uloop from 'uloop';
 import * as common from 'common';
 import * as state_store from 'state_store';
 import * as rctx from 'runtime_ctx';
-import * as net from 'network';
-import * as cb from 'config_builder';
-import * as nft from 'nft_manager';
-import * as fw4_diag from 'fw4_diag';
-import * as route from 'route_manager';
-import * as dns from 'dns_manager';
-import * as ac from 'access_config';
-import * as am from 'access_manager';
-import * as lu from 'list_updater';
-import * as pu from 'profile_updater';
-import * as cm from 'core_manager';
+
+const ALLOWED_MODS = {
+	network: true,
+	config_builder: true,
+	nft_manager: true,
+	fw4_diag: true,
+	route_manager: true,
+	dns_manager: true,
+	access_config: true,
+	access_manager: true,
+	list_updater: true,
+	profile_updater: true,
+	core_manager: true
+};
+
+let mod_cache = {};
+
+function load_mod(name) {
+	if (!exists(ALLOWED_MODS, name))
+		die(sprintf('disallowed supervisor module: %s', '' + name));
+	if (!exists(mod_cache, name)) {
+		try {
+			mod_cache[name] = loadstring(sprintf("import * as m from '%s'; return m;", name))();
+		} catch (e) {
+			// Direct execution (/usr/share/nimbus/supervisor.uc without -L) resolves via /usr/share/ucode/nimbus symlink.
+			if (index('' + e, 'Unable to resolve path for module') < 0)
+				die(e);
+			mod_cache[name] = loadstring(sprintf("import * as m from 'nimbus.%s'; return m;", name))();
+		}
+	}
+	return mod_cache[name];
+}
 
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_RETRY_WINDOW_SEC = 60;
@@ -163,7 +184,7 @@ function cmd_persist_cache(paths) {
 }
 
 function resolve_core_bin(paths, uci_cfg) {
-	return cm.resolve_active_core_bin(uci_cfg, { bin_path: paths.bin_path, bin_dir: paths.bin_dir });
+	return common.resolve_active_core_bin(uci_cfg, { bin_path: paths.bin_path, bin_dir: paths.bin_dir });
 }
 
 function compute_core_stamp(core_bin, version_str, bin_sha256, gomemlimit) {
@@ -176,7 +197,7 @@ function compute_core_stamp(core_bin, version_str, bin_sha256, gomemlimit) {
 }
 
 function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, source_entries, paths, precompiled, net_ctx) {
-	return dns.apply_dns(uci_cfg, {
+	return load_mod('dns_manager').apply_dns(uci_cfg, {
 		effective_dns_port: effective_dns_port,
 		fakeip: fakeip,
 		source_entries: source_entries,
@@ -197,7 +218,7 @@ function maybe_apply_dns(uci_cfg, effective_dns_port, fakeip, source_entries, pa
 }
 
 function maybe_restore_dns(paths) {
-	return dns.restore_dns({
+	return load_mod('dns_manager').restore_dns({
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		backup_path: paths.dns_backup_file,
@@ -209,7 +230,7 @@ function maybe_restore_dns(paths) {
 }
 
 function default_access_summary(uci_cfg, prev_access) {
-	let acc_pol = ac.parse_access_policy(uci_cfg);
+	let acc_pol = load_mod('access_config').parse_access_policy(uci_cfg);
 
 	return {
 		enabled: acc_pol.enabled,
@@ -252,7 +273,7 @@ function resolve_runtime_network(uci_cfg, paths, override_topology) {
 	};
 	if (override_topology == 'side' || override_topology == 'main')
 		nopts.topology = override_topology;
-	return net.resolve_context(uci_cfg, nopts);
+	return load_mod('network').resolve_context(uci_cfg, nopts);
 }
 
 function resolve_effective_proxy_fields(bctx, prev, uci_cfg) {
@@ -290,8 +311,8 @@ function build_state_payload(state_name, uci_cfg, ctx, config_hash, warnings, la
 	let active_kind = active_target.ok ? active_target.kind : (bctx.active_kind ?? null);
 	let cbin = exists(bctx, 'core_bin')
 		? bctx.core_bin
-		: cm.resolve_active_core_bin(uci_cfg, { bin_path: paths?.bin_path, bin_dir: paths?.bin_dir });
-	let slot_ch = cbin ? cm.resolve_managed_slot_channel(cbin, uci_cfg, { bin_dir: paths?.bin_dir }) : null;
+		: common.resolve_active_core_bin(uci_cfg, { bin_path: paths?.bin_path, bin_dir: paths?.bin_dir });
+	let slot_ch = cbin ? load_mod('core_manager').resolve_managed_slot_channel(cbin, uci_cfg, { bin_dir: paths?.bin_dir }) : null;
 
 	let payload = {
 		state: state_name,
@@ -402,7 +423,7 @@ function build_standby_base_state(is_waiting, uci_cfg, old_state, net_ctx, bctx,
 	let next_apis = (is_waiting && type(bctx?.apis) == 'object') ? bctx.apis : old_state?.apis;
 	let st_core_bin = (is_waiting && extra.core_bin) ? fs.stat(extra.core_bin) : null;
 	let wait_slot_ch = (is_waiting && extra.core_bin)
-		? cm.resolve_managed_slot_channel(extra.core_bin, uci_cfg, { bin_dir: paths?.bin_dir })
+		? load_mod('core_manager').resolve_managed_slot_channel(extra.core_bin, uci_cfg, { bin_dir: paths?.bin_dir })
 		: null;
 	let next_core = (is_waiting && extra.core_bin)
 		? {
@@ -483,7 +504,7 @@ function apply_lockdown_in_place(sctx) {
 function apply_static_guard_standby(sctx) {
 	let merged_warnings = sctx.warnings;
 	let paths = sctx.paths;
-	let guard_res = nft.apply_static_guard({
+	let guard_res = load_mod('nft_manager').apply_static_guard({
 		output_path: paths.rules_file,
 		list_sets_file: paths.list_sets_file,
 		wan_sets_file: paths.wan_sets_file,
@@ -495,7 +516,7 @@ function apply_static_guard_standby(sctx) {
 	let final_error = sctx.is_waiting ? null : sctx.reason;
 
 	if (!paths.skip_routes)
-		route.cleanup_routes(make_route_opts(sctx.uci_cfg, paths));
+		load_mod('route_manager').cleanup_routes(make_route_opts(sctx.uci_cfg, paths));
 
 	if (guard_ok) {
 		let dns_res = maybe_restore_dns(paths);
@@ -531,7 +552,7 @@ function apply_fail_open_standby(sctx) {
 	let paths = sctx.paths;
 	fs.unlink(paths.list_sets_file);
 	fs.unlink(paths.wan_sets_file);
-	let del_res = nft.delete_table({
+	let del_res = load_mod('nft_manager').delete_table({
 		nft_bin: paths.nft_bin,
 		dry_run: paths.nft_dry_run
 	});
@@ -544,7 +565,7 @@ function apply_fail_open_standby(sctx) {
 	}
 
 	if (!paths.skip_routes)
-		route.cleanup_routes(make_route_opts(sctx.uci_cfg, paths));
+		load_mod('route_manager').cleanup_routes(make_route_opts(sctx.uci_cfg, paths));
 
 	let dns_res = maybe_restore_dns(paths);
 	if (type(dns_res) == 'object' && dns_res.ok === false) {
@@ -617,7 +638,7 @@ function apply_standby_state(mode_kind, reason, paths, existing_lock, extra_opts
 			extra.allow_in_place === true &&
 			old_state.state == 'running' &&
 			old_state.static_guard !== true &&
-			(paths.nft_dry_run || paths.nft_check_only || nft.table_exists({ nft_bin: paths.nft_bin }))
+			(paths.nft_dry_run || paths.nft_check_only || load_mod('nft_manager').table_exists({ nft_bin: paths.nft_bin }))
 		);
 
 		if (keep_in_place)
@@ -680,7 +701,7 @@ function cmd_boot_guard(paths) {
 		return 0;
 	}
 
-	let gres = nft.apply_static_guard({
+	let gres = load_mod('nft_manager').apply_static_guard({
 		output_path: paths.rules_file,
 		list_sets_file: paths.list_sets_file,
 		wan_sets_file: paths.wan_sets_file,
@@ -719,6 +740,9 @@ function cmd_prepare_start(paths, mode) {
 
 	let has_healthy_live = (is_live_transition && old_state.state == 'running' && common.is_pid_alive(paths.pid_file));
 
+	let net = load_mod('network');
+	let cb = load_mod('config_builder');
+	let dns = load_mod('dns_manager');
 	let lan_chk = net.validate_lan_interfaces(uci_cfg);
 	if (!lan_chk.ok) {
 		let rc = has_healthy_live
@@ -816,7 +840,7 @@ function cmd_prepare_start(paths, mode) {
 	let ver_str = bres.context?.core_version || null;
 	let ver_rel_type = bres.context?.core_release_type || null;
 	if (!ver_str || !ver_rel_type) {
-		let pver = cb.probe_core_version(core_bin);
+		let pver = common.probe_core_version(core_bin);
 		if (pver.ok) {
 			if (!ver_str)
 				ver_str = pver.version;
@@ -849,13 +873,13 @@ function cmd_prepare_start(paths, mode) {
 				'system group "nimbus" not found; router outbound proxy relies solely on SO_MARK anti-loop protection')
 		]);
 	}
-	warnings = state_store.merge_warnings(warnings, fw4_diag.check_system_policies(uci_cfg, {
+	warnings = state_store.merge_warnings(warnings, load_mod('fw4_diag').check_system_policies(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		net_ctx: net_ctx
 	}));
 
-	let acc_model = am.collect_access_model(uci_cfg, {
+	let acc_model = load_mod('access_manager').collect_access_model(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		local_dir: paths.local_lists_dir,
@@ -894,7 +918,7 @@ function cmd_prepare_start(paths, mode) {
 
 	// Always set up policy routes BEFORE applying nftables rules so marked UDP has zero leak window
 	if (!paths.skip_routes) {
-		let rt_res = route.setup_routes(make_route_opts(uci_cfg, paths, {
+		let rt_res = load_mod('route_manager').setup_routes(make_route_opts(uci_cfg, paths, {
 			net_ctx: net_ctx,
 			proxy_mark: bres.context?.effective_proxy_mark,
 			route_table: bres.context?.effective_route_table
@@ -920,7 +944,7 @@ function cmd_prepare_start(paths, mode) {
 		}))
 		: null;
 
-	let nft_res = nft.apply_rules({
+	let nft_res = load_mod('nft_manager').apply_rules({
 		uci: uci_cfg,
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
@@ -955,14 +979,14 @@ function cmd_prepare_start(paths, mode) {
 		warnings = state_store.merge_warnings(warnings, dns_res.warnings);
 
 	if (!paths.skip_cron_sync) {
-		let lu_cr = lu.sync_cron(uci_cfg, {
+		let lu_cr = load_mod('list_updater').sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
 		});
 		if (type(lu_cr) == 'object' && lu_cr.ok === false)
 			common.log_msg('warn', sprintf('list cron sync failed: %s', lu_cr.error || 'cron error'), paths.log_file);
-		let pu_cr = pu.sync_cron(uci_cfg, {
+		let pu_cr = load_mod('profile_updater').sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
@@ -1095,7 +1119,7 @@ function cmd_stop(paths) {
 	if (!lock_fh)
 		write_stopped_state(stop_warnings, last_error);
 
-	let del_res = nft.delete_table({
+	let del_res = load_mod('nft_manager').delete_table({
 		nft_bin: paths.nft_bin,
 		dry_run: paths.nft_dry_run
 	});
@@ -1109,7 +1133,7 @@ function cmd_stop(paths) {
 	}
 
 	if (!paths.skip_routes)
-		route.cleanup_routes(make_route_opts(uci_cfg, paths));
+		load_mod('route_manager').cleanup_routes(make_route_opts(uci_cfg, paths));
 
 	let dns_res = maybe_restore_dns(paths);
 	if (type(dns_res) == 'object' && dns_res.ok === false) {
@@ -1123,14 +1147,14 @@ function cmd_stop(paths) {
 	}
 
 	if (!paths.skip_cron_sync && uci_cfg?.global?.enabled == '0') {
-		let lu_cr = lu.sync_cron(uci_cfg, {
+		let lu_cr = load_mod('list_updater').sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
 		});
 		if (type(lu_cr) == 'object' && lu_cr.ok === false)
 			common.log_msg('warn', sprintf('list cron sync failed on stop: %s', lu_cr.error || 'cron error'), paths.log_file);
-		let pu_cr = pu.sync_cron(uci_cfg, {
+		let pu_cr = load_mod('profile_updater').sync_cron(uci_cfg, {
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,
 			crontab_file: paths.crontab_file
@@ -1158,6 +1182,8 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);
+	let net = load_mod('network');
+	let nft = load_mod('nft_manager');
 	let detected_ctx = null;
 	let get_detected_ctx = () => {
 		if (!detected_ctx)
@@ -1291,7 +1317,7 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	if (!need_full_reload && (st.state == 'running' || st.state == 'lockdown') && !paths.skip_routes) {
-		let er_res = route.ensure_routes(make_route_opts(uci_cfg, paths, {
+		let er_res = load_mod('route_manager').ensure_routes(make_route_opts(uci_cfg, paths, {
 			topology: live_topology,
 			net_ctx: live_net_ctx,
 			proxy_mark: st?.effective?.proxy_mark,
@@ -1322,7 +1348,7 @@ function cmd_hotplug(paths, hotplug_action) {
 	}
 
 	if (need_acl_reload && !need_full_reload) {
-		let acl_rl = am.reload_access_control(uci_cfg, {
+		let acl_rl = load_mod('access_manager').reload_access_control(uci_cfg, {
 			skip_lock: true,
 			uci_confdir: paths.uci_confdir,
 			uci_savedir: paths.uci_savedir,

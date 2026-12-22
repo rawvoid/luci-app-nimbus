@@ -77,7 +77,7 @@ for (let name in fixture_names) {
 }
 
 // 1. probe_core_version (exact version token including prerelease/build suffixes, environment & revision)
-let ver_res = cb.probe_core_version(singbox_bin);
+let ver_res = common.probe_core_version(singbox_bin);
 check(ver_res.ok === true && match(ver_res.version, /^[0-9]+\.[0-9]+\.[0-9]+/) != null,
 	'probe_core_version extracts version');
 let mock_pre_bin = work_dir + '/mock-sing-box-pre';
@@ -85,13 +85,13 @@ check(common.atomic_write(mock_pre_bin,
 	'#!/bin/sh\n' +
 	'printf "sing-box version 1.15.0-alpha.12\\n\\nEnvironment: go1.24.0 linux/arm64\\nRevision: 8f3a1c2e99\\n"\n',
 	0755), 'create mock prerelease sing-box binary');
-let pre_ver = cb.probe_core_version(mock_pre_bin);
+let pre_ver = common.probe_core_version(mock_pre_bin);
 check(pre_ver.ok === true &&
 	pre_ver.version == '1.15.0-alpha.12' &&
 	pre_ver.environment == 'go1.24.0 linux/arm64' &&
 	pre_ver.revision == '8f3a1c2e99',
 	'probe_core_version preserves full prerelease version suffix (-alpha.12) without truncation');
-let missing_ver = cb.probe_core_version('/nonexistent/sing-box');
+let missing_ver = common.probe_core_version('/nonexistent/sing-box');
 check(missing_ver.ok === false && missing_ver.code == common.ERR_NOT_FOUND,
 	'probe_core_version rejects missing binary');
 

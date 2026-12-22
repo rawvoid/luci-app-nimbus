@@ -505,7 +505,7 @@ const methods = {
 			let st = state_store.read(cfg.state_file) || {};
 			let proc_info = read_process_status(cfg.pid_file);
 
-			let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let st_bin = bin_path ? fs.stat(bin_path) : null;
 			let core_installed = (bin_path != null && st_bin != null && st_bin.type == 'file' && fs.access(bin_path, 'x'));
 			let slot_ch = bin_path ? cm.resolve_managed_slot_channel(bin_path, uci_cfg, { bin_dir: cfg.bin_dir }) : null;
@@ -515,7 +515,7 @@ const methods = {
 				(st?.core?.bin_size == null || st.core.bin_size == st_bin?.size);
 			let core_ver = (core_installed && core_cache_valid) ? (st?.core?.version ?? null) : null;
 			let core_rel_type = (core_installed && core_cache_valid)
-				? (st?.core?.release_type ?? (core_ver ? cb.classify_core_release_type(core_ver) : null))
+				? (st?.core?.release_type ?? (core_ver ? common.classify_core_release_type(core_ver) : null))
 				: null;
 			if (core_installed && core_ver == null && core_ver_memo != null &&
 				cm.same_bin_path(core_ver_memo.bin_path, bin_path) &&
@@ -635,7 +635,7 @@ const methods = {
 			}, (probe_res) => {
 				let cnt = cfg.mock_counters || probe_res?.counters || {};
 				let ver = core_ver ?? probe_res?.core_version ?? null;
-				let rel_type = core_rel_type ?? probe_res?.core_release_type ?? (ver ? cb.classify_core_release_type(ver) : null);
+				let rel_type = core_rel_type ?? probe_res?.core_release_type ?? (ver ? common.classify_core_release_type(ver) : null);
 				if (core_installed && need_ver && probe_res?.core_version != null && st_bin != null) {
 					let st_now = fs.stat(bin_path);
 					if (st_now != null && st_now.mtime == st_bin.mtime && st_now.size == st_bin.size) {
@@ -644,7 +644,7 @@ const methods = {
 							mtime: st_bin.mtime,
 							size: st_bin.size,
 							version: probe_res.core_version,
-							release_type: probe_res.core_release_type || cb.classify_core_release_type(probe_res.core_version)
+							release_type: probe_res.core_release_type || common.classify_core_release_type(probe_res.core_version)
 						};
 					}
 				}
@@ -859,7 +859,7 @@ const methods = {
 				return fail(common.ERR_NOT_FOUND, sprintf('profile file not found: %s', sec.filename));
 
 			let want_validate = (a.validate !== false);
-			let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 			return dispatch_async_read(req, cfg, 'profile_preview', {
@@ -911,7 +911,7 @@ const methods = {
 				}
 
 				let uci_cfg = read_uci(cfg);
-				let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+				let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 				let ar = wlock.run_worker(req, 'profile_save', {
 					filename: filename,
 					args: {
@@ -1728,7 +1728,7 @@ const methods = {
 			}
 
 			let want_validate = (a.validate !== false);
-			let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+			let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 			let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 
 			return dispatch_async_read(req, cfg, 'composer_preview', {
@@ -1785,7 +1785,7 @@ const methods = {
 					return resolved;
 
 				let is_active = (uci_cfg?.global?.active_profile == section_id);
-				let bin_path = cm.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
+				let bin_path = common.resolve_active_core_bin(uci_cfg, { bin_path: cfg.bin_path, bin_dir: cfg.bin_dir });
 				let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 				let final_name = (want_name != null) ? want_name : resolved.name;
 

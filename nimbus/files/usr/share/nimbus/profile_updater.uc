@@ -5,7 +5,6 @@ import * as common from 'common';
 import * as state_store from 'state_store';
 import * as cc from 'config_composer';
 import * as cb from 'config_builder';
-import * as cm from 'core_manager';
 
 const CRON_TAG = 'nimbus-profile';
 const CRON_EXPR = '0 * * * *';
@@ -130,7 +129,7 @@ function update_profiles(section_id, opts) {
 
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let profiles_dir = options.profiles_dir || common.PROFILES_DIR;
-	let bin_path = cm.resolve_active_core_bin(uci_data, options);
+	let bin_path = common.resolve_active_core_bin(uci_data, options);
 	let check_dir = options.check_dir || common.CHECK_DIR;
 	let sections = get_profile_sections(uci_data);
 	let targets = [];
@@ -223,7 +222,7 @@ function update_profiles(section_id, opts) {
 	function ensure_probed_core_version() {
 		if (!core_ver_probed && options.skip_check !== true && bin_path) {
 			core_ver_probed = true;
-			let pver = cb.probe_core_version(bin_path);
+			let pver = common.probe_core_version(bin_path);
 			if (pver.ok) {
 				probed_core_version = pver.version;
 				probed_core_release_type = pver.release_type;
@@ -657,7 +656,7 @@ function save_profile_content(filename, args, opts) {
 	}
 	let used_by_active_composer = (length(enabled_in_active_comp) > 0);
 
-	let bin_path = options.bin_path ?? cm.resolve_active_core_bin(uci_cfg, { bin_path: options.bin_path, bin_dir: options.bin_dir });
+	let bin_path = options.bin_path ?? common.resolve_active_core_bin(uci_cfg, { bin_path: options.bin_path, bin_dir: options.bin_dir });
 	let bin_ok = (bin_path != null && fs.stat(bin_path)?.type == 'file' && fs.access(bin_path, 'x'));
 	let need_core_check = (want_validate && bin_ok && (as_config || used_by_active_composer));
 	let checked_flag = false;

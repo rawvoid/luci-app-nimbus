@@ -2171,4 +2171,38 @@ route.cleanup_routes({
 check(pm_hp_rc == 0 && pm_rt_state?.proxy_mark == '0x2' && pm_rt_state?.route_table == '102',
 	'hotplug ensure_routes repairs policy routes using runtime state.effective (0x2 / table 102) instead of unapplied UCI (0x9 / 109)');
 
+// supervisor.uc ALLOWED_MODS smoke test: every allowlisted module loads and every load_mod('...') call is allowlisted
+let sup_src = fs.readfile(repo_root + '/nimbus/files/usr/share/nimbus/supervisor.uc') || '';
+let sam_start = index(sup_src, 'const ALLOWED_MODS = {');
+let sam_tail = (sam_start >= 0) ? substr(sup_src, sam_start) : '';
+let sam_len = (sam_start >= 0) ? index(sam_tail, '};') : -1;
+check(sam_start >= 0 && sam_len > 0, 'supervisor.uc declares ALLOWED_MODS');
+let sup_allowed = {};
+for (let line in split(substr(sam_tail, 0, sam_len), '\n')) {
+	let mm = match(trim(line), /^([a-z0-9_]+)[ \t]*:[ \t]*true/);
+	if (mm)
+		sup_allowed[mm[1]] = true;
+}
+check(length(keys(sup_allowed)) == 11, 'supervisor.uc ALLOWED_MODS lists all 11 lazy-loaded modules');
+for (let mname in keys(sup_allowed)) {
+	let mod_obj = loadstring(sprintf("import * as m from '%s'; return m;", mname))();
+	check(type(mod_obj) == 'object', sprintf('supervisor ALLOWED_MODS module "%s" loads cleanly', mname));
+}
+let rem = sup_src;
+let calls_checked = 0;
+while (true) {
+	let idx = index(rem, "load_mod('");
+	if (idx < 0)
+		break;
+	rem = substr(rem, idx + 10);
+	let qend = index(rem, "')");
+	if (qend > 0) {
+		let ref_mod = substr(rem, 0, qend);
+		check(exists(sup_allowed, ref_mod), sprintf('supervisor.uc load_mod(%s) is in ALLOWED_MODS', ref_mod));
+		calls_checked++;
+		rem = substr(rem, qend + 2);
+	}
+}
+check(calls_checked >= 15, 'supervisor.uc load_mod() scan verified active lazy call sites');
+
 printf('test_supervisor.uc: %d assertions passed\n', passed);

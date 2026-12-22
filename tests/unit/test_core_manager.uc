@@ -4,7 +4,6 @@
 import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
-import * as cb from 'config_builder';
 import * as cm from 'core_manager';
 
 let passed = 0;
@@ -861,12 +860,12 @@ check(chk_to.ok === false &&
 	'check_update(channel="all") fails fast with E_NETWORK on curl timeout without issuing a second request');
 
 // 11. System core auto-discovery, release_type classification, upload auto-routing, and precheck_switch_core
-check(cb.classify_core_release_type('1.14.4') == 'stable' &&
-	cb.classify_core_release_type('1.14.4+build.1') == 'stable' &&
-	cb.classify_core_release_type('1.15.0-alpha.14') == 'prerelease' &&
-	cb.classify_core_release_type('1.15.0-beta.2+git123') == 'prerelease' &&
-	cb.classify_core_release_type('custom-dev') == 'unknown' &&
-	cb.classify_core_release_type(null) == 'unknown',
+check(common.classify_core_release_type('1.14.4') == 'stable' &&
+	common.classify_core_release_type('1.14.4+build.1') == 'stable' &&
+	common.classify_core_release_type('1.15.0-alpha.14') == 'prerelease' &&
+	common.classify_core_release_type('1.15.0-beta.2+git123') == 'prerelease' &&
+	common.classify_core_release_type('custom-dev') == 'unknown' &&
+	common.classify_core_release_type(null) == 'unknown',
 	'classify_core_release_type classifies stable, prerelease, and unknown version strings');
 
 let sys_dir = work_dir + '/sys_core_dir';

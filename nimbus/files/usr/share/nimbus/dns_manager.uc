@@ -5,7 +5,6 @@ import * as uci from 'uci';
 import * as common from 'common';
 import * as state_store from 'state_store';
 import * as net from 'network';
-import * as nft_builder from 'nft_builder';
 import * as ac from 'access_config';
 
 const BACKUP_FIELDS = [
@@ -477,7 +476,7 @@ function diff_dom_rule_sigs(old_sigs, next_sigs) {
 	let seen = {};
 	for (let rid in keys(old_sigs)) {
 		if (old_sigs[rid] != next_map[rid]) {
-			let dn = nft_builder.make_dom_set_names(rid);
+			let dn = ac.make_dom_set_names(rid);
 			if (!exists(seen, dn.v4)) {
 				seen[dn.v4] = true;
 				push(out, dn.v4);
@@ -771,7 +770,7 @@ function compile_acl_dns(uci_cfg, opts) {
 			continue;
 		}
 
-		let dsets = nft_builder.make_dom_set_names(r.id);
+		let dsets = ac.make_dom_set_names(r.id);
 		let nftset_suffix = sprintf('4#inet#nimbus#%s,6#inet#nimbus#%s', dsets.v4, dsets.v6);
 
 		append_batched_lines(lines, 'nftset=', r.effective_domains, nftset_suffix);

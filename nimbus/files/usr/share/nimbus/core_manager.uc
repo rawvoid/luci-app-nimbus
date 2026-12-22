@@ -3,7 +3,20 @@
 import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
-import * as cb from 'config_builder';
+
+let _cb_mod = null;
+function load_config_builder() {
+	if (!_cb_mod) {
+		try {
+			_cb_mod = loadstring("import * as m from 'config_builder'; return m;")();
+		} catch (e) {
+			if (index('' + e, 'Unable to resolve path for module') < 0)
+				die(e);
+			_cb_mod = loadstring("import * as m from 'nimbus.config_builder'; return m;")();
+		}
+	}
+	return _cb_mod;
+}
 
 const DEFAULT_BIN_DIR = common.BIN_DIR;
 const DEFAULT_REPO = 'SagerNet/sing-box';
@@ -118,16 +131,6 @@ function discover_system_cores(uci_cfg, opts) {
 	}
 
 	return out;
-}
-
-function resolve_active_core_bin(uci_cfg, opts) {
-	let options = opts || {};
-	if (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
-		return common.normalize_abs_file(options.bin_path) || trim(options.bin_path);
-	let active = uci_cfg?.core?.active_bin;
-	if (type(active) != 'string' || length(trim(active)) == 0)
-		return null;
-	return common.normalize_abs_file(active);
 }
 
 const API_CONNECT_TIMEOUT = 6;
@@ -632,7 +635,7 @@ function probe_core_entry(bin_path, is_active, extra) {
 	let st = fs.stat(bin_path);
 	let exists_bin = (st != null && st.type == 'file');
 	let is_exec = (exists_bin && fs.access(bin_path, 'x'));
-	let ver_res = is_exec ? cb.probe_core_version(bin_path) : { ok: false };
+	let ver_res = is_exec ? common.probe_core_version(bin_path) : { ok: false };
 	let managed = (extra?.managed === true);
 	let deletable = (managed && exists_bin && (is_active !== true || extra?.service_active !== true));
 
@@ -659,7 +662,7 @@ function get_core_info(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let c = uci_data?.core || {};
-	let active_bin = resolve_active_core_bin(uci_data, options);
+	let active_bin = common.resolve_active_core_bin(uci_data, options);
 	let active_st = active_bin ? fs.stat(active_bin) : null;
 	let active_missing = (active_bin != null && !(active_st != null && active_st.type == 'file' && fs.access(active_bin, 'x')));
 	let svc_active = is_service_active(options);
@@ -867,7 +870,7 @@ function build_channel_update_result(channel, release_input, uci_data, mirror_pr
 	}
 
 	let bin_path = resolve_channel_bin_path(channel, uci_data, options);
-	let cur_ver = cb.probe_core_version(bin_path);
+	let cur_ver = common.probe_core_version(bin_path);
 	let installed_version = cur_ver.ok ? cur_ver.version : null;
 
 	return {
@@ -1328,7 +1331,7 @@ function install_core(opts) {
 			if (has_override)
 				return true;
 			let fresh_uci = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-			return same_bin_path(bin_path, resolve_active_core_bin(fresh_uci, options));
+			return same_bin_path(bin_path, common.resolve_active_core_bin(fresh_uci, options));
 		}
 
 		let candidate_archive_or_bin = null;
@@ -1455,7 +1458,7 @@ function install_core(opts) {
 		if (!fs.chmod(tmp_bin, 0755))
 			return fail_install(common.ERR_INTERNAL, 'failed to chmod 0755 extracted sing-box binary');
 
-		let ver = cb.probe_core_version(tmp_bin);
+		let ver = common.probe_core_version(tmp_bin);
 		if (!ver.ok)
 			return fail_install(common.ERR_VALIDATE_FAILED, ver.error || 'extracted sing-box binary failed version check');
 
@@ -1611,7 +1614,7 @@ function precheck_switch_core(bin_path, opts) {
 		};
 	}
 
-	let ver = cb.probe_core_version(target_bin);
+	let ver = common.probe_core_version(target_bin);
 	if (!ver.ok)
 		return ver;
 
@@ -1620,7 +1623,7 @@ function precheck_switch_core(bin_path, opts) {
 	let svc_active = (cur_state.state == 'running' || cur_state.state == 'lockdown' || cur_state.state == 'waiting');
 
 	if (svc_active && length(trim('' + (uci_data?.global?.active_profile || ''))) > 0) {
-		let bres = cb.build_config({
+		let bres = load_config_builder().build_config({
 			uci: uci_data,
 			uci_confdir: options.uci_confdir,
 			uci_savedir: options.uci_savedir,
@@ -1663,7 +1666,7 @@ function remove_core_slot(channel, opts) {
 
 	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let target_bin = resolve_slot_bin_path(raw_ch, uci_cfg, { bin_dir: options.bin_dir });
-	let active_bin = resolve_active_core_bin(uci_cfg, { bin_path: options.bin_path, bin_dir: options.bin_dir });
+	let active_bin = common.resolve_active_core_bin(uci_cfg, { bin_path: options.bin_path, bin_dir: options.bin_dir });
 	let is_active = same_bin_path(target_bin, active_bin);
 	if (is_active && is_service_active({ state_file: options.state_file, pid_file: options.pid_file }))
 		return common.fail(common.ERR_CONFLICT, 'cannot remove the active core binary while service is running; stop the service or switch to another core first');
@@ -1750,7 +1753,7 @@ function save_core_settings(args, opts) {
 
 	let uci_cfg = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let old_dir = resolve_core_dir(uci_cfg, {});
-	let old_active_bin = resolve_active_core_bin(uci_cfg, { bin_dir: old_dir });
+	let old_active_bin = common.resolve_active_core_bin(uci_cfg, { bin_dir: old_dir });
 	let old_slot_ch = old_active_bin ? resolve_managed_slot_channel(old_active_bin, uci_cfg, { bin_dir: old_dir }) : null;
 	let dir_changed = (old_dir != bin_dir);
 	let remapped_bin = (dir_changed && old_slot_ch) ? resolve_slot_bin_path(old_slot_ch, null, { bin_dir: bin_dir }) : null;
@@ -1851,26 +1854,16 @@ function commit_switch_core(precheck_res, opts) {
 }
 
 export {
-	DEFAULT_BIN_DIR,
-	DEFAULT_REPO,
 	CORE_STABLE_NAME,
 	CORE_PRERELEASE_NAME,
-	SYSTEM_CORE_DIRS,
-	SPACE_RESERVE_BYTES,
-	normalize_core_channel,
 	resolve_core_dir,
-	resolve_slot_bin_path,
 	same_bin_path,
 	resolve_managed_slot_channel,
 	discover_system_cores,
-	resolve_active_core_bin,
 	detect_arch,
-	map_arch_to_target,
 	parse_sha256sums,
 	parse_release_info,
 	read_gzip_isize,
-	get_disk_info,
-	is_service_active,
 	check_pre_download_space,
 	check_pre_extract_space,
 	check_post_extract_space,

@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as ac from 'access_config';
 import * as nb from 'nft_builder';
 import * as fw4_diag from 'fw4_diag';
 import * as nft from 'nft_manager';
@@ -761,11 +762,11 @@ check(length(exp_snap.dom_r_test_v4 || []) == 1 &&
 //    unchanged rules fast-skip, live counter preservation across rebuilds, and >8 dom_* terse pre-filtered snapshot
 let threw_obj_tok = false;
 try {
-	nb.make_dom_set_names({ id: 'r_bad_obj' });
+	ac.make_dom_set_names({ id: 'r_bad_obj' });
 } catch (e) {
 	threw_obj_tok = (index('' + e, 'sanitize_set_token: expected string or int id, got object') >= 0);
 }
-check(threw_obj_tok === true && nb.sanitize_set_token(42) == '42' && nb.sanitize_set_token('r-1') == 'r_1',
+check(threw_obj_tok === true && ac.sanitize_set_token(42) == '42' && ac.sanitize_set_token('r-1') == 'r_1',
 	'sanitize_set_token rejects object input immediately while accepting string and int IDs');
 
 let missing_src_res = nft.apply_rules({
@@ -957,8 +958,8 @@ check(length(keys(snap_empty)) == 0 && empty_target_calls == 0,
 // 9. Track 1 regressions: fast_hash_hex token truncation, list_sets.nft & wan_sets.nft sidecar invalidation, and reload_sets trusted + No-Op Skip
 let long_id_a = 'very_long_rule_identifier_exceeding_forty_characters_alpha';
 let long_id_b = 'very_long_rule_identifier_exceeding_forty_characters_bravo';
-let tok_a = nb.sanitize_set_token(long_id_a);
-let tok_b = nb.sanitize_set_token(long_id_b);
+let tok_a = ac.sanitize_set_token(long_id_a);
+let tok_b = ac.sanitize_set_token(long_id_b);
 check(length(tok_a) == 39 && length(tok_b) == 39 && tok_a != tok_b &&
 	substr(tok_a, 27) == substr(common.fast_hash_hex(long_id_a), 0, 12),
 	'sanitize_set_token truncates >40-char IDs deterministically using 12-char fast_hash_hex suffix');

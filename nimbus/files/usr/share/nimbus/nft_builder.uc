@@ -14,18 +14,6 @@ const OUTPUT_RULE_POLICIES = { bypass: true, proxy: true };
 //   0x10 = bypass, 0x20 = proxy, 0x30 = block
 // Always clear mask before writing: `ct mark set ct mark & 0xffffffcf | <val>`.
 
-function sanitize_set_token(raw_id) {
-	if (raw_id != null && type(raw_id) != 'string' && type(raw_id) != 'int')
-		die(sprintf('sanitize_set_token: expected string or int id, got %s', type(raw_id)));
-	let str_id = (raw_id != null && raw_id !== '') ? ('' + raw_id) : 'id';
-	let clean = replace(str_id, /[^A-Za-z0-9_]/g, '_');
-	if (length(clean) == 0)
-		clean = 'id';
-	if (length(clean) > 40)
-		clean = substr(clean, 0, 26) + '_' + substr(common.fast_hash_hex(str_id), 0, 12);
-	return clean;
-}
-
 function format_counter_decl(name, ctrs) {
 	let entry = (type(ctrs) == 'object') ? ctrs[name] : null;
 	let pkts = (type(entry) == 'array') ? common.to_nonneg_int(entry[0]) : 0;
@@ -46,28 +34,12 @@ function has_nonzero_counters(ctrs) {
 	return false;
 }
 
-function make_src_set_names(list_id) {
-	let tok = sanitize_set_token(list_id);
-	return {
-		v4: 'src_' + tok + '_v4',
-		v6: 'src_' + tok + '_v6'
-	};
-}
-
 function make_rule_set_names(rule_id) {
-	let tok = sanitize_set_token(rule_id);
+	let tok = ac.sanitize_set_token(rule_id);
 	return {
 		v4: 'rule_' + tok + '_v4',
 		v6: 'rule_' + tok + '_v6',
 		ports: 'rule_' + tok + '_ports'
-	};
-}
-
-function make_dom_set_names(rule_id) {
-	let tok = sanitize_set_token(rule_id);
-	return {
-		v4: 'dom_' + tok + '_v4',
-		v6: 'dom_' + tok + '_v6'
 	};
 }
 
@@ -225,7 +197,7 @@ function parse_access_rules(uci_cfg, acc_cfg, opts) {
 			// Domain block is enforced at dnsmasq DNS layer (local=/.../) to avoid shared-CDN IP collateral damage
 			if (pol == 'block')
 				continue;
-			let dn = make_dom_set_names(id);
+			let dn = ac.make_dom_set_names(id);
 			push(compiled, {
 				id: id,
 				match_type: 'domain',
@@ -242,7 +214,7 @@ function parse_access_rules(uci_cfg, acc_cfg, opts) {
 			if (sref.format == 'domain') {
 				if (pol == 'block')
 					continue;
-				let dn = make_dom_set_names(id);
+				let dn = ac.make_dom_set_names(id);
 				push(compiled, {
 					id: id,
 					match_type: 'domain_list',
@@ -253,7 +225,7 @@ function parse_access_rules(uci_cfg, acc_cfg, opts) {
 					set_v6: dn.v6
 				});
 			} else {
-				let sn = make_src_set_names(sref.id);
+				let sn = ac.make_src_set_names(sref.id);
 				push(compiled, {
 					id: id,
 					match_type: 'ip_list',
@@ -1269,10 +1241,7 @@ function build_set_reload_script(sets_map, opts) {
 
 export {
 	DOM_SET_TIMEOUT_EXPR,
-	sanitize_set_token,
 	has_nonzero_counters,
-	make_src_set_names,
-	make_dom_set_names,
 	filter_source_ip_list,
 	resolve_skgid,
 	has_active_list_rules,

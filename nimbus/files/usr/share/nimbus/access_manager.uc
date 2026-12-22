@@ -7,7 +7,6 @@ import * as net from 'network';
 import * as nb from 'nft_builder';
 import * as nft from 'nft_manager';
 import * as dns from 'dns_manager';
-import * as cb from 'config_builder';
 import * as ac from 'access_config';
 
 function is_cached_source_hit(ls, cs) {
@@ -528,7 +527,7 @@ function reload_access_control(uci_cfg, opts) {
 				let se = model.source_entries[r.list_id];
 				if (!se || !se.enabled || se.format != 'ip')
 					continue;
-				let sn = nb.make_src_set_names(r.list_id);
+				let sn = ac.make_src_set_names(r.list_id);
 				if (declared_src[sn.v4])
 					sets_map[sn.v4] = se.v4;
 				if (declared_src[sn.v6])
@@ -675,7 +674,7 @@ function reload_access_control(uci_cfg, opts) {
 					nftset_cap = dres.dnsmasq_nftset;
 			}
 
-			acl_warnings = state_store.merge_warnings(acl_warnings, cb.compute_fakeip_acl_warnings(uci_data, st?.effective?.fakeip, {
+			acl_warnings = state_store.merge_warnings(acl_warnings, ac.compute_fakeip_acl_warnings(uci_data, st?.effective?.fakeip, {
 				dns_mode: st?.effective?.dns_mode || uci_data?.dns?.mode
 			}));
 		}

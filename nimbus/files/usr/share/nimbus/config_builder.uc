@@ -46,31 +46,10 @@ function parse_port(val, fallback) {
 }
 
 function is_valid_cidr(cidr, family) {
-	if (type(cidr) != 'string')
+	if (type(cidr) != 'string' || (family != 4 && family != 6))
 		return false;
-
-	let parts = split(trim(cidr), '/');
-	if (length(parts) != 2)
-		return false;
-
-	let ip_bytes = iptoarr(parts[0]);
-	if (!ip_bytes)
-		return false;
-
-	if (!match(parts[1], /^[0-9]+$/))
-		return false;
-
-	let prefix = int(parts[1], 10);
-	if (common.isnan(prefix))
-		return false;
-
-	if (family == 4)
-		return (length(ip_bytes) == 4 && prefix >= 1 && prefix <= 32);
-
-	if (family == 6)
-		return (length(ip_bytes) == 16 && prefix >= 1 && prefix <= 128);
-
-	return false;
+	let p = common.parse_ip_or_cidr_token(cidr);
+	return (p != null && p.has_prefix === true && p.family == family);
 }
 
 function supports_udp(inb) {
@@ -118,51 +97,6 @@ function is_ipv6_listen(addr) {
 
 function is_ipv4_loopback_reachable(addr) {
 	return (addr == '127.0.0.1' || addr == '0.0.0.0' || addr == '::');
-}
-
-function classify_core_release_type(version) {
-	if (type(version) != 'string' || length(trim(version)) == 0)
-		return 'unknown';
-	let v = trim(version);
-	if ((substr(v, 0, 1) == 'v' || substr(v, 0, 1) == 'V') && match(substr(v, 1), /^[0-9]/))
-		v = substr(v, 1);
-	if (match(v, /^[0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?$/))
-		return 'stable';
-	if (match(v, /^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+(\+[0-9A-Za-z.-]+)?$/))
-		return 'prerelease';
-	return 'unknown';
-}
-
-function probe_core_version(bin_path) {
-	if (type(bin_path) != 'string' || length(bin_path) == 0)
-		return fail(common.ERR_NOT_FOUND, 'No active sing-box core configured; please select or install one in Core Management');
-
-	let st = fs.stat(bin_path);
-	if (!st || st.type != 'file' || !fs.access(bin_path, 'x'))
-		return fail(common.ERR_NOT_FOUND, sprintf('sing-box binary not found or not executable: %s', bin_path));
-
-	let res = common.run_cmd_capture([ bin_path, 'version' ], 10000);
-	if (res.rc != 0)
-		return fail(common.ERR_VALIDATE_FAILED, sprintf('sing-box version failed (rc=%d): %s', res.rc, res.output));
-
-	let m = match(res.output, /sing-box[ \t]+version[ \t]+([^\r\n\t ]+)/);
-	if (!m || length(m[1]) == 0)
-		return fail(common.ERR_VALIDATE_FAILED, 'unable to parse sing-box version output');
-
-	let ver = m[1];
-	if ((substr(ver, 0, 1) == 'v' || substr(ver, 0, 1) == 'V') && match(substr(ver, 1), /^[0-9]/))
-		ver = substr(ver, 1);
-
-	let m_env = match(res.output, /Environment:[ \t]*([^\r\n]+)/);
-	let m_rev = match(res.output, /Revision:[ \t]*([^\r\n]+)/);
-
-	return {
-		ok: true,
-		version: ver,
-		release_type: classify_core_release_type(ver),
-		environment: m_env ? trim(m_env[1]) : null,
-		revision: m_rev ? trim(m_rev[1]) : null
-	};
 }
 
 function extract_fakeip(cfg) {
@@ -520,59 +454,6 @@ function has_domain_server_target(cfg) {
 		}
 	}
 	return false;
-}
-
-function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
-	let options = opts || {};
-	let out = [];
-	if (type(fakeip) != 'object')
-		return out;
-
-	let d = uci_cfg?.dns || {};
-	let acc_cfg = ac.parse_access_config(uci_cfg);
-
-	let fip4 = (type(fakeip.ipv4) == 'array') ? fakeip.ipv4 : [];
-	let fip6 = (type(fakeip.ipv6) == 'array') ? fakeip.ipv6 : [];
-	let has_active_fakeip = (length(fip4) > 0) || (length(fip6) > 0);
-	if (!has_active_fakeip)
-		return out;
-
-	let has_port_rule = false;
-	if (acc_cfg.enabled) {
-		for (let r in acc_cfg.rules) {
-			if (!r.enabled)
-				continue;
-			if (r.match_type == 'port' || r.match_type == 'ip_port') {
-				has_port_rule = true;
-				break;
-			}
-		}
-	}
-	if (acc_cfg.enabled && (has_port_rule || acc_cfg.default_policy != 'proxy')) {
-		push(out, state_store.make_warning(state_store.W_ACL_FAKEIP_CONFLICT, state_store.SCOPE_ACL,
-			'Fake-IP is enabled alongside kernel port rules or non-proxy default policy: Fake-IP connections always enter sing-box to resolve virtual IPs; kernel port/default rules apply to real-IP traffic'
-		));
-	}
-
-	let dns_mode = trim('' + (options.dns_mode ?? d.mode ?? 'none'));
-	if (dns_mode == 'dnsmasq_singbox') {
-		let has_bypass_dev = (acc_cfg.lan_device_mode == 'default_bypass');
-		if (!has_bypass_dev) {
-			for (let dev in acc_cfg.devices) {
-				if (dev.enabled && dev.policy == 'bypass') {
-					has_bypass_dev = true;
-					break;
-				}
-			}
-		}
-		if (has_bypass_dev) {
-			push(out, state_store.make_warning(state_store.W_ACL_FAKEIP_BYPASS, state_store.SCOPE_ACL,
-				'Fake-IP is active with dns.mode="dnsmasq_singbox" and direct-bypass LAN device policy: bypassed devices querying router DNS will receive non-routable Fake-IPs unless assigned a real upstream DNS or excluded via sing-box dns.rules'
-			));
-		}
-	}
-
-	return out;
 }
 
 function normalize_cache_file(cfg, warnings) {
@@ -971,7 +852,7 @@ function check_fakeip_warnings(cfg, uci_cfg, params, warnings) {
 				'Fake-IP is active with dns.mode="dnsmasq_singbox" while global.proxy_local="0": direct router connections to Fake-IP domains will blackhole unless routed through a local mixed/http/socks inbound or enabling proxy_local'
 			));
 		}
-		for (let w in compute_fakeip_acl_warnings(uci_cfg, fakeip_res, {
+		for (let w in ac.compute_fakeip_acl_warnings(uci_cfg, fakeip_res, {
 			dns_mode: params.dns_mode
 		})) {
 			push(warnings, w);
@@ -1071,16 +952,14 @@ function run_singbox_check(bin_path, config_path, check_dir) {
 function build_config(opts) {
 	let options = opts || {};
 	let uci_cfg = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let bin_path = (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
-		? (common.normalize_abs_file(options.bin_path) || trim(options.bin_path))
-		: common.normalize_abs_file(uci_cfg?.core?.active_bin);
+	let bin_path = common.resolve_active_core_bin(uci_cfg, options);
 	let validate_only = (options.validate_only === true);
 	let skip_check = (options.skip_check === true);
 
 	let core_version = options.core_version || null;
-	let core_release_type = options.core_release_type || (core_version ? classify_core_release_type(core_version) : null);
+	let core_release_type = options.core_release_type || (core_version ? common.classify_core_release_type(core_version) : null);
 	if (!skip_check && !core_version) {
-		let ver = probe_core_version(bin_path);
+		let ver = common.probe_core_version(bin_path);
 		if (!ver.ok)
 			return ver;
 		core_version = ver.version;
@@ -1343,10 +1222,7 @@ function validate_and_save_composer(composer, composer_file, opts) {
 }
 
 export {
-	classify_core_release_type,
-	probe_core_version,
 	extract_fakeip,
-	compute_fakeip_acl_warnings,
 	probe_apis,
 	extract_api_secrets,
 	transform_config,

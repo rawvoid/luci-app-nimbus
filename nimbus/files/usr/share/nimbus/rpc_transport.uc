@@ -430,14 +430,9 @@ function with_write_lock(cfg, fn, opts) {
 }
 
 export {
-	get_ubus_conn,
-	disconnect_ubus,
 	run_detached,
 	run_async_manual,
-	run_async,
 	create_tmp_json_path,
-	run_ucode_worker_manual,
-	run_ucode_worker,
 	dispatch_async_read,
 	normalize_state_name,
 	format_init_action_error,

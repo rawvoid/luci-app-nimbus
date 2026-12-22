@@ -26,7 +26,7 @@ function load_mod(name) {
 const OPS = {
 	status_probe: (a) => {
 		let cnt = a.need_nft ? load_mod('nft_manager').get_counters(a.nft_opts || {}) : null;
-		let ver = a.need_ver ? load_mod('config_builder').probe_core_version(a.bin_path) : null;
+		let ver = a.need_ver ? common.probe_core_version(a.bin_path) : null;
 		let nftset = a.need_nftset ? load_mod('dns_manager').resolve_dnsmasq_nftset(a.dns_opts || {}) : null;
 		let acc_m = (a.need_access_summary === true)
 			? load_mod('access_manager').collect_access_model(null, { ...(a.access_opts || {}), need_entries: false })

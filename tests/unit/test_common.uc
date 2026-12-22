@@ -33,10 +33,6 @@ check(common.LOCAL_LISTS_DIR == '/etc/nimbus/lists/local', 'LOCAL_LISTS_DIR cons
 check(common.CACHE_LISTS_DIR == '/etc/nimbus/lists/cache', 'CACHE_LISTS_DIR constant');
 check(common.DNS_BACKUP_FILE == '/etc/nimbus/dns_backup.json', 'DNS_BACKUP_FILE constant');
 check(common.CRONTABS_ROOT == '/etc/crontabs/root', 'CRONTABS_ROOT constant');
-check(common.CT_BYPASS_BIT == 0x10, 'CT_BYPASS_BIT constant');
-check(common.CT_PROXY_BIT == 0x20, 'CT_PROXY_BIT constant');
-check(common.CT_BLOCK_BITS == 0x30, 'CT_BLOCK_BITS constant');
-check(common.CT_MARK_MASK == 0x30, 'CT_MARK_MASK constant');
 check(common.LIST_SETS_NFT_FILE == '/var/run/nimbus/list_sets.nft', 'LIST_SETS_NFT_FILE constant');
 check(common.SYSCTL_BACKUP_FILE == '/var/run/nimbus/sysctl_backup.json', 'SYSCTL_BACKUP_FILE constant');
 check(common.ACCESS_CACHE_FILE == '/var/run/nimbus/access_cache.json', 'ACCESS_CACHE_FILE constant');
@@ -493,12 +489,12 @@ check(common.normalize_abs_file('/usr/bin/sing-box') == '/usr/bin/sing-box' &&
 	common.normalize_abs_file('') == null,
 	'normalize_abs_file validates and normalizes absolute file paths');
 
-check(cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }) == null &&
-	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin' } }) == null &&
-	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }, { channel: 'prerelease' }) == null &&
-	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/etc/nimbus/bin/sing-box-stable' } }, { channel: 'prerelease' }) == '/etc/nimbus/bin/sing-box-stable' &&
-	cm.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/usr/bin/sing-box' } }) == '/usr/bin/sing-box' &&
-	cm.resolve_active_core_bin({ core: { active_bin: '' } }, { bin_path: '/tmp/custom-sb' }) == '/tmp/custom-sb',
+check(common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }) == null &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin' } }) == null &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '' } }, { channel: 'prerelease' }) == null &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/etc/nimbus/bin/sing-box-stable' } }, { channel: 'prerelease' }) == '/etc/nimbus/bin/sing-box-stable' &&
+	common.resolve_active_core_bin({ core: { bin_dir: '/etc/nimbus/bin', active_bin: '/usr/bin/sing-box' } }) == '/usr/bin/sing-box' &&
+	common.resolve_active_core_bin({ core: { active_bin: '' } }, { bin_path: '/tmp/custom-sb' }) == '/tmp/custom-sb',
 	'resolve_active_core_bin fails fast (returns null) when core.active_bin is empty, ignores options.channel, and honors explicit bin_path overrides');
 
 let disc_root = work_dir + '/core_disc';

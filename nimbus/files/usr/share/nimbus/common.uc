@@ -54,10 +54,6 @@ const LIST_MIN_PREFIX_V4 = 8;
 const LIST_MIN_PREFIX_V6 = 16;
 const MAX_ACL_DOMAINS = 50000;
 const DOM_SET_TIMEOUT_SEC = 7200;
-const CT_BYPASS_BIT = 0x10;
-const CT_PROXY_BIT = 0x20;
-const CT_BLOCK_BITS = 0x30;
-const CT_MARK_MASK = 0x30;
 const RULE_PRIO_PROXY = 1000;
 
 const DEFAULT_REDIRECT_PORT = 7891;
@@ -1603,6 +1599,61 @@ function has_kernel_ipv6(opts) {
 	return true;
 }
 
+function resolve_active_core_bin(uci_cfg, opts) {
+	let options = opts || {};
+	if (type(options.bin_path) == 'string' && length(trim(options.bin_path)) > 0)
+		return normalize_abs_file(options.bin_path) || trim(options.bin_path);
+	let active = uci_cfg?.core?.active_bin;
+	if (type(active) != 'string' || length(trim(active)) == 0)
+		return null;
+	return normalize_abs_file(active);
+}
+
+function classify_core_release_type(version) {
+	if (type(version) != 'string' || length(trim(version)) == 0)
+		return 'unknown';
+	let v = trim(version);
+	if ((substr(v, 0, 1) == 'v' || substr(v, 0, 1) == 'V') && match(substr(v, 1), /^[0-9]/))
+		v = substr(v, 1);
+	if (match(v, /^[0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?$/))
+		return 'stable';
+	if (match(v, /^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+(\+[0-9A-Za-z.-]+)?$/))
+		return 'prerelease';
+	return 'unknown';
+}
+
+function probe_core_version(bin_path) {
+	if (type(bin_path) != 'string' || length(bin_path) == 0)
+		return fail(ERR_NOT_FOUND, 'No active sing-box core configured; please select or install one in Core Management');
+
+	let st = fs.stat(bin_path);
+	if (!st || st.type != 'file' || !fs.access(bin_path, 'x'))
+		return fail(ERR_NOT_FOUND, sprintf('sing-box binary not found or not executable: %s', bin_path));
+
+	let res = run_cmd_capture([ bin_path, 'version' ], 10000);
+	if (res.rc != 0)
+		return fail(ERR_VALIDATE_FAILED, sprintf('sing-box version failed (rc=%d): %s', res.rc, res.output));
+
+	let m = match(res.output, /sing-box[ \t]+version[ \t]+([^\r\n\t ]+)/);
+	if (!m || length(m[1]) == 0)
+		return fail(ERR_VALIDATE_FAILED, 'unable to parse sing-box version output');
+
+	let ver = m[1];
+	if ((substr(ver, 0, 1) == 'v' || substr(ver, 0, 1) == 'V') && match(substr(ver, 1), /^[0-9]/))
+		ver = substr(ver, 1);
+
+	let m_env = match(res.output, /Environment:[ \t]*([^\r\n]+)/);
+	let m_rev = match(res.output, /Revision:[ \t]*([^\r\n]+)/);
+
+	return {
+		ok: true,
+		version: ver,
+		release_type: classify_core_release_type(ver),
+		environment: m_env ? trim(m_env[1]) : null,
+		revision: m_rev ? trim(m_rev[1]) : null
+	};
+}
+
 function log_msg(level, msg, log_path) {
 	let path = log_path || LOG_FILE;
 	let parent = fs.dirname(path);
@@ -1666,15 +1717,10 @@ export {
 	LOG_HIGH_BYTES,
 	LOG_KEEP_BYTES,
 	NIMBUS_GROUP,
-	GROUP_FILE,
 	LIST_MIN_PREFIX_V4,
 	LIST_MIN_PREFIX_V6,
 	MAX_ACL_DOMAINS,
 	DOM_SET_TIMEOUT_SEC,
-	CT_BYPASS_BIT,
-	CT_PROXY_BIT,
-	CT_BLOCK_BITS,
-	CT_MARK_MASK,
 	RULE_PRIO_PROXY,
 	DEFAULT_REDIRECT_PORT,
 	DEFAULT_TPROXY_PORT,
@@ -1747,7 +1793,6 @@ export {
 	parse_mac_list,
 	run_cmd_capture,
 	http_download,
-	find_existing_dir,
 	format_stat_dev,
 	get_fs_free,
 	sha256_file,
@@ -1760,6 +1805,9 @@ export {
 	is_valid_profile_filename,
 	is_valid_list_filename,
 	resolve_active_target,
+	resolve_active_core_bin,
+	classify_core_release_type,
+	probe_core_version,
 	hex_u32_parse,
 	format_hex_u32,
 	is_proxy_local,

@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as state_store from 'state_store';
 
 const DEFAULT_CRON_EXPR = '30 3 * * *';
 
@@ -587,6 +588,87 @@ function parse_list_content(content, opts) {
 	};
 }
 
+function sanitize_set_token(raw_id) {
+	if (raw_id != null && type(raw_id) != 'string' && type(raw_id) != 'int')
+		die(sprintf('sanitize_set_token: expected string or int id, got %s', type(raw_id)));
+	let str_id = (raw_id != null && raw_id !== '') ? ('' + raw_id) : 'id';
+	let clean = replace(str_id, /[^A-Za-z0-9_]/g, '_');
+	if (length(clean) == 0)
+		clean = 'id';
+	if (length(clean) > 40)
+		clean = substr(clean, 0, 26) + '_' + substr(common.fast_hash_hex(str_id), 0, 12);
+	return clean;
+}
+
+function make_src_set_names(list_id) {
+	let tok = sanitize_set_token(list_id);
+	return {
+		v4: 'src_' + tok + '_v4',
+		v6: 'src_' + tok + '_v6'
+	};
+}
+
+function make_dom_set_names(rule_id) {
+	let tok = sanitize_set_token(rule_id);
+	return {
+		v4: 'dom_' + tok + '_v4',
+		v6: 'dom_' + tok + '_v6'
+	};
+}
+
+function compute_fakeip_acl_warnings(uci_cfg, fakeip, opts) {
+	let options = opts || {};
+	let out = [];
+	if (type(fakeip) != 'object')
+		return out;
+
+	let d = uci_cfg?.dns || {};
+	let acc_cfg = parse_access_config(uci_cfg);
+
+	let fip4 = (type(fakeip.ipv4) == 'array') ? fakeip.ipv4 : [];
+	let fip6 = (type(fakeip.ipv6) == 'array') ? fakeip.ipv6 : [];
+	let has_active_fakeip = (length(fip4) > 0) || (length(fip6) > 0);
+	if (!has_active_fakeip)
+		return out;
+
+	let has_port_rule = false;
+	if (acc_cfg.enabled) {
+		for (let r in acc_cfg.rules) {
+			if (!r.enabled)
+				continue;
+			if (r.match_type == 'port' || r.match_type == 'ip_port') {
+				has_port_rule = true;
+				break;
+			}
+		}
+	}
+	if (acc_cfg.enabled && (has_port_rule || acc_cfg.default_policy != 'proxy')) {
+		push(out, state_store.make_warning(state_store.W_ACL_FAKEIP_CONFLICT, state_store.SCOPE_ACL,
+			'Fake-IP is enabled alongside kernel port rules or non-proxy default policy: Fake-IP connections always enter sing-box to resolve virtual IPs; kernel port/default rules apply to real-IP traffic'
+		));
+	}
+
+	let dns_mode = trim('' + (options.dns_mode ?? d.mode ?? 'none'));
+	if (dns_mode == 'dnsmasq_singbox') {
+		let has_bypass_dev = (acc_cfg.lan_device_mode == 'default_bypass');
+		if (!has_bypass_dev) {
+			for (let dev in acc_cfg.devices) {
+				if (dev.enabled && dev.policy == 'bypass') {
+					has_bypass_dev = true;
+					break;
+				}
+			}
+		}
+		if (has_bypass_dev) {
+			push(out, state_store.make_warning(state_store.W_ACL_FAKEIP_BYPASS, state_store.SCOPE_ACL,
+				'Fake-IP is active with dns.mode="dnsmasq_singbox" and direct-bypass LAN device policy: bypassed devices querying router DNS will receive non-routable Fake-IPs unless assigned a real upstream DNS or excluded via sing-box dns.rules'
+			));
+		}
+	}
+
+	return out;
+}
+
 function clean_list_content(content, opts) {
 	return parse_list_content(content, { ...(opts || {}), strict: false });
 }
@@ -607,5 +689,9 @@ export {
 	resolve_list_source_ref,
 	find_rules_using_list,
 	parse_list_content,
-	clean_list_content
+	clean_list_content,
+	sanitize_set_token,
+	make_src_set_names,
+	make_dom_set_names,
+	compute_fakeip_acl_warnings
 };

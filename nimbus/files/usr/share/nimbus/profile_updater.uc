@@ -557,16 +557,7 @@ function sync_cron(uci_cfg, opts) {
 
 
 function find_profile_by_filename(uci_cfg, filename, skip_id) {
-	for (let k, sec in (uci_cfg || {})) {
-		if (type(sec) != 'object' || sec['.type'] != 'profile')
-			continue;
-		let id = sec['.name'] || k;
-		if (skip_id && id == skip_id)
-			continue;
-		if (sec.filename == filename)
-			return { id: id, section: sec };
-	}
-	return null;
+	return common.find_section_by_filename(uci_cfg, 'profile', filename, skip_id);
 }
 
 function save_profile_content(filename, args, opts) {

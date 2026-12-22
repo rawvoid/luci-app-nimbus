@@ -1160,6 +1160,39 @@ function atomic_replace_binary(src_bin, target_bin) {
 	return { ok: true };
 }
 
+function resolve_core_lock_path(opts) {
+	let options = opts || {};
+	if (type(options.core_lock_file) == 'string' && length(options.core_lock_file) > 0)
+		return options.core_lock_file;
+	if (type(options.lock_file) == 'string' && length(options.lock_file) > 0)
+		return common.run_path(fs.dirname(options.lock_file), common.CORE_INSTALL_LOCK_FILE);
+	if (type(options.state_file) == 'string' && length(options.state_file) > 0)
+		return common.run_path(fs.dirname(options.state_file), common.CORE_INSTALL_LOCK_FILE);
+	if (type(options.task_file) == 'string' && length(options.task_file) > 0)
+		return common.run_path(fs.dirname(options.task_file), common.CORE_INSTALL_LOCK_FILE);
+	return common.CORE_INSTALL_LOCK_FILE;
+}
+
+function is_core_install_lock_held(opts) {
+	let lpath = resolve_core_lock_path(opts);
+	if (!fs.stat(lpath))
+		return false;
+	let fh = fs.open(lpath, 'r+e');
+	if (!fh)
+		return false;
+	if (fh.lock('xn')) {
+		try {
+			fh.lock('u');
+		} catch (e) {
+			// Best-effort unlock before closing probe handle
+		}
+		fh.close();
+		return false;
+	}
+	fh.close();
+	return true;
+}
+
 function install_core(opts) {
 	let options = opts || {};
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
@@ -1189,272 +1222,317 @@ function install_core(opts) {
 		};
 	}
 
-	let target_channel = (raw_ch == 'stable' || raw_ch == 'prerelease') ? raw_ch : null;
-	let has_override = has_explicit_bin_override(options);
-	let bin_path = target_channel
-		? resolve_channel_bin_path(target_channel, uci_data, options)
-		: (has_override ? trim(options.bin_path) : null);
-	let work_dir = options.work_dir || DEFAULT_WORK_DIR;
-	let space_opts = {
-		...options,
-		tmp_dir: options.tmp_dir || work_dir
-	};
-	let task_opts = {
-		...options,
-		task_channel: target_channel
-	};
-
-	common.remove_tree(work_dir);
-	if (!common.ensure_dir(work_dir, 0700)) {
-		return {
-			ok: false,
-			code: common.ERR_INTERNAL,
-			error: sprintf('failed to create work directory: %s', work_dir)
-		};
+	let core_lock = null;
+	if (options.skip_core_lock !== true) {
+		core_lock = common.acquire_lock(0, resolve_core_lock_path(options));
+		if (!core_lock)
+			return common.fail(common.ERR_LOCKED, 'another core installation task is already in progress');
 	}
 
-	let upload_path = (type(options.upload_path) == 'string' && length(options.upload_path) > 0)
-		? options.upload_path
-		: common.UPLOAD_BIN_PATH;
-
-	function cleanup_all() {
-		common.remove_tree(work_dir);
-		if (source == 'upload')
-			fs.unlink(upload_path);
-	}
-
-	function fail_install(code, err_msg) {
-		cleanup_all();
-		write_task_state('failed', 0, err_msg, null, err_msg, task_opts);
-		return {
-			ok: false,
-			channel: target_channel,
-			code: code,
-			error: err_msg
-		};
-	}
-
-	let candidate_archive_or_bin = null;
-
-	if (source == 'github') {
-		write_task_state('checking_space', 10, 'Checking release and available disk space', null, null, task_opts);
-
-		let dl_url = trim('' + (options.download_url || ''));
-		let asset_name = options.asset_name || 'sing-box.tar.gz';
-		let asset_size = (type(options.asset_size) == 'int') ? options.asset_size : 0;
-		let expected_sha256 = null;
-		let sums_url = options.checksum_url || null;
-
-		if (type(options.expected_sha256) == 'string' && match(options.expected_sha256, /^[0-9a-fA-F]{64}$/)) {
-			expected_sha256 = lc(options.expected_sha256);
-		} else if (type(options.digest) == 'string' && match(options.digest, /^(sha256:)?[0-9a-fA-F]{64}$/i)) {
-			expected_sha256 = lc(replace(options.digest, /^sha256:/i, ''));
-		}
-
-		if (length(dl_url) == 0) {
-			let upd = check_update(uci_data, {
-				connect_timeout: 10,
-				max_time: 20,
-				total_budget: 30,
-				...options,
-				channel: target_channel
-			});
-			if (!upd.ok)
-				return fail_install(upd.code || common.ERR_NETWORK, upd.error || 'failed to query GitHub release');
-
-			dl_url = upd.asset.download_url;
-			asset_name = upd.asset.name;
-			asset_size = upd.asset.size_bytes;
-			if (!expected_sha256 && type(upd.asset.digest) == 'string')
-				expected_sha256 = lc(replace(upd.asset.digest, /^sha256:/i, ''));
-			if (!sums_url && upd.checksum_asset)
-				sums_url = upd.checksum_asset.download_url;
-		}
-
-		if (!common.is_http_url(dl_url))
-			return fail_install(common.ERR_INVALID_ARG, 'invalid asset download_url');
-
-		let sp1 = check_pre_download_space(asset_size, bin_path, space_opts);
-		if (!sp1.ok)
-			return fail_install(sp1.code, sp1.error);
-
-		write_task_state('downloading', 40, sprintf('Downloading %s', asset_name), null, null, task_opts);
-		let via_proxy = common.to_bool(options.download_via_proxy ?? uci_data?.core?.download_via_proxy, false);
-
-		let archive_path = work_dir + '/asset.download';
-		let dl_res = curl_download(dl_url, archive_path, via_proxy, options);
-		if (!dl_res.ok || !fs.stat(archive_path))
-			return fail_install(common.ERR_NETWORK, sprintf('failed to download %s', asset_name));
-
-		write_task_state('verifying', 65, 'Verifying archive SHA256 checksum', null, null, task_opts);
-
-		let checksum_advertised = (type(options.sha256sums_text) == 'string' ||
-			(type(sums_url) == 'string' && length(sums_url) > 0));
-
-		if (!expected_sha256 && type(options.sha256sums_text) == 'string')
-			expected_sha256 = parse_sha256sums(options.sha256sums_text, asset_name);
-
-		if (!expected_sha256 && type(sums_url) == 'string' && length(sums_url) > 0) {
-			let sums_path = work_dir + '/SHA256SUMS';
-			let sdl = curl_download(sums_url, sums_path, via_proxy, options);
-			if (!sdl.ok)
-				return fail_install(common.ERR_NETWORK, sprintf('failed to download SHA256 checksum file for %s', asset_name));
-			let sums_txt = fs.readfile(sums_path);
-			expected_sha256 = parse_sha256sums(sums_txt, asset_name);
-		}
-
-		if ((checksum_advertised || options.require_checksum === true) && !expected_sha256)
-			return fail_install(common.ERR_VALIDATE_FAILED, sprintf('missing SHA256 checksum entry for %s', asset_name));
-
-		if (expected_sha256) {
-			let actual_sha256 = common.sha256_file(archive_path);
-			if (!actual_sha256 || actual_sha256 != expected_sha256) {
-				return fail_install(
-					common.ERR_VALIDATE_FAILED,
-					sprintf('SHA256 mismatch for %s: expected %s, got %s',
-						asset_name, expected_sha256, '' + actual_sha256)
-				);
+	function run_locked_install() {
+		let target_channel = (raw_ch == 'stable' || raw_ch == 'prerelease') ? raw_ch : null;
+		let has_override = has_explicit_bin_override(options);
+		let bin_path = target_channel
+			? resolve_channel_bin_path(target_channel, uci_data, options)
+			: (has_override ? trim(options.bin_path) : null);
+		let has_explicit_work_dir = (type(options.work_dir) == 'string' && length(options.work_dir) > 0);
+		let work_dir = null;
+		if (has_explicit_work_dir) {
+			work_dir = options.work_dir;
+			common.remove_tree(work_dir);
+			if (!common.ensure_dir(work_dir, 0700)) {
+				return {
+					ok: false,
+					code: common.ERR_INTERNAL,
+					error: sprintf('failed to create work directory: %s', work_dir)
+				};
+			}
+		} else {
+			for (let i = 0; i < 8; i++) {
+				let cand = common.next_tmp_path(DEFAULT_WORK_DIR);
+				if (fs.mkdir(cand, 0700)) {
+					work_dir = cand;
+					break;
+				}
+			}
+			if (!work_dir) {
+				return {
+					ok: false,
+					code: common.ERR_INTERNAL,
+					error: sprintf('failed to create unique work directory under %s', fs.dirname(DEFAULT_WORK_DIR))
+				};
 			}
 		}
-
-		candidate_archive_or_bin = archive_path;
-	} else {
-		// source == 'upload'
-		write_task_state('checking_space', 10, 'Validating uploaded core package', null, null, task_opts);
-
-		let lst = fs.lstat(upload_path);
-		if (!lst)
-			return fail_install(common.ERR_NOT_FOUND, 'uploaded core file not found in /tmp');
-		if (lst.type != 'file')
-			return fail_install(common.ERR_INVALID_ARG, 'uploaded core path must be a regular file (symlinks rejected)');
-
-		if (lst.size <= 0)
-			return fail_install(common.ERR_VALIDATE_FAILED, 'uploaded core file is empty');
-
-		candidate_archive_or_bin = upload_path;
-	}
-
-	if (is_gzip_file(candidate_archive_or_bin)) {
-		let isize = read_gzip_isize(candidate_archive_or_bin);
-		if (isize == null)
-			return fail_install(common.ERR_VALIDATE_FAILED, 'invalid gzip archive (missing or zero ISIZE)');
-		let arc_size = fs.stat(candidate_archive_or_bin)?.size ?? 0;
-		let sp_ext = check_pre_extract_space(max(isize, arc_size), bin_path || resolve_core_dir(uci_data, options), space_opts);
-		if (!sp_ext.ok)
-			return fail_install(sp_ext.code, sp_ext.error);
-	}
-
-	write_task_state('verifying', 75, 'Extracting and verifying sing-box binary', null, null, task_opts);
-	let extract_dir = work_dir + '/extract';
-	let ext = extract_or_stage_binary(candidate_archive_or_bin, extract_dir);
-	if (!ext.ok)
-		return fail_install(ext.code, ext.error);
-
-	let tmp_bin = ext.bin_path;
-	let bin_st = fs.stat(tmp_bin);
-	if (!bin_st || bin_st.size <= 0)
-		return fail_install(common.ERR_VALIDATE_FAILED, 'extracted sing-box binary is empty');
-
-	if (!fs.chmod(tmp_bin, 0755))
-		return fail_install(common.ERR_INTERNAL, 'failed to chmod 0755 extracted sing-box binary');
-
-	let ver = cb.probe_core_version(tmp_bin);
-	if (!ver.ok)
-		return fail_install(common.ERR_VALIDATE_FAILED, ver.error || 'extracted sing-box binary failed version check');
-
-	if (candidate_archive_or_bin && candidate_archive_or_bin != tmp_bin)
-		fs.unlink(candidate_archive_or_bin);
-
-	let rel_type = ver.release_type || 'unknown';
-	if (!target_channel) {
-		target_channel = (rel_type == 'prerelease') ? 'prerelease' : 'stable';
-		task_opts = {
+		let space_opts = {
+			...options,
+			tmp_dir: options.tmp_dir || work_dir
+		};
+		let task_opts = {
 			...options,
 			task_channel: target_channel
 		};
-	}
-	if (!bin_path)
-		bin_path = resolve_channel_bin_path(target_channel, uci_data, options);
 
-	let sp2 = check_post_extract_space(bin_st.size, bin_path, space_opts);
-	if (!sp2.ok)
-		return fail_install(sp2.code, sp2.error);
+		let upload_bin_path = (type(options.upload_bin_path) == 'string' && length(options.upload_bin_path) > 0)
+			? options.upload_bin_path
+			: common.UPLOAD_BIN_PATH;
 
-	let is_active_target = has_override || same_bin_path(bin_path, resolve_active_core_bin(uci_data, options));
-
-	write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, task_opts);
-	let install_lock = null;
-	if (options.skip_lock !== true) {
-		install_lock = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
-		if (!install_lock)
-			return fail_install(common.ERR_LOCKED, 'timed out acquiring nimbus lock before replacing core binary');
-	}
-	let rep = atomic_replace_binary(tmp_bin, bin_path);
-	if (install_lock) {
-		common.release_lock(install_lock);
-		install_lock = null;
-	}
-	if (!rep.ok)
-		return fail_install(rep.code, rep.error);
-
-	cleanup_all();
-
-	let state_path = options.state_file || common.STATE_FILE;
-	let initial_st = state_store.read(state_path);
-	let was_running = (options.service_running === true) || (initial_st?.state == 'running' || initial_st?.state == 'waiting');
-	let reloaded = false;
-	let reload_attempted = false;
-
-	if (is_active_target && was_running && options.skip_reload !== true) {
-		reload_attempted = true;
-		write_task_state('reloading', 95, 'Reloading nimbus service', ver.version, null, task_opts);
-		let init_bin = options.init_script || '/etc/init.d/nimbus';
-		if (type(options.on_reload) == 'function') {
-			reloaded = (options.on_reload() !== false);
-		} else if (fs.access(init_bin, 'x')) {
-			reloaded = (system([ init_bin, 'reload' ], 15000) == 0);
-		}
-	}
-
-	if (is_active_target) {
-		let lock_fh = null;
-		if (options.skip_lock !== true) {
-			lock_fh = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
+		function cleanup_all() {
+			common.remove_tree(work_dir);
+			if (source == 'upload')
+				fs.unlink(upload_bin_path);
 		}
 
-		if (options.skip_lock === true || lock_fh) {
-			let final_st = fs.stat(bin_path);
-			state_store.patch(state_path, (st) => {
-				let prev_core = (type(st.core) == 'object') ? st.core : {};
-				st.core = {
-					...prev_core,
-					managed: true,
-					channel: target_channel,
-					release_type: rel_type,
-					bin_path: bin_path,
-					version: ver.version,
-					bin_sha256: reload_attempted ? (prev_core.bin_sha256 ?? null) : null,
-					bin_size: final_st?.size ?? null,
-					bin_mtime: final_st?.mtime ?? null
-				};
+		function fail_install(code, err_msg) {
+			cleanup_all();
+			write_task_state('failed', 0, err_msg, null, err_msg, task_opts);
+			return {
+				ok: false,
+				channel: target_channel,
+				code: code,
+				error: err_msg
+			};
+		}
+
+		function compute_is_active_target() {
+			if (has_override)
 				return true;
-			});
-			if (lock_fh)
-				common.release_lock(lock_fh);
+			let fresh_uci = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+			return same_bin_path(bin_path, resolve_active_core_bin(fresh_uci, options));
 		}
+
+		let candidate_archive_or_bin = null;
+
+		if (source == 'github') {
+			write_task_state('checking_space', 10, 'Checking release and available disk space', null, null, task_opts);
+
+			let dl_url = trim('' + (options.download_url || ''));
+			let asset_name = options.asset_name || 'sing-box.tar.gz';
+			let asset_size = (type(options.asset_size) == 'int') ? options.asset_size : 0;
+			let expected_sha256 = null;
+			let sums_url = options.checksum_url || null;
+
+			if (type(options.expected_sha256) == 'string' && match(options.expected_sha256, /^[0-9a-fA-F]{64}$/)) {
+				expected_sha256 = lc(options.expected_sha256);
+			} else if (type(options.digest) == 'string' && match(options.digest, /^(sha256:)?[0-9a-fA-F]{64}$/i)) {
+				expected_sha256 = lc(replace(options.digest, /^sha256:/i, ''));
+			}
+
+			if (length(dl_url) == 0) {
+				let upd = check_update(uci_data, {
+					connect_timeout: 10,
+					max_time: 20,
+					total_budget: 30,
+					...options,
+					channel: target_channel
+				});
+				if (!upd.ok)
+					return fail_install(upd.code || common.ERR_NETWORK, upd.error || 'failed to query GitHub release');
+
+				dl_url = upd.asset.download_url;
+				asset_name = upd.asset.name;
+				asset_size = upd.asset.size_bytes;
+				if (!expected_sha256 && type(upd.asset.digest) == 'string')
+					expected_sha256 = lc(replace(upd.asset.digest, /^sha256:/i, ''));
+				if (!sums_url && upd.checksum_asset)
+					sums_url = upd.checksum_asset.download_url;
+			}
+
+			if (!common.is_http_url(dl_url))
+				return fail_install(common.ERR_INVALID_ARG, 'invalid asset download_url');
+
+			let sp1 = check_pre_download_space(asset_size, bin_path, space_opts);
+			if (!sp1.ok)
+				return fail_install(sp1.code, sp1.error);
+
+			write_task_state('downloading', 40, sprintf('Downloading %s', asset_name), null, null, task_opts);
+			let via_proxy = common.to_bool(options.download_via_proxy ?? uci_data?.core?.download_via_proxy, false);
+
+			let archive_path = work_dir + '/asset.download';
+			let dl_res = curl_download(dl_url, archive_path, via_proxy, options);
+			if (!dl_res.ok || !fs.stat(archive_path))
+				return fail_install(common.ERR_NETWORK, sprintf('failed to download %s', asset_name));
+
+			write_task_state('verifying', 65, 'Verifying archive SHA256 checksum', null, null, task_opts);
+
+			let checksum_advertised = (type(options.sha256sums_text) == 'string' ||
+				(type(sums_url) == 'string' && length(sums_url) > 0));
+
+			if (!expected_sha256 && type(options.sha256sums_text) == 'string')
+				expected_sha256 = parse_sha256sums(options.sha256sums_text, asset_name);
+
+			if (!expected_sha256 && type(sums_url) == 'string' && length(sums_url) > 0) {
+				let sums_path = work_dir + '/SHA256SUMS';
+				let sdl = curl_download(sums_url, sums_path, via_proxy, options);
+				if (!sdl.ok)
+					return fail_install(common.ERR_NETWORK, sprintf('failed to download SHA256 checksum file for %s', asset_name));
+				let sums_txt = fs.readfile(sums_path);
+				expected_sha256 = parse_sha256sums(sums_txt, asset_name);
+			}
+
+			if ((checksum_advertised || options.require_checksum === true) && !expected_sha256)
+				return fail_install(common.ERR_VALIDATE_FAILED, sprintf('missing SHA256 checksum entry for %s', asset_name));
+
+			if (expected_sha256) {
+				let actual_sha256 = common.sha256_file(archive_path);
+				if (!actual_sha256 || actual_sha256 != expected_sha256) {
+					return fail_install(
+						common.ERR_VALIDATE_FAILED,
+						sprintf('SHA256 mismatch for %s: expected %s, got %s',
+							asset_name, expected_sha256, '' + actual_sha256)
+					);
+				}
+			}
+
+			candidate_archive_or_bin = archive_path;
+		} else {
+			// source == 'upload'
+			write_task_state('checking_space', 10, 'Validating uploaded core package', null, null, task_opts);
+
+			let lst = fs.lstat(upload_bin_path);
+			if (!lst)
+				return fail_install(common.ERR_NOT_FOUND, 'uploaded core file not found in /tmp');
+			if (lst.type != 'file')
+				return fail_install(common.ERR_INVALID_ARG, 'uploaded core path must be a regular file (symlinks rejected)');
+
+			if (lst.size <= 0)
+				return fail_install(common.ERR_VALIDATE_FAILED, 'uploaded core file is empty');
+
+			candidate_archive_or_bin = upload_bin_path;
+		}
+
+		if (is_gzip_file(candidate_archive_or_bin)) {
+			let isize = read_gzip_isize(candidate_archive_or_bin);
+			if (isize == null)
+				return fail_install(common.ERR_VALIDATE_FAILED, 'invalid gzip archive (missing or zero ISIZE)');
+			let arc_size = fs.stat(candidate_archive_or_bin)?.size ?? 0;
+			let sp_ext = check_pre_extract_space(max(isize, arc_size), bin_path || resolve_core_dir(uci_data, options), space_opts);
+			if (!sp_ext.ok)
+				return fail_install(sp_ext.code, sp_ext.error);
+		}
+
+		write_task_state('verifying', 75, 'Extracting and verifying sing-box binary', null, null, task_opts);
+		let extract_dir = work_dir + '/extract';
+		let ext = extract_or_stage_binary(candidate_archive_or_bin, extract_dir);
+		if (!ext.ok)
+			return fail_install(ext.code, ext.error);
+
+		let tmp_bin = ext.bin_path;
+		let bin_st = fs.stat(tmp_bin);
+		if (!bin_st || bin_st.size <= 0)
+			return fail_install(common.ERR_VALIDATE_FAILED, 'extracted sing-box binary is empty');
+
+		if (!fs.chmod(tmp_bin, 0755))
+			return fail_install(common.ERR_INTERNAL, 'failed to chmod 0755 extracted sing-box binary');
+
+		let ver = cb.probe_core_version(tmp_bin);
+		if (!ver.ok)
+			return fail_install(common.ERR_VALIDATE_FAILED, ver.error || 'extracted sing-box binary failed version check');
+
+		if (candidate_archive_or_bin && candidate_archive_or_bin != tmp_bin)
+			fs.unlink(candidate_archive_or_bin);
+
+		let rel_type = ver.release_type || 'unknown';
+		if (!target_channel) {
+			target_channel = (rel_type == 'prerelease') ? 'prerelease' : 'stable';
+			task_opts = {
+				...options,
+				task_channel: target_channel
+			};
+		}
+		if (!bin_path)
+			bin_path = resolve_channel_bin_path(target_channel, uci_data, options);
+
+		let sp2 = check_post_extract_space(bin_st.size, bin_path, space_opts);
+		if (!sp2.ok)
+			return fail_install(sp2.code, sp2.error);
+
+		let is_active_target = compute_is_active_target();
+
+		write_task_state('installing', 85, sprintf('Installing sing-box %s to %s', ver.version, bin_path), null, null, task_opts);
+		let install_lock = null;
+		if (options.skip_lock !== true) {
+			install_lock = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
+			if (!install_lock)
+				return fail_install(common.ERR_LOCKED, 'timed out acquiring nimbus lock before replacing core binary');
+		}
+		let rep = atomic_replace_binary(tmp_bin, bin_path);
+		if (install_lock) {
+			common.release_lock(install_lock);
+			install_lock = null;
+		}
+		if (!rep.ok)
+			return fail_install(rep.code, rep.error);
+
+		cleanup_all();
+
+		let state_path = options.state_file || common.STATE_FILE;
+		let initial_st = state_store.read(state_path);
+		let was_running = (options.service_running === true) || (initial_st?.state == 'running' || initial_st?.state == 'waiting');
+		let reloaded = false;
+		let reload_attempted = false;
+
+		if (is_active_target && was_running && options.skip_reload !== true) {
+			reload_attempted = true;
+			write_task_state('reloading', 95, 'Reloading nimbus service', ver.version, null, task_opts);
+			let init_bin = options.init_script || '/etc/init.d/nimbus';
+			if (type(options.on_reload) == 'function') {
+				reloaded = (options.on_reload() !== false);
+			} else if (fs.access(init_bin, 'x')) {
+				reloaded = (system([ init_bin, 'reload' ], 15000) == 0);
+			}
+		}
+
+		if (is_active_target) {
+			let lock_fh = null;
+			if (options.skip_lock !== true) {
+				lock_fh = common.acquire_lock(options.lock_timeout_ms ?? 5000, common.resolve_lock_path(options));
+			}
+
+			if (options.skip_lock === true || lock_fh) {
+				if (compute_is_active_target()) {
+					let final_st = fs.stat(bin_path);
+					state_store.patch(state_path, (st) => {
+						let prev_core = (type(st.core) == 'object') ? st.core : {};
+						st.core = {
+							...prev_core,
+							managed: true,
+							channel: target_channel,
+							release_type: rel_type,
+							bin_path: bin_path,
+							version: ver.version,
+							bin_sha256: reload_attempted ? (prev_core.bin_sha256 ?? null) : null,
+							bin_size: final_st?.size ?? null,
+							bin_mtime: final_st?.mtime ?? null
+						};
+						return true;
+					});
+				}
+				if (lock_fh)
+					common.release_lock(lock_fh);
+			}
+		}
+
+		write_task_state('done', 100, sprintf('Installed sing-box %s', ver.version), ver.version, null, task_opts);
+
+		return {
+			ok: true,
+			channel: target_channel,
+			release_type: rel_type,
+			source: source,
+			bin_path: bin_path,
+			installed_version: ver.version,
+			reloaded: reloaded
+		};
 	}
 
-	write_task_state('done', 100, sprintf('Installed sing-box %s', ver.version), ver.version, null, task_opts);
-
-	return {
-		ok: true,
-		channel: target_channel,
-		release_type: rel_type,
-		source: source,
-		bin_path: bin_path,
-		installed_version: ver.version,
-		reloaded: reloaded
-	};
+	try {
+		let res = run_locked_install();
+		common.release_lock(core_lock);
+		return res;
+	} catch (e) {
+		common.release_lock(core_lock);
+		die(e);
+	}
 }
 
 function precheck_switch_core(bin_path, opts) {
@@ -1717,6 +1795,8 @@ export {
 	get_core_info,
 	check_update,
 	get_task_status,
+	resolve_core_lock_path,
+	is_core_install_lock_held,
 	install_core,
 	precheck_switch_core,
 	remove_core_slot,

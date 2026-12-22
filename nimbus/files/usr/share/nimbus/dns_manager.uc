@@ -374,19 +374,26 @@ function compute_dnsmasq_bin_sig(opts) {
 	return sprintf('%d:%d:%d', st.mtime, st.size, st.inode ?? 0);
 }
 
+function resolve_dnsmasq_cap_path(opts) {
+	let options = opts || {};
+	if (type(options.dnsmasq_cap_file) == 'string' && length(options.dnsmasq_cap_file) > 0)
+		return options.dnsmasq_cap_file;
+	if (type(options.state_file) == 'string' && length(options.state_file) > 0)
+		return common.run_path(fs.dirname(options.state_file), common.DNSMASQ_CAP_FILE);
+	return common.DNSMASQ_CAP_FILE;
+}
+
 function persist_dnsmasq_cache(sig, nftset_bool, opts) {
 	let options = opts || {};
-	let cache_path = ac.resolve_access_cache_path(options);
+	let cache_path = resolve_dnsmasq_cap_path(options);
 	let cache_parent = fs.dirname(cache_path);
 	if (options.write_cache !== true && (!cache_parent || fs.stat(cache_parent)?.type != 'directory'))
 		return false;
 	let raw_cache = common.read_json(cache_path);
-	let base = (type(raw_cache) == 'object') ? raw_cache : {};
 	let want_bool = (nftset_bool === true);
-	if (exists(base, 'dnsmasq_sig') && base.dnsmasq_sig === sig && base.dnsmasq_nftset === want_bool)
+	if (type(raw_cache) == 'object' && exists(raw_cache, 'dnsmasq_sig') && raw_cache.dnsmasq_sig === sig && raw_cache.dnsmasq_nftset === want_bool)
 		return true;
 	return common.write_json_atomic(cache_path, {
-		...base,
 		dnsmasq_sig: sig,
 		dnsmasq_nftset: want_bool
 	}, 0600);
@@ -398,7 +405,7 @@ function try_get_cached_dnsmasq_nftset(opts) {
 		return { hit: true, nftset: options.dnsmasq_has_nftset };
 
 	let cur_sig = compute_dnsmasq_bin_sig(options);
-	let raw_cache = common.read_json(ac.resolve_access_cache_path(options));
+	let raw_cache = common.read_json(resolve_dnsmasq_cap_path(options));
 
 	if (cur_sig == null) {
 		if (type(raw_cache) == 'object' && (!exists(raw_cache, 'dnsmasq_sig') || raw_cache.dnsmasq_sig !== null || raw_cache.dnsmasq_nftset !== false))
@@ -1311,6 +1318,7 @@ export {
 	parse_dnsmasq_nftset_support,
 	probe_dnsmasq_capabilities,
 	compute_dnsmasq_bin_sig,
+	resolve_dnsmasq_cap_path,
 	try_get_cached_dnsmasq_nftset,
 	resolve_dnsmasq_nftset,
 	resolve_dnsmasq_confdir,

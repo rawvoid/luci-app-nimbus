@@ -1088,12 +1088,12 @@ let sha_missing_entry = cm.install_core({
 check(sha_missing_entry.ok === false && sha_missing_entry.code == common.ERR_VALIDATE_FAILED,
 	'install_core fails closed with ERR_VALIDATE_FAILED when checksum file omits target asset');
 
-// Explicit upload_path must NOT fall back to or unlink common.UPLOAD_BIN_PATH
+// Explicit upload_bin_path must NOT fall back to or unlink common.UPLOAD_BIN_PATH
 check(common.atomic_write(common.UPLOAD_BIN_PATH, 'decoy-upload-bytes', 0600), 'seed decoy UPLOAD_BIN_PATH');
 let custom_missing_up = cm.install_core({
 	uci: { core: { bin_dir: sha_bin_dir, repo: 'SagerNet/sing-box' } },
 	source: 'upload',
-	upload_path: work_dir + '/does-not-exist-upload.bin',
+	upload_bin_path: work_dir + '/does-not-exist-upload.bin',
 	work_dir: sha_work_dir,
 	task_file: task_file,
 	state_file: dual_state,
@@ -1102,8 +1102,95 @@ let custom_missing_up = cm.install_core({
 check(custom_missing_up.ok === false &&
 	custom_missing_up.code == common.ERR_NOT_FOUND &&
 	fs.readfile(common.UPLOAD_BIN_PATH) == 'decoy-upload-bytes',
-	'install_core with explicit missing upload_path does not fall back to or unlink UPLOAD_BIN_PATH');
+	'install_core with explicit missing upload_bin_path does not fall back to or unlink UPLOAD_BIN_PATH');
 fs.unlink(common.UPLOAD_BIN_PATH);
+
+// core_install.lock contention must return E_LOCKED immediately without clobbering core_task.json or upload_bin_path
+let core_lock_path = cm.resolve_core_lock_path({ lock_file: lock_file, task_file: task_file, state_file: dual_state });
+let cl_fh = common.acquire_lock(0, core_lock_path);
+check(cl_fh != null && cm.is_core_install_lock_held({ lock_file: lock_file }) === true,
+	'is_core_install_lock_held reports true while core_install.lock is held');
+let kept_task = { state: 'downloading', progress: 40, message: 'keep me', updated_at: time() - 300 };
+common.write_json_atomic(task_file, kept_task, 0600);
+let kept_upload = work_dir + '/kept-upload.bin';
+common.atomic_write(kept_upload, 'keep-upload', 0600);
+let cl_busy = cm.install_core({
+	uci: { core: { bin_dir: sha_bin_dir, repo: 'SagerNet/sing-box' } },
+	source: 'upload',
+	upload_bin_path: kept_upload,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file
+});
+check(cl_busy.ok === false && cl_busy.code == common.ERR_LOCKED &&
+	common.read_json(task_file)?.state == 'downloading' &&
+	fs.readfile(kept_upload) == 'keep-upload',
+	'install_core returns E_LOCKED without clobbering core_task.json or unlinking upload_bin_path when core_install.lock is held');
+common.release_lock(cl_fh);
+check(cm.is_core_install_lock_held({ lock_file: lock_file }) === false,
+	'is_core_install_lock_held reports false after core_install.lock is released');
+fs.unlink(kept_upload);
+
+// Omitting work_dir allocates a unique temp directory and cleans it up cleanly
+let uniq_up = work_dir + '/uniq-upload.bin';
+check(system([ '/bin/cp', '-f', built_tgz, uniq_up ]) == 0, 'stage upload for unique work_dir test');
+let uniq_target = work_dir + '/etc_nimbus_bin/sing-box-uniq';
+let uniq_res = cm.install_core({
+	source: 'upload',
+	upload_bin_path: uniq_up,
+	bin_path: uniq_target,
+	task_file: task_file,
+	state_file: dual_state,
+	lock_file: lock_file,
+	skip_reload: true,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024
+});
+check(uniq_res.ok === true && fs.stat(uniq_target) != null && fs.stat(uniq_up) == null &&
+	cm.is_core_install_lock_held({ lock_file: lock_file }) === false,
+	'install_core without explicit work_dir allocates and cleans unique temp dir and releases core_install.lock');
+
+// Changing UCI core.active_bin during reload must prevent second-lock state.json.core overwrite
+let race_uci_dir = work_dir + '/race_uci';
+let race_uci_save = race_uci_dir + '/.uci';
+check(common.ensure_dir(race_uci_dir, 0755) && common.ensure_dir(race_uci_save, 0755), 'create race UCI dirs');
+let race_bin_dir = work_dir + '/race_bin';
+let race_stable = race_bin_dir + '/sing-box-stable';
+let race_pre = race_bin_dir + '/sing-box-prerelease';
+check(common.ensure_dir(race_bin_dir, 0755), 'create race bin dir');
+check(common.atomic_write(race_uci_dir + '/nimbus',
+	"config global 'global'\n\toption enabled '1'\n\n" +
+	"config core 'core'\n\toption bin_dir '" + race_bin_dir + "'\n\toption active_bin '" + race_stable + "'\n",
+	0644), 'seed race UCI config');
+let race_state = work_dir + '/race_state.json';
+state_store.write({
+	state: 'running',
+	core: { bin_path: race_pre, version: '1.15.0-alpha.1', channel: 'prerelease' }
+}, race_state);
+let race_up = work_dir + '/race-upload.bin';
+check(system([ '/bin/cp', '-f', built_tgz, race_up ]) == 0, 'stage upload for UCI active_bin race test');
+let race_res = cm.install_core({
+	uci_confdir: race_uci_dir,
+	uci_savedir: race_uci_save,
+	source: 'upload',
+	channel: 'stable',
+	upload_bin_path: race_up,
+	task_file: task_file,
+	state_file: race_state,
+	lock_file: lock_file,
+	tmp_free_bytes: 200 * 1024 * 1024,
+	target_free_bytes: 200 * 1024 * 1024,
+	on_reload: () => {
+		common.atomic_write(race_uci_dir + '/nimbus',
+			"config global 'global'\n\toption enabled '1'\n\n" +
+			"config core 'core'\n\toption bin_dir '" + race_bin_dir + "'\n\toption active_bin '" + race_pre + "'\n",
+			0644);
+		return true;
+	}
+});
+let race_st_after = state_store.read(race_state);
+check(race_res.ok === true && race_st_after?.core?.bin_path == race_pre && race_st_after?.core?.version == '1.15.0-alpha.1',
+	'install_core re-reads UCI active_bin before patching st.core so concurrent switch is not overwritten');
 
 // Boolean true download_via_proxy in UCI core section must be honored
 let seen_proxy_arg = null;

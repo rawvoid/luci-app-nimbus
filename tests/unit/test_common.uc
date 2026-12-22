@@ -692,4 +692,31 @@ let uci_abort = common.uci_commit(() => common.fail(common.ERR_CONFLICT, 'abort'
 check(uci_abort.ok === false && uci_abort.code == common.ERR_CONFLICT,
 	'common.uci_commit unloads without committing when mutate_fn returns error');
 
+let ord_uci = {
+	p_str: { '.type': 'profile', '.name': 'p_str', '.index': '2' },
+	p_int: { '.type': 'profile', '.name': 'p_int', '.index': 1 },
+	p_tie_a: { '.type': 'profile', '.name': 'p_tie_a', '.index': 2 },
+	p_none: { '.type': 'profile', '.name': 'p_none' },
+	other: { '.type': 'composer', '.name': 'other', '.index': 0 }
+};
+let ord_list = common.collect_ordered_sections(ord_uci, 'profile');
+check(length(ord_list) == 4 &&
+	ord_list[0].id == 'p_int' &&
+	ord_list[1].id == 'p_str' &&
+	ord_list[2].id == 'p_tie_a' &&
+	ord_list[3].id == 'p_none' &&
+	!exists(ord_list[0], 'seq') &&
+	!exists(ord_list[0], '_order'),
+	'common.collect_ordered_sections parses numeric-string .index, breaks ties stably, and omits internal seq');
+
+let fn_uci = {
+	l_url: { '.type': 'list_source', '.name': 'l_url', type: 'url', filename: 'a.txt' },
+	l_loc: { '.type': 'list_source', '.name': 'l_loc', type: 'local', filename: 'a.txt' },
+	p_sub: { '.type': 'profile', '.name': 'p_sub', type: 'subscription', filename: 's.json' }
+};
+check(common.find_section_by_filename(fn_uci, 'list_source', 'a.txt', null, (s) => (s.type || 'url') == 'local')?.id == 'l_loc' &&
+	common.find_section_by_filename(fn_uci, 'list_source', 'a.txt', 'l_loc', (s) => (s.type || 'url') == 'local') == null &&
+	common.find_section_by_filename(fn_uci, 'profile', 's.json', null)?.id == 'p_sub',
+	'common.find_section_by_filename honors skip_id and optional filter_fn without restricting profiles');
+
 printf('test_common.uc: %d assertions passed\n', passed);

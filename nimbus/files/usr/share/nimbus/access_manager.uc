@@ -438,10 +438,6 @@ function collect_access_model(uci_cfg, opts) {
 			summary: final_summary,
 			sources: next_cached_sources
 		};
-		if (type(raw_cache) == 'object' && exists(raw_cache, 'dnsmasq_sig') && type(raw_cache.dnsmasq_nftset) == 'bool') {
-			cache_payload.dnsmasq_sig = raw_cache.dnsmasq_sig;
-			cache_payload.dnsmasq_nftset = raw_cache.dnsmasq_nftset;
-		}
 		common.write_json_atomic(meta.access_cache_path, cache_payload, 0600);
 	}
 
@@ -713,18 +709,13 @@ function reload_access_control(uci_cfg, opts) {
 }
 
 function find_list_by_filename(uci_cfg, filename, skip_id) {
-	for (let k, sec in (uci_cfg || {})) {
-		if (type(sec) != 'object' || sec['.type'] != 'list_source')
-			continue;
-		if ((sec.type || 'url') != 'local')
-			continue;
-		let id = sec['.name'] || k;
-		if (skip_id && id == skip_id)
-			continue;
-		if (sec.filename == filename)
-			return { id: id, section: sec };
-	}
-	return null;
+	return common.find_section_by_filename(
+		uci_cfg,
+		'list_source',
+		filename,
+		skip_id,
+		(sec) => (sec.type || 'url') == 'local'
+	);
 }
 
 function save_access_policy(args, opts) {

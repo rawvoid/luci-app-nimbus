@@ -1,28 +1,41 @@
 'use strict';
 
 import * as common from 'common';
-import * as cb from 'config_builder';
-import * as cc from 'config_composer';
-import * as nft from 'nft_manager';
-import * as dns from 'dns_manager';
-import * as am from 'access_manager';
-import * as lu from 'list_updater';
-import * as pu from 'profile_updater';
-import * as cm from 'core_manager';
+
+const ALLOWED_MODS = {
+	config_builder: true,
+	config_composer: true,
+	nft_manager: true,
+	dns_manager: true,
+	access_manager: true,
+	list_updater: true,
+	profile_updater: true,
+	core_manager: true
+};
+
+let mod_cache = {};
+
+function load_mod(name) {
+	if (!exists(ALLOWED_MODS, name))
+		die(sprintf('disallowed worker module: %s', '' + name));
+	if (!exists(mod_cache, name))
+		mod_cache[name] = loadstring(sprintf("import * as m from '%s'; return m;", name))();
+	return mod_cache[name];
+}
 
 const OPS = {
 	status_probe: (a) => {
-		let cnt = a.need_nft ? nft.get_counters(a.nft_opts || {}) : null;
-		let ver = a.need_ver ? cb.probe_core_version(a.bin_path) : null;
-		let nftset = a.need_nftset ? dns.resolve_dnsmasq_nftset(a.dns_opts || {}) : null;
+		let cnt = a.need_nft ? load_mod('nft_manager').get_counters(a.nft_opts || {}) : null;
+		let ver = a.need_ver ? load_mod('config_builder').probe_core_version(a.bin_path) : null;
+		let nftset = a.need_nftset ? load_mod('dns_manager').resolve_dnsmasq_nftset(a.dns_opts || {}) : null;
 		let acc_m = (a.need_access_summary === true)
-			? am.collect_access_model(null, { ...(a.access_opts || {}), need_entries: false })
+			? load_mod('access_manager').collect_access_model(null, { ...(a.access_opts || {}), need_entries: false })
 			: null;
 		let comp_sum = null;
 		if (a.need_composer === true) {
 			let copts = a.composer_opts || {};
 			let uci_data = common.uci_get_all('nimbus', copts.uci_confdir, copts.uci_savedir);
-			comp_sum = cc.summarize_composer(uci_data, copts);
+			comp_sum = load_mod('config_composer').summarize_composer(uci_data, copts);
 		}
 		return {
 			ok: true,
@@ -34,10 +47,10 @@ const OPS = {
 			composer_summary: comp_sum
 		};
 	},
-	access_status: (a) => am.get_access_status(null, a.opts || {}),
+	access_status: (a) => load_mod('access_manager').get_access_status(null, a.opts || {}),
 	list_source_save: (a) => {
 		if (a.need_local_validate === true) {
-			let vres = lu.validate_local_list_file(a.validate_args?.path, a.validate_args || {});
+			let vres = load_mod('list_updater').validate_local_list_file(a.validate_args?.path, a.validate_args || {});
 			if (!vres || vres.ok !== true) {
 				return {
 					ok: false,
@@ -47,6 +60,7 @@ const OPS = {
 				};
 			}
 		}
+		let am = load_mod('access_manager');
 		let c_res = am.commit_list_source_save(a.plan, a.dom_opts || {});
 		if (!c_res || !c_res.ok)
 			return c_res || common.fail(common.ERR_INTERNAL, 'failed to commit list_source');
@@ -61,25 +75,25 @@ const OPS = {
 			warnings: rl.warnings || []
 		};
 	},
-	list_save_and_reload: (a) => lu.save_local_list_and_sync(a.filename, a.content, a),
-	profile_save: (a) => pu.save_profile_content(a.filename, a.args, a.opts),
-	profile_preview: (a) => pu.preview_profile(a.profile_path, a),
-	composer_list: (a) => cc.list_composers(a.uci, {
+	list_save_and_reload: (a) => load_mod('list_updater').save_local_list_and_sync(a.filename, a.content, a),
+	profile_save: (a) => load_mod('profile_updater').save_profile_content(a.filename, a.args, a.opts),
+	profile_preview: (a) => load_mod('profile_updater').preview_profile(a.profile_path, a),
+	composer_list: (a) => load_mod('config_composer').list_composers(a.uci, {
 		composers_dir: a.composers_dir,
 		profiles_dir: a.profiles_dir
 	}),
-	composer_create: (a) => cc.create_composer(a.args, a.opts),
-	composer_nodes: (a) => cc.query_nodes(a.uci, a.qopts),
-	composer_import_profile: (a) => cc.import_from_profile_file(a.profile_path, a.filename),
-	composer_preview: (a) => cb.preview_composer(a),
-	composer_save: (a) => cb.validate_and_save_composer(a.composer, a.composer_file, a),
-	profile_update: (a) => pu.update_profiles(a.section_id, a.opts),
-	list_update: (a) => lu.update_lists(a.section_id, a.opts),
-	reload_access: (a) => am.reload_access_control(null, a.opts),
-	core_info: (a) => cm.get_core_info(null, a.opts),
-	core_check_update: (a) => cm.check_update(null, a.opts),
-	core_install: (a) => cm.install_core(a.opts),
-	core_switch_precheck: (a) => cm.precheck_switch_core(a.bin_path, a.opts)
+	composer_create: (a) => load_mod('config_composer').create_composer(a.args, a.opts),
+	composer_nodes: (a) => load_mod('config_composer').query_nodes(a.uci, a.qopts),
+	composer_import_profile: (a) => load_mod('config_composer').import_from_profile_file(a.profile_path, a.filename),
+	composer_preview: (a) => load_mod('config_builder').preview_composer(a),
+	composer_save: (a) => load_mod('config_builder').validate_and_save_composer(a.composer, a.composer_file, a),
+	profile_update: (a) => load_mod('profile_updater').update_profiles(a.section_id, a.opts),
+	list_update: (a) => load_mod('list_updater').update_lists(a.section_id, a.opts),
+	reload_access: (a) => load_mod('access_manager').reload_access_control(null, a.opts),
+	core_info: (a) => load_mod('core_manager').get_core_info(null, a.opts),
+	core_check_update: (a) => load_mod('core_manager').check_update(null, a.opts),
+	core_install: (a) => load_mod('core_manager').install_core(a.opts),
+	core_switch_precheck: (a) => load_mod('core_manager').precheck_switch_core(a.bin_path, a.opts)
 };
 
 let op = ARGV[0];

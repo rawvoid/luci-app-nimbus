@@ -9,6 +9,7 @@ import * as rctx from 'nimbus.runtime_ctx';
 import * as net from 'nimbus.network';
 import * as cb from 'nimbus.config_builder';
 import * as cc from 'nimbus.config_composer';
+import * as nft from 'nimbus.nft_manager';
 import * as dns from 'nimbus.dns_manager';
 import * as ac from 'nimbus.access_config';
 import * as am from 'nimbus.access_manager';
@@ -18,7 +19,7 @@ import * as cm from 'nimbus.core_manager';
 
 const LOG_READ_DEFAULT_LINES = 200;
 const LOG_READ_MAX_LINES = 2000;
-const CORE_STALE_SEC = 120;
+const NFT_COUNTERS_TIMEOUT_MS = 10000;
 
 let shared_ubus = null;
 let core_ver_memo = null;
@@ -54,7 +55,7 @@ const build_worker_opts = rctx.to_worker_opts;
 const build_child_env = rctx.to_child_env;
 
 function get_ubus_conn(cfg) {
-	if (cfg.disable_ubus)
+	if (cfg.skip_ubus)
 		return null;
 	if (!shared_ubus) {
 		try {
@@ -98,11 +99,19 @@ function run_detached(cmd, argv, env, on_exit) {
 	return true;
 }
 
-function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
+function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup, opts) {
 	let jid = ++job_seq;
 	let job = { proc: null, defer: null };
 	active_jobs[jid] = job;
 	let replied = false;
+	let timed_out = false;
+	let timer = null;
+	function cancel_timer() {
+		if (timer) {
+			timer.cancel();
+			timer = null;
+		}
+	}
 	function reply_once(obj) {
 		if (!replied) {
 			replied = true;
@@ -119,7 +128,7 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 		}
 	}
 
-	if (!cfg.disable_ubus) {
+	if (!cfg.skip_ubus) {
 		// rpcd-mod-ucode (rpcd/ucode.c) only treats ubus.deferred returned from conn.defer()
 		// as an async response token; target the zero-side-effect _defer_noop method so async RPCs
 		// do not perform extraneous disk reads.
@@ -146,6 +155,9 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 	}
 
 	job.proc = uloop.process(cmd, argv, build_child_env(cfg), (rc) => {
+		cancel_timer();
+		if (timed_out)
+			return;
 		delete active_jobs[jid];
 		try {
 			on_done(rc, reply_once);
@@ -156,6 +168,7 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 	});
 
 	if (!job.proc) {
+		cancel_timer();
 		delete active_jobs[jid];
 		if (job.defer && type(job.defer.abort) == 'function') {
 			try {
@@ -179,6 +192,46 @@ function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup) {
 			sync_reply = fail(common.ERR_INTERNAL, 'failed to spawn async process');
 		}
 		return { started: false, deferred: null, reply: sync_reply };
+	}
+
+	let timeout_ms = (type(opts?.timeout_ms) == 'int' && opts.timeout_ms > 0) ? opts.timeout_ms : 0;
+	if (timeout_ms > 0) {
+		timer = uloop.timer(timeout_ms, () => {
+			timer = null;
+			if (replied || timed_out)
+				return;
+			timed_out = true;
+			let pid = job.proc ? job.proc.pid() : null;
+			if (job.proc) {
+				try {
+					job.proc.delete();
+				} catch (e) {
+					// Best-effort detach on timeout
+				}
+				job.proc = null;
+			}
+			delete active_jobs[jid];
+			if (job.defer && type(job.defer.abort) == 'function') {
+				try {
+					job.defer.abort();
+				} catch (e) {
+					// Best-effort abort when timing out
+				}
+			}
+			job.defer = null;
+			if (type(pid) == 'int' && pid > 1)
+				run_detached('/bin/kill', [ '-KILL', '' + pid ], build_child_env(cfg));
+			cleanup_once();
+			let timeout_reply = null;
+			try {
+				timeout_reply = (type(opts?.on_timeout) == 'function')
+					? opts.on_timeout()
+					: fail(common.ERR_INTERNAL, 'async operation timed out');
+			} catch (e) {
+				timeout_reply = fail(common.ERR_INTERNAL, '' + (e?.message || e));
+			}
+			reply_once(timeout_reply);
+		});
 	}
 
 	return { started: true, deferred: job.defer, reply: null };
@@ -277,14 +330,17 @@ function format_init_action_error(st_after, action, rc, extra) {
 	return null;
 }
 
+function is_core_task_active(cfg) {
+	if (core_task_running)
+		return true;
+	return cm.is_core_install_lock_held(build_worker_opts(cfg));
+}
+
 function is_core_task_installing(cfg) {
+	if (!is_core_task_active(cfg))
+		return false;
 	let t = common.read_json(cfg.core_task_file);
-	if (type(t) != 'object')
-		return false;
-	if (t.state != 'installing' && t.state != 'reloading')
-		return false;
-	let age = (type(t.updated_at) == 'int') ? (time() - t.updated_at) : 0;
-	return (age >= 0 && age < CORE_STALE_SEC);
+	return (type(t) == 'object' && (t.state == 'installing' || t.state == 'reloading'));
 }
 
 function with_write_lock(cfg, fn) {
@@ -583,7 +639,7 @@ function format_access_summary(sa, nftset_bool, uci_cfg) {
 function fetch_ubus_interface_dump(cfg) {
 	if (cfg.ubus_dump != null)
 		return cfg.ubus_dump;
-	if (cfg.disable_ubus)
+	if (cfg.skip_ubus)
 		return null;
 	// Use a dedicated short-timeout connection so blocking IPC never stalls or tears down shared_ubus defers.
 	let conn = null;
@@ -611,7 +667,7 @@ function build_net_opts(cfg) {
 		uci_savedir: cfg.uci_savedir,
 		ubus_dump: fetch_ubus_interface_dump(cfg),
 		skip_ubus: true,
-		proc_route_path: cfg.proc_route_path ?? (cfg.ubus_dump == null && !cfg.disable_ubus)
+		proc_route_path: cfg.proc_route_path ?? (cfg.ubus_dump == null && !cfg.skip_ubus)
 	};
 }
 
@@ -799,17 +855,42 @@ function dispatch_updater_rpc(req, cfg, kind) {
 	});
 }
 
-function is_core_task_active(cfg) {
-	if (core_task_running)
-		return true;
-	let t = common.read_json(cfg.core_task_file);
-	if (type(t) != 'object')
-		return false;
-	let active_states = [ 'checking_space', 'downloading', 'verifying', 'installing', 'reloading' ];
-	if (index(active_states, t.state) < 0)
-		return false;
-	let age = (type(t.updated_at) == 'int') ? (time() - t.updated_at) : 0;
-	return (age >= 0 && age < CORE_STALE_SEC);
+function run_nft_counters_fast(req, cfg, on_counters) {
+	let tmp = common.create_secure_tmp_file('nimbus-nft-out');
+	if (!tmp)
+		return on_counters({});
+	tmp.fh.close();
+	let out_path = tmp.path;
+	let cleanup_out = () => {
+		fs.unlink(out_path);
+	};
+	let ar = run_async_manual(
+		req,
+		cfg,
+		'/bin/sh',
+		[ '-c', 'exec "$1" -j list counters table inet nimbus >"$2" 2>/dev/null', 'sh', cfg.nft_bin, out_path ],
+		(rc, reply_once) => {
+			let raw = fs.readfile(out_path);
+			cleanup_out();
+			let cnt = {};
+			if (rc == 0 && type(raw) == 'string' && length(raw) > 0) {
+				let parsed = nft.parse_counters(raw);
+				if (parsed && parsed.ok === true)
+					cnt = parsed;
+			}
+			reply_once(on_counters(cnt));
+		},
+		cleanup_out,
+		{
+			timeout_ms: NFT_COUNTERS_TIMEOUT_MS,
+			on_timeout: () => on_counters({})
+		}
+	);
+	if (!ar.started) {
+		cleanup_out();
+		return ar.reply;
+	}
+	return ar.deferred;
 }
 
 const methods = {
@@ -924,6 +1005,14 @@ const methods = {
 				let cnt = cfg.mock_counters || {};
 				let acc_sum = format_access_summary(pre_access, cached_nftset, uci_cfg);
 				return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_rel_type, slot_ch, cnt, active_target, pre_composer, acc_sum, cache_info, net_info);
+			}
+
+			// Steady-state fast-path: bypass rpc_worker.uc when only nft counters need refreshing.
+			if (need_nft && !need_ver && !need_nftset && !need_access && !need_composer) {
+				let acc_sum = format_access_summary(pre_access, cached_nftset, uci_cfg);
+				return run_nft_counters_fast(req, cfg, (cnt) => {
+					return build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, core_ver, core_rel_type, slot_ch, cnt, active_target, pre_composer, acc_sum, cache_info, net_info);
+				});
 			}
 
 			return dispatch_async_read(req, cfg, 'status_probe', {
@@ -1608,8 +1697,6 @@ const methods = {
 		args: {},
 		call: function(req) {
 			let cfg = get_cfg();
-			if (type(cfg.mock_core_info) == 'function')
-				return cfg.mock_core_info(cfg);
 
 			return dispatch_async_read(req, cfg, 'core_info', {
 				opts: build_worker_opts(cfg)
@@ -1626,9 +1713,6 @@ const methods = {
 			let raw_ch = (type(req.args?.channel) == 'string') ? lc(trim(req.args.channel)) : '';
 			if (length(raw_ch) > 0 && raw_ch != 'stable' && raw_ch != 'prerelease' && raw_ch != 'all')
 				return fail(common.ERR_INVALID_ARG, 'channel must be "stable", "prerelease", or "all"');
-
-			if (type(cfg.mock_core_check) == 'function')
-				return cfg.mock_core_check(cfg, raw_ch);
 
 			let wopts = build_worker_opts(cfg);
 			if (length(raw_ch) > 0)

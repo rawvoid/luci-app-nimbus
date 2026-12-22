@@ -1134,50 +1134,12 @@ function extract_source_nodes(doc, source_cfg, existing_tags_map) {
 	};
 }
 
-function get_ordered_sections(uci_cfg, sec_type) {
-	let out = [];
-	if (type(uci_cfg) != 'object')
-		return out;
-
-	for (let k, sec in uci_cfg) {
-		if (type(sec) != 'object' || sec['.type'] != sec_type)
-			continue;
-		let raw_idx = sec['.index'];
-		let ord = (type(raw_idx) == 'int') ? raw_idx : 999999;
-		if (type(raw_idx) == 'string' && match(trim(raw_idx), /^[0-9]+$/)) {
-			let n = int(trim(raw_idx), 10);
-			if (!common.isnan(n))
-				ord = n;
-		}
-		push(out, {
-			id: sec['.name'] || k,
-			section: sec,
-			_order: ord
-		});
-	}
-
-	sort(out, (a, b) => {
-		if (a._order != b._order)
-			return a._order - b._order;
-		if (a.id < b.id)
-			return -1;
-		if (a.id > b.id)
-			return 1;
-		return 0;
-	});
-
-	let clean = [];
-	for (let item in out)
-		push(clean, { id: item.id, section: item.section });
-	return clean;
-}
-
 function get_ordered_profiles(uci_cfg) {
-	return get_ordered_sections(uci_cfg, 'profile');
+	return common.collect_ordered_sections(uci_cfg, 'profile');
 }
 
 function get_ordered_composers(uci_cfg) {
-	return get_ordered_sections(uci_cfg, 'composer');
+	return common.collect_ordered_sections(uci_cfg, 'composer');
 }
 
 function resolve_composer_path(uci_cfg, composer_id, composers_dir) {
@@ -2310,16 +2272,7 @@ function list_composers(uci_cfg, opts) {
 }
 
 function find_composer_by_filename(uci_cfg, filename, skip_id) {
-	for (let k, sec in (uci_cfg || {})) {
-		if (type(sec) != 'object' || sec['.type'] != 'composer')
-			continue;
-		let id = sec['.name'] || k;
-		if (skip_id && id == skip_id)
-			continue;
-		if (sec.filename == filename)
-			return { id: id, section: sec };
-	}
-	return null;
+	return common.find_section_by_filename(uci_cfg, 'composer', filename, skip_id);
 }
 
 function generate_api_secret() {

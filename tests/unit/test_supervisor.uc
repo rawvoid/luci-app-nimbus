@@ -597,6 +597,8 @@ let held_lock = common.acquire_lock(0, lock_file);
 check(held_lock != null, 'acquire lock for reload contention test');
 check(run_sup_cmd('--prepare-reload', { NIMBUS_LOCK_TIMEOUT_MS: '40', NIMBUS_GROUP_FILE: grp_without_nimbus }) == 11,
 	'--prepare-reload returns exit code 11 (E_LOCKED) on lock contention without triggering fail handler');
+check(run_sup_cmd('--prepare-start', { NIMBUS_LOCK_TIMEOUT_MS: '40', NIMBUS_GROUP_FILE: grp_without_nimbus }) == 11,
+	'--prepare-start returns exit code 11 (E_LOCKED) on lock contention');
 check(state_store.read(state_file)?.state == 'running',
 	'lock contention preserves healthy running state');
 common.release_lock(held_lock);
@@ -1291,6 +1293,10 @@ check(c_restart_preserve.rc == 1 &&
 	'init.d restart rc=13 preserves healthy running daemon (no stop_daemon_only) and returns 1');
 
 let c_reload_preserve = run_init_case('reload_service', { prep_rc: '13' });
+let c_start_locked = run_init_case('start_service', { prep_rc: '11' });
+check(c_start_locked.rc == 11 &&
+	c_start_locked.trace == 'ucode:--prepare-start',
+	'init.d start_service exits directly with rc=11 on --prepare-start lock contention (no procd_close_service empty set)');
 check(c_reload_preserve.rc == 1 &&
 	c_reload_preserve.trace == 'ucode:--prepare-reload\npost_prepared=0',
 	'init.d reload_service rc=13 preserves healthy running daemon (no stop_daemon_only) and returns 1');

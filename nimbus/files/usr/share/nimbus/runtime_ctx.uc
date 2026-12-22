@@ -28,6 +28,7 @@ const WORKER_COPY_KEYS = [
 	'curl_bin',
 	'openwrt_arch',
 	'openwrt_release_path',
+	'upload_bin_path',
 	'release_json',
 	'stable_release_json',
 	'prerelease_release_json',
@@ -46,15 +47,14 @@ const WORKER_RENAME_KEYS = [
 	[ 'local_lists_dir', 'local_dir' ],
 	[ 'cache_lists_dir', 'cache_dir' ],
 	[ 'core_task_file', 'task_file' ],
-	[ 'core_work_dir', 'work_dir' ],
-	[ 'upload_bin_path', 'upload_path' ]
+	[ 'core_work_dir', 'work_dir' ]
 ];
 
 const WORKER_TRUE_FLAG_KEYS = [
-	[ 'skip_dns_reload', 'skip_dns_reload' ],
-	[ 'skip_dns_test', 'skip_dns_test' ],
-	[ 'skip_reload', 'skip_reload' ],
-	[ 'disable_ubus', 'skip_ubus' ]
+	'skip_dns_reload',
+	'skip_dns_test',
+	'skip_reload',
+	'skip_ubus'
 ];
 
 const CHILD_ENV_MAP = [
@@ -153,7 +153,7 @@ function from_env(overrides) {
 		upload_bin_path: ov.upload_bin_path ?? getenv('NIMBUS_UPLOAD_BIN_PATH') ?? common.UPLOAD_BIN_PATH,
 		crontab_file: ov.crontab_file ?? getenv('NIMBUS_CRONTAB_FILE') ?? common.CRONTABS_ROOT,
 		check_dir: ov.check_dir ?? getenv('NIMBUS_CHECK_DIR') ?? common.CHECK_DIR,
-		core_work_dir: ov.core_work_dir ?? getenv('NIMBUS_CORE_WORK_DIR') ?? '/tmp/nimbus-core-dl',
+		core_work_dir: ov.core_work_dir ?? getenv('NIMBUS_CORE_WORK_DIR') ?? null,
 		init_script: ov.init_script ?? getenv('NIMBUS_INIT_SCRIPT') ?? '/etc/init.d/nimbus',
 		cron_init: ov.cron_init ?? getenv('NIMBUS_CRON_INIT') ?? '/etc/init.d/cron',
 		nft_bin: ov.nft_bin ?? getenv('NFT_BIN') ?? '/usr/sbin/nft',
@@ -188,10 +188,8 @@ function from_env(overrides) {
 			? (ov.skip_cron_sync === true)
 			: (getenv('NIMBUS_SKIP_CRON_SYNC') == '1' ||
 				(getenv('NIMBUS_SKIP_CRON_SYNC') != '0' && !ov.crontab_file && !getenv('NIMBUS_CRONTAB_FILE') && skip_routes)),
-		disable_ubus: (ov.disable_ubus === true),
+		skip_ubus: (ov.skip_ubus === true),
 		mock_counters: ov.mock_counters ?? null,
-		mock_core_info: ov.mock_core_info ?? null,
-		mock_core_check: ov.mock_core_check ?? null,
 		resolv_auto_path: ov.resolv_auto_path ?? getenv('NIMBUS_RESOLV_AUTO_PATH') ?? null,
 		ubus_dump_file: ov.ubus_dump_file ?? getenv('NIMBUS_UBUS_DUMP_FILE') ?? null,
 		ubus_dump: ov.ubus_dump ?? null,
@@ -211,9 +209,9 @@ function to_worker_opts(ctx) {
 		if (ctx[pair[0]] != null && ctx[pair[0]] !== '')
 			opts[pair[1]] = ctx[pair[0]];
 	}
-	for (let pair in WORKER_TRUE_FLAG_KEYS) {
-		if (ctx[pair[0]] === true)
-			opts[pair[1]] = true;
+	for (let k in WORKER_TRUE_FLAG_KEYS) {
+		if (ctx[k] === true)
+			opts[k] = true;
 	}
 	return opts;
 }

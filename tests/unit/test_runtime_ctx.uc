@@ -26,7 +26,7 @@ let custom_ctx = rctx.from_env({
 	core_work_dir: '/tmp/nb-core-work',
 	upload_bin_path: '/tmp/nb-up.bin',
 	skip_dns_reload: true,
-	disable_ubus: true,
+	skip_ubus: true,
 	list_sets_file: '/tmp/nb-run/list_sets.nft',
 	crontab_file: '/tmp/nb-cron'
 });
@@ -47,8 +47,10 @@ check(wopts.list_sets_file == '/tmp/nb-run/list_sets.nft' && !exists(wopts, 'lis
 	'to_worker_opts passes canonical list_sets_file without list_sets_path alias');
 check(wopts.local_dir == '/tmp/nb-lists/local' && wopts.cache_dir == '/tmp/nb-lists/cache' &&
 	wopts.task_file == '/tmp/nb-run/task.json' && wopts.work_dir == '/tmp/nb-core-work' &&
-	wopts.upload_path == '/tmp/nb-up.bin' && wopts.skip_ubus === true && wopts.skip_dns_reload === true,
+	wopts.upload_bin_path == '/tmp/nb-up.bin' && wopts.skip_ubus === true && wopts.skip_dns_reload === true,
 	'to_worker_opts applies all renamed keys and true-only flags');
+check(rctx.from_env({}).core_work_dir === null,
+	'from_env defaults core_work_dir to null so install_core allocates a unique work directory');
 
 // 4. to_child_env exports canonical env vars
 let cenv = rctx.to_child_env(custom_ctx);

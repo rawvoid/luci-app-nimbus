@@ -130,7 +130,7 @@ let rpc_cfg = {
 	skip_nft: true,
 	skip_cron_reload: true,
 	skip_reload: true,
-	disable_ubus: true,
+	skip_ubus: true,
 	bin_path: singbox_bin
 };
 
@@ -955,6 +955,18 @@ check(st_probe_fail.ok === true &&
 	!exists(st_probe_fail.counters, 'ok') &&
 	!exists(st_probe_fail.counters, 'error'),
 	'status degrades cleanly to zeroed counters without leaking error fields when nft get_counters fails');
+
+// Steady-state status with warm caches MUST bypass rpc_worker.uc (direct nft fast-path)
+let saved_ucode_fast = rpc_cfg.ucode_bin;
+rpc_cfg.nft_bin = mock_nft_bin;
+rpc_cfg.ucode_bin = '/nonexistent/ucode-must-not-run';
+let st_fast = call_rpc('status', {});
+rpc_cfg.ucode_bin = saved_ucode_fast;
+check(st_fast.ok === true &&
+	st_fast.counters.tcp_connections == 77 &&
+	st_fast.counters.udp_packets == 11 &&
+	st_fast.core.version == '1.14.4',
+	'steady-state status bypasses rpc_worker.uc via direct nft fast-path when only counters are needed');
 rpc_cfg.nft_bin = mock_nft_bin;
 
 // Test profile_meta_save edit existing + disable auto_update removes cron
@@ -2470,5 +2482,84 @@ let ps_big = call_rpc('profile_save', { filename: 'too_big.json', from_upload: t
 rpc_cfg.upload_profile_path = saved_up_prof;
 check(ps_big.ok === false && ps_big.code == common.ERR_INVALID_ARG && fs.stat(big_up_path) == null,
 	'profile_save rejects oversized uploaded file (>10 MiB) and removes temp upload');
+
+// (h) rpc_worker.uc ALLOWED_MODS entries must all load cleanly via loadstring
+let worker_src = fs.readfile(repo_root + '/nimbus/files/usr/share/nimbus/rpc_worker.uc') || '';
+let am_start = index(worker_src, 'const ALLOWED_MODS = {');
+let am_end = (am_start >= 0) ? index(worker_src, '};', am_start) : -1;
+check(am_start >= 0 && am_end > am_start, 'rpc_worker.uc declares ALLOWED_MODS');
+let allowed_mods = [];
+for (let line in split(substr(worker_src, am_start, am_end - am_start), '\n')) {
+	let mm = match(trim(line), /^([a-z0-9_]+)[ \t]*:[ \t]*true/);
+	if (mm)
+		push(allowed_mods, mm[1]);
+}
+check(length(allowed_mods) == 8, 'rpc_worker.uc ALLOWED_MODS lists all 8 lazy-loaded modules');
+for (let mname in allowed_mods) {
+	let mod_obj = loadstring(sprintf("import * as m from '%s'; return m;", mname))();
+	check(type(mod_obj) == 'object', sprintf('rpc_worker ALLOWED_MODS module "%s" loads cleanly', mname));
+}
+
+// (i) Kernel core_install.lock governs concurrency even when core_task.json is >120s old;
+// downloading allows non-core writes while installing blocks them, and releasing lock unlocks immediately.
+let core_lock_rpc = run_dir + '/core_install.lock';
+let rpc_cl_fh = common.acquire_lock(0, core_lock_rpc);
+check(rpc_cl_fh != null, 'acquire core_install.lock for RPC lock semantics test');
+common.write_json_atomic(core_task_file, {
+	state: 'downloading',
+	progress: 40,
+	message: 'slow download',
+	updated_at: time() - 300
+}, 0600);
+check(common.atomic_write(upload_bin_path, 'mockpayload', 0600), 'stage upload for stale-ts lock test');
+let ci_held = call_rpc('core_install', { source: 'upload' });
+let cs_held = call_rpc('core_switch', { bin_path: installed_target });
+let lc_during_dl = call_rpc('log_clear', {});
+check(ci_held.ok === false && ci_held.code == common.ERR_LOCKED &&
+	cs_held.ok === false && cs_held.code == common.ERR_LOCKED &&
+	lc_during_dl.ok === true,
+	'held core_install.lock blocks core_install/core_switch past 120s while allowing non-core writes during downloading');
+common.write_json_atomic(core_task_file, {
+	state: 'installing',
+	progress: 85,
+	message: 'replacing binary',
+	updated_at: time() - 300
+}, 0600);
+let lc_during_inst = call_rpc('log_clear', {});
+check(lc_during_inst.ok === false && lc_during_inst.code == common.ERR_LOCKED,
+	'held core_install.lock blocks non-core writes during installing state even past 120s');
+common.release_lock(rpc_cl_fh);
+let lc_after_rel = call_rpc('log_clear', {});
+check(lc_after_rel.ok === true,
+	'releasing core_install.lock immediately unlocks non-core writes');
+fs.unlink(upload_bin_path);
+common.write_json_atomic(core_task_file, { state: 'idle', progress: 0 }, 0600);
+
+// (j) dnsmasq_cap.json is stored separately from access_cache.json
+let cap_path = run_dir + '/dnsmasq_cap.json';
+let acc_cache_path = run_dir + '/access_cache.json';
+let mock_dm_bin = work_dir + '/mock-dnsmasq-cap.sh';
+common.atomic_write(mock_dm_bin, '#!/bin/sh\nif [ "$1" = "--version" ]; then\n\techo "Dnsmasq version 2.91"\n\techo "Compile time options: IPv6 GNU-getopt nftset"\nfi\nexit 0\n', 0755);
+call_rpc('access_status', {});
+let acc_before_raw = fs.readfile(acc_cache_path);
+let acc_before_obj = common.read_json(acc_cache_path);
+fs.unlink(cap_path);
+let saved_dm_override = rpc_cfg.dnsmasq_has_nftset;
+let saved_dm_bin = rpc_cfg.dnsmasq_bin;
+rpc_cfg.dnsmasq_has_nftset = null;
+rpc_cfg.dnsmasq_bin = mock_dm_bin;
+let st_cap = call_rpc('status', {});
+rpc_cfg.dnsmasq_has_nftset = saved_dm_override;
+rpc_cfg.dnsmasq_bin = saved_dm_bin;
+let cap_data = common.read_json(cap_path);
+let acc_after_raw = fs.readfile(acc_cache_path);
+check(st_cap.ok === true &&
+	cap_data?.dnsmasq_nftset === true &&
+	type(cap_data?.dnsmasq_sig) == 'string' &&
+	type(acc_before_obj) == 'object' &&
+	!exists(acc_before_obj, 'dnsmasq_sig') &&
+	!exists(acc_before_obj, 'dnsmasq_nftset') &&
+	acc_after_raw == acc_before_raw,
+	'dnsmasq capability cache is persisted to dnsmasq_cap.json without touching access_cache.json');
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

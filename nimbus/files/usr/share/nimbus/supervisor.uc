@@ -707,7 +707,7 @@ function cmd_prepare_start(paths, mode) {
 	let lock_fh = common.acquire_lock(lock_ms, paths.lock_file);
 	if (!lock_fh) {
 		common.log_msg('error', 'failed to acquire lock for service preparation', paths.log_file);
-		return is_live_transition ? common.EXIT_LOCKED : 1;
+		return common.EXIT_LOCKED;
 	}
 
 	let uci_cfg = common.uci_get_all('nimbus', paths.uci_confdir, paths.uci_savedir);

@@ -16,7 +16,9 @@ const WAN_SETS_NFT_FILE = '/var/run/nimbus/wan_sets.nft';
 const ROUTE_STATE_FILE = '/var/run/nimbus/route_state.json';
 const SYSCTL_BACKUP_FILE = '/var/run/nimbus/sysctl_backup.json';
 const ACCESS_CACHE_FILE = '/var/run/nimbus/access_cache.json';
+const DNSMASQ_CAP_FILE = '/var/run/nimbus/dnsmasq_cap.json';
 const CORE_TASK_FILE = '/var/run/nimbus/core_task.json';
+const CORE_INSTALL_LOCK_FILE = '/var/run/nimbus/core_install.lock';
 const RUNTIME_CACHE_FILE = '/var/run/nimbus/cache.db';
 
 // Persistent paths (/etc/nimbus)
@@ -76,6 +78,7 @@ const ERR_VALIDATE_FAILED = 'E_VALIDATE_FAILED';
 const ERR_LOCKED = 'E_LOCKED';
 const ERR_NETWORK = 'E_NETWORK';
 const ERR_DISK_SPACE = 'E_DISK_SPACE';
+// Internal config_builder -> supervisor sentinel (converted to EXIT_WAIT_UPSTREAM / waiting state; not in public RPC contract).
 const ERR_WAIT_UPSTREAM = 'E_WAIT_UPSTREAM';
 const ERR_INTERNAL = 'E_INTERNAL';
 
@@ -499,26 +502,50 @@ function collect_ordered_sections(uci_cfg, sec_type) {
 	for (let k, sec in uci_cfg) {
 		if (type(sec) != 'object' || sec['.type'] != sec_type)
 			continue;
+		let raw_idx = sec['.index'];
+		let idx = (type(raw_idx) == 'int') ? raw_idx : null;
+		if (idx == null && type(raw_idx) == 'string' && match(trim(raw_idx), RE_DIGITS)) {
+			let n = int(trim(raw_idx), 10);
+			if (!isnan(n))
+				idx = n;
+		}
 		push(items, {
 			seq: length(items),
+			idx: idx,
 			id: sec['.name'] || k,
 			section: sec
 		});
 	}
 
 	sort(items, (a, b) => {
-		let ai = (type(a.section['.index']) == 'int') ? a.section['.index'] : null;
-		let bi = (type(b.section['.index']) == 'int') ? b.section['.index'] : null;
-		if (ai != null && bi != null)
-			return (ai != bi) ? (ai - bi) : (a.seq - b.seq);
-		if (ai != null)
+		if (a.idx != null && b.idx != null)
+			return (a.idx != b.idx) ? (a.idx - b.idx) : (a.seq - b.seq);
+		if (a.idx != null)
 			return -1;
-		if (bi != null)
+		if (b.idx != null)
 			return 1;
 		return a.seq - b.seq;
 	});
 
-	return items;
+	let clean = [];
+	for (let item in items)
+		push(clean, { id: item.id, section: item.section });
+	return clean;
+}
+
+function find_section_by_filename(uci_cfg, sec_type, filename, skip_id, filter_fn) {
+	for (let k, sec in (uci_cfg || {})) {
+		if (type(sec) != 'object' || sec['.type'] != sec_type)
+			continue;
+		if (type(filter_fn) == 'function' && !filter_fn(sec))
+			continue;
+		let id = sec['.name'] || k;
+		if (skip_id && id == skip_id)
+			continue;
+		if (sec.filename == filename)
+			return { id: id, section: sec };
+	}
+	return null;
 }
 
 function split_tokens(val) {
@@ -1616,7 +1643,9 @@ export {
 	ROUTE_STATE_FILE,
 	SYSCTL_BACKUP_FILE,
 	ACCESS_CACHE_FILE,
+	DNSMASQ_CAP_FILE,
 	CORE_TASK_FILE,
+	CORE_INSTALL_LOCK_FILE,
 	RUNTIME_CACHE_FILE,
 	LOG_FILE,
 	COMPOSERS_DIR,
@@ -1683,6 +1712,7 @@ export {
 	to_nonneg_int,
 	remove_tree,
 	next_tmp_path,
+	create_secure_tmp_file,
 	ensure_dir,
 	write_new_file,
 	atomic_write,
@@ -1704,6 +1734,7 @@ export {
 	make_unique_section_id,
 	uci_commit,
 	collect_ordered_sections,
+	find_section_by_filename,
 	split_tokens,
 	is_valid_domain_name,
 	normalize_domain_token,

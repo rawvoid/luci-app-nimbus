@@ -189,7 +189,7 @@
 | `/etc/nimbus/bin/` | Flash（可自定义外挂盘或 `/tmp`） | `sing-box` 二进制文件 | 仅在用户安装/升级内核时写入；操作前执行三阶段真实体积空间检查 |
 | `/etc/nimbus/dns_backup.json` | Flash | `dnsmasq` 接管前原始 UCI 快照 | 首次接管写入，还原后删除 |
 | `/etc/nimbus/cache.db` | Flash | `sing-box` 缓存持久化快照（保留选中节点、规则集与兼容缓存状态，权限 `0600`） | 正常停机（仅原处于 `running` 态）、关机、重启（及重载转等待/失败态停旧进程）后校验非显式绝对路径、内容 `SHA256` 变更且剩余空间充足（预留 512 KiB）时原子回写，停服回写成功后清理内存副本；启动时按需还原至 `/var/run/nimbus/cache.db` |
-| `/var/run/nimbus/` | **RAM (`tmpfs`)** | `sing-box -D /var/run/nimbus` 工作目录（承接相对路径 `cache.db` 与 `dashboard/`）、`config.json`（`0600`）、`state.json`（`0600`，不含明文密钥）、`access_cache.json`（`0600`，访问控制统计与列表源缓存摘要）、`sing-box.pid`、`*.nft`、`core_task.json`、`nimbus.lock` | 全部驻留内存；`config_builder.uc` 将开启 `experimental.cache_file.enabled` 且非绝对路径的配置规范化为 `"path": "cache.db"`，用户显式绝对路径原样保留 |
+| `/var/run/nimbus/` | **RAM (`tmpfs`)** | `sing-box -D /var/run/nimbus` 工作目录（承接相对路径 `cache.db` 与 `dashboard/`）、`config.json`（`0600`）、`state.json`（`0600`，不含明文密钥）、`access_cache.json`（`0600`，访问控制统计与列表源缓存摘要）、`dnsmasq_cap.json`（`0600`，独立 `dnsmasq` `nftset` 能力探测缓存）、`sing-box.pid`、`*.nft`、`core_task.json`、`core_install.lock`、`nimbus.lock` | 全部驻留内存；`config_builder.uc` 将开启 `experimental.cache_file.enabled` 且非绝对路径的配置规范化为 `"path": "cache.db"`，用户显式绝对路径原样保留 |
 | `/var/log/nimbus.log` | **RAM (`tmpfs`)** | 独立运行日志（默认级别 `warn`） | `sing-box` 原生 `O_APPEND` 写入；`supervisor.uc` 定时器实施滞回截断（超过 512KB 时就地截断保留尾部 256KB） |
 
 **固件升级保留（`sysupgrade`）**：`/lib/upgrade/keep.d/nimbus` 注册 `/etc/config/nimbus`、`/etc/nimbus/composers/`、`/etc/nimbus/profiles/`、`/etc/nimbus/lists/`、`/etc/nimbus/dns_backup.json` 与 `/etc/nimbus/cache.db`；不包含 `/etc/nimbus/bin/` 下的大体积内核二进制。

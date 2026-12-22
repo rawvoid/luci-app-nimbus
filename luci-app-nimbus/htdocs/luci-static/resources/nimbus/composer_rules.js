@@ -5,6 +5,124 @@
 'require nimbus.composer_snippets as snippets';
 'require nimbus.composer_model as model';
 
+function renderRuleMatchSummary(draft, rule) {
+	var summary = snippets.summarizeRule(rule);
+	var refs = snippets.extractRuleSetRefs(rule && rule.config);
+	if (refs.length === 0)
+		return summary;
+
+	var definedTags = model.getRuleSetTags(draft);
+	var missing = refs.filter(function(tag) {
+		return definedTags.indexOf(tag) < 0;
+	});
+	if (missing.length === 0)
+		return summary;
+
+	return [
+		E('span', {}, summary),
+		E('br'),
+		E('small', {}, E('em', {}, _('Missing rule set: %s').format(missing.join(', '))))
+	];
+}
+
+function renderRuleTableSection(ctx, cfg) {
+	var draft = ctx.getDraft();
+	var list = cfg.list;
+
+	function openModal(editIndex) {
+		ctx.modals.openRuleItemModal({
+			scope: cfg.scope,
+			addTitle: cfg.addTitle,
+			editTitle: cfg.editTitle,
+			idPrefix: cfg.idPrefix,
+			list: list,
+			editIndex: editIndex,
+			targetKey: cfg.targetKey,
+			targetLabel: cfg.targetLabel,
+			targetPlaceholder: cfg.targetPlaceholder,
+			actionSuggestions: cfg.actionSuggestions,
+			targetSuggestions: cfg.getTargetSuggestions(),
+			snippets: cfg.snippets
+		});
+	}
+
+	var createBar = E('div', { 'class': 'cbi-section-create' }, [
+		E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button cbi-button-add',
+			'click': function() { openModal(null); }
+		}, cfg.addTitle)
+	]);
+
+	var headRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
+		E('th', { 'class': 'th' }, _('Order')),
+		E('th', { 'class': 'th' }, _('Enabled')),
+		E('th', { 'class': 'th' }, _('Action')),
+		E('th', { 'class': 'th' }, cfg.targetLabel),
+		E('th', { 'class': 'th' }, _('Match Summary')),
+		E('th', { 'class': 'th' }, _('Remark')),
+		E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
+	]);
+	var rows = [];
+
+	if (list.length === 0) {
+		rows.push(E('tr', { 'class': 'tr placeholder' }, [
+			E('td', { 'class': 'td center', 'colspan': '7' }, E('em', {}, cfg.emptyText))
+		]));
+	} else {
+		list.forEach(function(r, idx) {
+			var cbId = 'nimbus-' + cfg.idPrefix + '-en-' + idx;
+			var enCb = E('input', {
+				'id': cbId,
+				'type': 'checkbox',
+				'checked': r.enabled !== false ? 'checked' : null,
+				'change': function() {
+					r.enabled = enCb.checked;
+					ctx.markDirty();
+				}
+			});
+			var targetVal = r[cfg.targetKey];
+
+			rows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
+				ctx.renderOrderCell(list, idx),
+				E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
+				E('td', { 'class': 'td', 'data-title': _('Action') }, r.action || '-'),
+				E('td', { 'class': 'td', 'data-title': cfg.targetLabel }, targetVal ? E('code', {}, targetVal) : '-'),
+				E('td', { 'class': 'td', 'data-title': _('Match Summary') }, renderRuleMatchSummary(draft, r)),
+				E('td', { 'class': 'td', 'data-title': _('Remark') }, r.remark || '-'),
+				E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-edit',
+						'click': function() { openModal(idx); }
+					}, _('Edit')),
+					' ',
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-negative',
+						'click': function() {
+							ctx.confirmDeleteRow(cfg.deleteTitle, r.remark || r.action || r.id, function() {
+								list.splice(idx, 1);
+								ctx.markDirty();
+							});
+						}
+					}, _('Delete'))
+				]))
+			]));
+		});
+	}
+
+	return E('div', { 'class': 'cbi-section cbi-tblsection' }, [
+		E('h4', {}, cfg.title),
+		E('div', { 'class': 'cbi-section-descr' }, cfg.descr),
+		E('table', { 'class': 'table cbi-section-table' }, [
+			E('thead', { 'class': 'thead cbi-section-thead' }, [ headRow ]),
+			E('tbody', { 'class': 'tbody cbi-section-tbody' }, rows)
+		]),
+		createBar
+	]);
+}
+
 function renderDnsTab(ctx) {
 	var draft = ctx.getDraft();
 	var upstreamDns = ctx.getUpstreamDns();
@@ -163,101 +281,6 @@ function renderDnsTab(ctx) {
 	}
 
 	// Section B: DNS Rules
-	var drCreateBar = E('div', { 'class': 'cbi-section-create' }, [
-		E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button cbi-button-add',
-			'click': function() {
-				ctx.modals.openRuleItemModal({
-					scope: 'dns',
-					addTitle: _('Add DNS Rule'),
-					editTitle: _('Edit DNS Rule'),
-					idPrefix: 'dr',
-					list: draft.dns.rules,
-					editIndex: null,
-					targetKey: 'server',
-					targetLabel: _('Target Server'),
-					targetPlaceholder: _('Select or enter DNS server tag'),
-					actionSuggestions: snippets.DNS_RULE_ACTIONS,
-					targetSuggestions: model.getKnownDnsTags(draft),
-					snippets: snippets.DNS_RULE_SNIPPETS
-				});
-			}
-		}, _('Add DNS Rule'))
-	]);
-
-	var drHeadRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
-		E('th', { 'class': 'th' }, _('Order')),
-		E('th', { 'class': 'th' }, _('Enabled')),
-		E('th', { 'class': 'th' }, _('Action')),
-		E('th', { 'class': 'th' }, _('Target Server')),
-		E('th', { 'class': 'th' }, _('Match Summary')),
-		E('th', { 'class': 'th' }, _('Remark')),
-		E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
-	]);
-	var drRows = [];
-
-	if (draft.dns.rules.length === 0) {
-		drRows.push(E('tr', { 'class': 'tr placeholder' }, [
-			E('td', { 'class': 'td center', 'colspan': '7' }, E('em', {}, _('No DNS rules defined.')))
-		]));
-	} else {
-		draft.dns.rules.forEach(function(r, idx) {
-			var cbId = 'nimbus-dr-en-' + idx;
-			var enCb = E('input', {
-				'id': cbId,
-				'type': 'checkbox',
-				'checked': r.enabled !== false ? 'checked' : null,
-				'change': function() {
-					r.enabled = enCb.checked;
-					ctx.markDirty();
-				}
-			});
-
-			drRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-				ctx.renderOrderCell(draft.dns.rules, idx),
-				E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
-				E('td', { 'class': 'td', 'data-title': _('Action') }, r.action || '-'),
-				E('td', { 'class': 'td', 'data-title': _('Target Server') }, r.server ? E('code', {}, r.server) : '-'),
-				E('td', { 'class': 'td', 'data-title': _('Match Summary') }, model.renderRuleMatchSummary(draft, r)),
-				E('td', { 'class': 'td', 'data-title': _('Remark') }, r.remark || '-'),
-				E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-edit',
-						'click': function() {
-							ctx.modals.openRuleItemModal({
-								scope: 'dns',
-								addTitle: _('Add DNS Rule'),
-								editTitle: _('Edit DNS Rule'),
-								idPrefix: 'dr',
-								list: draft.dns.rules,
-								editIndex: idx,
-								targetKey: 'server',
-								targetLabel: _('Target Server'),
-								targetPlaceholder: _('Select or enter DNS server tag'),
-								actionSuggestions: snippets.DNS_RULE_ACTIONS,
-								targetSuggestions: model.getKnownDnsTags(draft),
-								snippets: snippets.DNS_RULE_SNIPPETS
-							});
-						}
-					}, _('Edit')),
-					' ',
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-negative',
-						'click': function() {
-							ctx.confirmDeleteRow(_('Delete DNS Rule'), r.remark || r.action || r.id, function() {
-								draft.dns.rules.splice(idx, 1);
-								ctx.markDirty();
-							});
-						}
-					}, _('Delete'))
-				]))
-			]));
-		});
-	}
-
 	dom.content(ctx.getTabPanel(), [
 		E('div', { 'class': 'cbi-section' }, [
 			E('h4', {}, _('DNS Settings')),
@@ -273,16 +296,23 @@ function renderDnsTab(ctx) {
 			]),
 			srvCreateBar
 		]),
-		E('div', { 'class': 'cbi-section cbi-tblsection' }, [
-			E('h4', {}, _('DNS Rules')),
-			E('div', { 'class': 'cbi-section-descr' },
-				_('Evaluated top-to-bottom (First-Match Wins) to route domain queries to a target DNS server or action.')),
-			E('table', { 'class': 'table cbi-section-table' }, [
-				E('thead', { 'class': 'thead cbi-section-thead' }, [ drHeadRow ]),
-				E('tbody', { 'class': 'tbody cbi-section-tbody' }, drRows)
-			]),
-			drCreateBar
-		])
+		renderRuleTableSection(ctx, {
+			title: _('DNS Rules'),
+			descr: _('Evaluated top-to-bottom (First-Match Wins) to route domain queries to a target DNS server or action.'),
+			list: draft.dns.rules,
+			scope: 'dns',
+			idPrefix: 'dr',
+			addTitle: _('Add DNS Rule'),
+			editTitle: _('Edit DNS Rule'),
+			deleteTitle: _('Delete DNS Rule'),
+			emptyText: _('No DNS rules defined.'),
+			targetKey: 'server',
+			targetLabel: _('Target Server'),
+			targetPlaceholder: _('Select or enter DNS server tag'),
+			actionSuggestions: snippets.DNS_RULE_ACTIONS,
+			getTargetSuggestions: function() { return model.getKnownDnsTags(draft); },
+			snippets: snippets.DNS_RULE_SNIPPETS
+		})
 	]);
 }
 
@@ -331,117 +361,28 @@ function renderRouteTab(ctx) {
 		])
 	]);
 
-	// Section A: Route Rules
-	var rrCreateBar = E('div', { 'class': 'cbi-section-create' }, [
-		E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button cbi-button-add',
-			'click': function() {
-				ctx.modals.openRuleItemModal({
-					scope: 'route',
-					addTitle: _('Add Route Rule'),
-					editTitle: _('Edit Route Rule'),
-					idPrefix: 'rr',
-					list: draft.route.rules,
-					editIndex: null,
-					targetKey: 'outbound',
-					targetLabel: _('Target Outbound'),
-					targetPlaceholder: _('Select or enter outbound tag'),
-					actionSuggestions: snippets.ROUTE_RULE_ACTIONS,
-					targetSuggestions: model.getKnownOutboundTags(draft),
-					snippets: snippets.ROUTE_RULE_SNIPPETS
-				});
-			}
-		}, _('Add Route Rule'))
-	]);
-
-	var rrHeadRow = E('tr', { 'class': 'tr table-titles cbi-section-table-titles' }, [
-		E('th', { 'class': 'th' }, _('Order')),
-		E('th', { 'class': 'th' }, _('Enabled')),
-		E('th', { 'class': 'th' }, _('Action')),
-		E('th', { 'class': 'th' }, _('Target Outbound')),
-		E('th', { 'class': 'th' }, _('Match Summary')),
-		E('th', { 'class': 'th' }, _('Remark')),
-		E('th', { 'class': 'th right cbi-section-actions' }, _('Actions'))
-	]);
-	var rrRows = [];
-
-	if (draft.route.rules.length === 0) {
-		rrRows.push(E('tr', { 'class': 'tr placeholder' }, [
-			E('td', { 'class': 'td center', 'colspan': '7' }, E('em', {}, _('No route rules defined.')))
-		]));
-	} else {
-		draft.route.rules.forEach(function(r, idx) {
-			var cbId = 'nimbus-rr-en-' + idx;
-			var enCb = E('input', {
-				'id': cbId,
-				'type': 'checkbox',
-				'checked': r.enabled !== false ? 'checked' : null,
-				'change': function() {
-					r.enabled = enCb.checked;
-					ctx.markDirty();
-				}
-			});
-
-			rrRows.push(E('tr', { 'class': 'tr cbi-section-table-row' }, [
-				ctx.renderOrderCell(draft.route.rules, idx),
-				E('td', { 'class': 'td', 'data-title': _('Enabled') }, E('div', { 'class': 'cbi-checkbox' }, [ enCb, E('label', { 'for': cbId }) ])),
-				E('td', { 'class': 'td', 'data-title': _('Action') }, r.action || '-'),
-				E('td', { 'class': 'td', 'data-title': _('Target Outbound') }, r.outbound ? E('code', {}, r.outbound) : '-'),
-				E('td', { 'class': 'td', 'data-title': _('Match Summary') }, model.renderRuleMatchSummary(draft, r)),
-				E('td', { 'class': 'td', 'data-title': _('Remark') }, r.remark || '-'),
-				E('td', { 'class': 'td right cbi-section-actions' }, E('div', {}, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-edit',
-						'click': function() {
-							ctx.modals.openRuleItemModal({
-								scope: 'route',
-								addTitle: _('Add Route Rule'),
-								editTitle: _('Edit Route Rule'),
-								idPrefix: 'rr',
-								list: draft.route.rules,
-								editIndex: idx,
-								targetKey: 'outbound',
-								targetLabel: _('Target Outbound'),
-								targetPlaceholder: _('Select or enter outbound tag'),
-								actionSuggestions: snippets.ROUTE_RULE_ACTIONS,
-								targetSuggestions: model.getKnownOutboundTags(draft),
-								snippets: snippets.ROUTE_RULE_SNIPPETS
-							});
-						}
-					}, _('Edit')),
-					' ',
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button cbi-button-negative',
-						'click': function() {
-							ctx.confirmDeleteRow(_('Delete Route Rule'), r.remark || r.action || r.id, function() {
-								draft.route.rules.splice(idx, 1);
-								ctx.markDirty();
-							});
-						}
-					}, _('Delete'))
-				]))
-			]));
-		});
-	}
-
 	dom.content(ctx.getTabPanel(), [
 		E('div', { 'class': 'cbi-section' }, [
 			E('h4', {}, _('Route Settings')),
 			globalBar
 		]),
-		E('div', { 'class': 'cbi-section cbi-tblsection' }, [
-			E('h4', {}, _('Route Rules')),
-			E('div', { 'class': 'cbi-section-descr' },
-				_('Evaluated top-to-bottom (First-Match Wins) for protocol sniffing, DNS hijacking, rejection, or outbound routing.')),
-			E('table', { 'class': 'table cbi-section-table' }, [
-				E('thead', { 'class': 'thead cbi-section-thead' }, [ rrHeadRow ]),
-				E('tbody', { 'class': 'tbody cbi-section-tbody' }, rrRows)
-			]),
-			rrCreateBar
-		])
+		renderRuleTableSection(ctx, {
+			title: _('Route Rules'),
+			descr: _('Evaluated top-to-bottom (First-Match Wins) for protocol sniffing, DNS hijacking, rejection, or outbound routing.'),
+			list: draft.route.rules,
+			scope: 'route',
+			idPrefix: 'rr',
+			addTitle: _('Add Route Rule'),
+			editTitle: _('Edit Route Rule'),
+			deleteTitle: _('Delete Route Rule'),
+			emptyText: _('No route rules defined.'),
+			targetKey: 'outbound',
+			targetLabel: _('Target Outbound'),
+			targetPlaceholder: _('Select or enter outbound tag'),
+			actionSuggestions: snippets.ROUTE_RULE_ACTIONS,
+			getTargetSuggestions: function() { return model.getKnownOutboundTags(draft); },
+			snippets: snippets.ROUTE_RULE_SNIPPETS
+		})
 	]);
 }
 

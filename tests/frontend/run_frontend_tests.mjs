@@ -235,6 +235,19 @@ for (const file of viewFiles) {
 	});
 }
 
+// 1c. Verify dynamic L.require('nimbus.*') targets exist on disk.
+const dynamicRequireRe = /L\.require\(\s*['"](nimbus\.[A-Za-z0-9_]+)['"]\s*\)/g;
+for (const [ dir, files ] of [ [ NIMBUS_RES_DIR, nimbusFiles ], [ NIMBUS_VIEW_DIR, viewFiles ] ]) {
+	for (const file of files) {
+		const src = fs.readFileSync(path.join(dir, file), 'utf8');
+		let m;
+		while ((m = dynamicRequireRe.exec(src)) !== null) {
+			const targetFile = path.join(NIMBUS_RES_DIR, `${m[1].slice('nimbus.'.length)}.js`);
+			check(() => assert.ok(fs.existsSync(targetFile), `dynamic L.require('${m[1]}') missing in ${file}`));
+		}
+	}
+}
+
 const api = loaded['nimbus.api'];
 const uiHelpers = loaded['nimbus.ui_helpers'];
 const accessShared = loaded['nimbus.access_shared'];

@@ -7,6 +7,288 @@
 'require nimbus.composer_snippets as snippets';
 'require nimbus.composer_model as model';
 
+function createFormatJsonBtn(textarea, errBox, onError) {
+	return E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button cbi-button-neutral',
+		'click': function() {
+			var parsed = snippets.parseJsonObject(textarea.value);
+			if (!parsed.ok) {
+				if (typeof onError === 'function')
+					onError(parsed.error);
+				else if (errBox)
+					errBox.show(parsed.error);
+				return;
+			}
+			if (errBox)
+				errBox.hide();
+			textarea.value = snippets.prettyJson(parsed.value);
+		}
+	}, _('Format JSON'));
+}
+
+function buildSnippetTextarea(initialObj, snippetList, onApplySnippet, errBox, rows, textareaId, snippetSelectId) {
+	var taAttrs = {
+		'class': 'cbi-input-textarea',
+		'rows': String(rows || 10),
+		'spellcheck': 'false',
+		'style': 'width:100%;font-family:monospace;resize:vertical;'
+	};
+	if (textareaId)
+		taAttrs['id'] = textareaId;
+	var textarea = E('textarea', taAttrs, snippets.prettyJson(initialObj));
+
+	var snipAttrs = { 'class': 'cbi-input-select' };
+	if (snippetSelectId)
+		snipAttrs['id'] = snippetSelectId;
+	var snipSelect = E('select', snipAttrs, [
+		E('option', { 'value': '' }, _('-- Select Snippet --'))
+	].concat((snippetList || []).map(function(s) {
+		return E('option', { 'value': s.id }, s.label);
+	})));
+
+	var applyBtn = E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button cbi-button-action',
+		'click': function() {
+			var sid = snipSelect.value;
+			if (!sid)
+				return;
+			var found = null;
+			(snippetList || []).forEach(function(s) {
+				if (s.id === sid)
+					found = s;
+			});
+			if (!found)
+				return;
+			if (errBox)
+				errBox.hide();
+			if (onApplySnippet)
+				onApplySnippet(found, textarea);
+		}
+	}, _('Apply Snippet'));
+
+	var formatBtn = createFormatJsonBtn(textarea, errBox);
+	var quickFillRow = uiHelpers.cbiRow(
+		_('Quick Fill'),
+		E('div', {}, E('div', { 'class': 'control-group' }, [ snipSelect, applyBtn ])),
+		null,
+		snippetSelectId || null
+	);
+
+	return {
+		el: [ textarea, E('div', {}, formatBtn) ],
+		quickFillRow: quickFillRow,
+		textarea: textarea,
+		parse: function() {
+			return snippets.parseJsonObject(textarea.value);
+		}
+	};
+}
+
+function createModalTabs(tabDefs, initialId) {
+	var tabs = Array.isArray(tabDefs) ? tabDefs : [];
+	var activeId = initialId || (tabs[0] ? tabs[0].id : '');
+	var liMap = {};
+	var panelMap = {};
+
+	function applyActive(id) {
+		activeId = id;
+		tabs.forEach(function(t) {
+			var isAct = (t.id === activeId);
+			if (liMap[t.id])
+				liMap[t.id].className = isAct ? 'cbi-tab' : 'cbi-tab-disabled';
+			if (panelMap[t.id]) {
+				panelMap[t.id].setAttribute('data-tab-active', isAct ? 'true' : 'false');
+				panelMap[t.id].style.display = isAct ? '' : 'none';
+			}
+		});
+	}
+
+	var menuEl = E('ul', { 'class': 'cbi-tabmenu' }, tabs.map(function(t) {
+		var li = E('li', { 'class': 'cbi-tab-disabled', 'data-tab': t.id }, [
+			E('a', {
+				'href': '#',
+				'click': function(ev) {
+					ev.preventDefault();
+					applyActive(t.id);
+				}
+			}, t.label)
+		]);
+		liMap[t.id] = li;
+		return li;
+	}));
+
+	var containerEl = E('div', { 'class': 'cbi-section-node cbi-section-node-tabbed' }, tabs.map(function(t) {
+		var panel = E('div', {
+			'data-tab': t.id,
+			'data-tab-title': t.label,
+			'data-tab-active': 'false',
+			'style': 'display:none;'
+		}, t.content || []);
+		panelMap[t.id] = panel;
+		return panel;
+	}));
+
+	applyActive(activeId);
+
+	return {
+		menuEl: menuEl,
+		containerEl: containerEl,
+		setActive: function(id) {
+			if (panelMap[id])
+				applyActive(id);
+		}
+	};
+}
+
+function createGroupMemberPicker(cfg) {
+	var initialRefs = Array.isArray(cfg.initialRefs) ? cfg.initialRefs : [];
+	var isAllMode = initialRefs.indexOf('*') >= 0;
+	var invalidRefs = isAllMode ? [] : initialRefs.filter(function(ref) {
+		return ref && ref !== '*' && !Object.prototype.hasOwnProperty.call(cfg.choices, ref);
+	});
+	var initialSelectedIds = isAllMode ? [] : initialRefs.filter(function(ref) {
+		return ref && ref !== '*' && Object.prototype.hasOwnProperty.call(cfg.choices, ref);
+	});
+	var initialMode = isAllMode
+		? 'all'
+		: ((initialSelectedIds.length > 0 || invalidRefs.length > 0) ? 'selected' : 'none');
+
+	var modeSelect = E('select', { 'id': cfg.modeId, 'class': 'cbi-input-select' }, [
+		E('option', { 'value': 'all', 'selected': initialMode === 'all' ? 'selected' : null }, cfg.allLabel),
+		E('option', { 'value': 'selected', 'selected': initialMode === 'selected' ? 'selected' : null }, cfg.selectedLabel),
+		E('option', { 'value': 'none', 'selected': initialMode === 'none' ? 'selected' : null }, _('Do not include'))
+	]);
+
+	var dropdown = cfg.order.length > 0
+		? new ui.Dropdown(initialSelectedIds, cfg.choices, {
+			multiple: true,
+			create: false,
+			optional: true,
+			sort: cfg.order,
+			display_items: 4
+		})
+		: null;
+
+	var fieldChildren = [];
+	if (dropdown)
+		fieldChildren.push(dropdown.render());
+	else
+		fieldChildren.push(E('div', { 'class': 'cbi-value-description' }, cfg.emptyDescr));
+	if (invalidRefs.length > 0) {
+		fieldChildren.push(E('div', { 'class': 'cbi-value-description' },
+			cfg.formatInvalidWarning(invalidRefs)));
+	}
+
+	var modeRow = uiHelpers.cbiRow(cfg.modeTitle, modeSelect, cfg.modeDescr, cfg.modeId);
+	var selectedRow = uiHelpers.cbiRow(cfg.selectedTitle, fieldChildren, null, null);
+
+	function syncVisibility() {
+		selectedRow.style.display = (modeSelect.value === 'selected') ? '' : 'none';
+	}
+	modeSelect.addEventListener('change', syncVisibility);
+	syncVisibility();
+
+	return {
+		modeRow: modeRow,
+		selectedRow: selectedRow,
+		getValue: function() {
+			var mode = modeSelect.value;
+			if (mode === 'all')
+				return [ '*' ];
+			if (mode !== 'selected' || !dropdown)
+				return [];
+			var vals = dropdown.getValue();
+			return Array.isArray(vals) ? vals : (vals ? [ vals ] : []);
+		}
+	};
+}
+
+function createConditionCtrl(f, initVal, opts) {
+	var removeBtn = E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button cbi-button-negative',
+		'click': function() { opts.onRemove(f.key); }
+	}, _('Remove'));
+
+	var readFn;
+	var focusFn;
+	var fieldBody;
+	var labelFor = null;
+	var inputId = 'nimbus-rf-' + f.key;
+
+	if (f.kind === 'dropdown') {
+		var dd = snippets.createMultiDropdown(initVal || [], opts.getSuggestions(f, initVal), {
+			create: f.create !== false,
+			placeholder: f.placeholder,
+			customPlaceholder: f.customPlaceholder
+		});
+		readFn = function() { return { ok: true, value: dd.getValue() }; };
+		focusFn = function() {
+			if (dd.container && typeof dd.container.focus === 'function')
+				dd.container.focus();
+		};
+		fieldBody = E('div', { 'class': 'control-group' }, [ dd.container, removeBtn ]);
+	} else if (f.kind === 'combo') {
+		var cb = snippets.createComboInput(initVal || '', opts.getSuggestions(f, initVal), f.placeholder);
+		readFn = function() { return { ok: true, value: cb.getValue() }; };
+		focusFn = function() {
+			if (cb.container && typeof cb.container.focus === 'function')
+				cb.container.focus();
+		};
+		fieldBody = E('div', { 'class': 'control-group' }, [ cb.container, removeBtn ]);
+	} else if (f.kind === 'boolean') {
+		var chk = E('input', { 'id': inputId, 'type': 'checkbox', 'checked': initVal === true ? 'checked' : null });
+		labelFor = inputId;
+		readFn = function() { return { ok: true, value: chk.checked }; };
+		focusFn = function() { chk.focus(); };
+		fieldBody = [
+			E('div', { 'class': 'cbi-checkbox' }, [ chk, E('label', { 'for': inputId }) ]),
+			' ',
+			removeBtn
+		];
+	} else {
+		var textInput = E('input', {
+			'id': inputId,
+			'type': 'text',
+			'class': 'cbi-input-text',
+			'value': Array.isArray(initVal) ? initVal.join(', ') : '',
+			'placeholder': f.placeholder || ''
+		});
+		labelFor = inputId;
+		focusFn = function() { textInput.focus(); };
+		fieldBody = E('div', { 'class': 'control-group' }, [ textInput, removeBtn ]);
+		if (f.kind === 'int_list') {
+			readFn = function() {
+				var tokens = model.parseUniqueList(textInput.value);
+				var nums = [];
+				for (var i = 0; i < tokens.length; i++) {
+					if (!/^[0-9]+$/.test(tokens[i]))
+						return { ok: false, error: _('%s contains invalid port "%s" (expected 0-65535).').format(f.label, tokens[i]) };
+					var n = parseInt(tokens[i], 10);
+					if (isNaN(n) || n < 0 || n > 65535)
+						return { ok: false, error: _('%s contains invalid port "%s" (expected 0-65535).').format(f.label, tokens[i]) };
+					nums.push(n);
+				}
+				return { ok: true, value: nums };
+			};
+		} else {
+			readFn = function() { return { ok: true, value: model.parseUniqueList(textInput.value) }; };
+		}
+	}
+
+	var descr = f.description || '';
+	if (f.key === 'rule_set' && !opts.hasRuleSets)
+		descr = _('No rule sets defined yet. Add one in the Rule Sets tab.');
+
+	return {
+		read: readFn,
+		focus: focusFn,
+		row: uiHelpers.cbiRow(f.label, E('div', {}, fieldBody), descr || null, labelFor)
+	};
+}
+
 function renderNodesListBox(res, emptyText) {
 	if (!res || res.ok === false)
 		return E('div', { 'class': 'alert-message error' }, nimbusApi.formatError(res));
@@ -97,14 +379,8 @@ function openPresetsImportModal(ctx) {
 			_('No subscriptions or local profiles available yet.')));
 	}
 
-	var importProfRow = E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-preset-profile' }, _('Source Profile')),
-		E('div', { 'class': 'cbi-value-field' }, profileFieldChildren)
-	]);
-	var importJsonRow = E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-preset-json' }, _('sing-box JSON')),
-		E('div', { 'class': 'cbi-value-field' }, rawTextarea)
-	]);
+	var importProfRow = uiHelpers.cbiRow(_('Source Profile'), profileFieldChildren, null, 'nimbus-preset-profile');
+	var importJsonRow = uiHelpers.cbiRow(_('sing-box JSON'), rawTextarea, null, 'nimbus-preset-json');
 
 	var submitBtn = E('button', {
 		'type': 'button',
@@ -256,13 +532,7 @@ function openPresetsImportModal(ctx) {
 	}
 	modalNodes.push(
 		E('div', { 'class': 'cbi-section-node' }, [
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-preset-mode' }, _('Initialization')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					modeSelect,
-					modeHint
-				])
-			]),
+			uiHelpers.cbiRow(_('Initialization'), [ modeSelect, modeHint ], null, 'nimbus-preset-mode'),
 			importProfRow,
 			importJsonRow
 		]),
@@ -594,74 +864,43 @@ function openNodeSetModal(ctx, editIndex, seedItem, initialError) {
 		}
 	}, _('Save'));
 
-	var nsFormatBtn = E('button', {
-		'type': 'button',
-		'class': 'btn cbi-button cbi-button-neutral',
-		'click': function() {
-			var res = snippets.parseJsonObject(nodeOvTextarea.value);
-			if (!res.ok) {
-				errBox.show(res.error);
-				return;
-			}
-			errBox.hide();
-			nodeOvTextarea.value = snippets.prettyJson(res.value);
-		}
-	}, _('Format JSON'));
+	var nsFormatBtn = createFormatJsonBtn(nodeOvTextarea, errBox);
 
-	nodeSetTabs = model.createModalTabs([
+	nodeSetTabs = createModalTabs([
 		{
 			id: 'general',
 			label: _('General Settings'),
 			content: [
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-enabled' }, _('Enabled')),
-					E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-ns-enabled' }) ]))
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-name' }, _('Name')),
-					E('div', { 'class': 'cbi-value-field' }, nsNameInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-profile' }, _('Source Subscription')),
-					E('div', { 'class': 'cbi-value-field' }, profileSelect)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-include' }, _('Include Regex')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						incInput,
-						E('div', { 'class': 'cbi-value-description' }, _('POSIX ERE (case-insensitive) matched against original node tag.'))
-					])
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-exclude' }, _('Exclude Regex')),
-					E('div', { 'class': 'cbi-value-field' }, excInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-prefix' }, _('Tag Prefix')),
-					E('div', { 'class': 'cbi-value-field' }, prefixInput)
-				])
+				uiHelpers.cbiRow(
+					_('Enabled'),
+					E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-ns-enabled' }) ]),
+					null,
+					'nimbus-ns-enabled'
+				),
+				uiHelpers.cbiRow(_('Name'), nsNameInput, null, 'nimbus-ns-name'),
+				uiHelpers.cbiRow(_('Source Subscription'), profileSelect, null, 'nimbus-ns-profile'),
+				uiHelpers.cbiRow(
+					_('Include Regex'),
+					incInput,
+					_('POSIX ERE (case-insensitive) matched against original node tag.'),
+					'nimbus-ns-include'
+				),
+				uiHelpers.cbiRow(_('Exclude Regex'), excInput, null, 'nimbus-ns-exclude'),
+				uiHelpers.cbiRow(_('Tag Prefix'), prefixInput, null, 'nimbus-ns-prefix')
 			]
 		},
 		{
 			id: 'advanced',
 			label: hasCustomAdvanced ? ('%s *'.format(_('Advanced Extraction Options'))) : _('Advanced Extraction Options'),
 			content: [
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-exclude-types' }, _('Exclude Types (CSV)')),
-					E('div', { 'class': 'cbi-value-field' }, excTypesInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-strip-fields' }, _('Strip Fields (CSV)')),
-					E('div', { 'class': 'cbi-value-field' }, stripInput)
-				]),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-ns-override' }, _('Node Override JSON')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						nodeOvTextarea,
-						E('div', {}, nsFormatBtn),
-						E('div', { 'class': 'cbi-value-description' }, _('RFC 7396 Merge Patch applied to every extracted node (null deletes a field).'))
-					])
-				])
+				uiHelpers.cbiRow(_('Exclude Types (CSV)'), excTypesInput, null, 'nimbus-ns-exclude-types'),
+				uiHelpers.cbiRow(_('Strip Fields (CSV)'), stripInput, null, 'nimbus-ns-strip-fields'),
+				uiHelpers.cbiRow(
+					_('Node Override JSON'),
+					[ nodeOvTextarea, E('div', {}, nsFormatBtn) ],
+					_('RFC 7396 Merge Patch applied to every extracted node (null deletes a field).'),
+					'nimbus-ns-override'
+				)
 			]
 		}
 	], 'general');
@@ -785,28 +1024,6 @@ function openGroupModal(ctx, editIndex, initialError) {
 
 	var outMap = model.getOutboundMap(draft);
 	var standaloneProxyCount = model.getEnabledStandaloneProxyTags(draft, defaultExcludeTypes).length;
-	var initialSpRefs = Array.isArray(g.standalone_proxies) ? g.standalone_proxies : [];
-	var isSpAllMode = initialSpRefs.indexOf('*') >= 0;
-
-	var invalidSpRefs = isSpAllMode ? [] : initialSpRefs.filter(function(ref) {
-		return ref && ref !== '*' && (!outMap[ref] || !model.isStandaloneProxyType(outMap[ref], defaultExcludeTypes));
-	});
-	var initialSpSelectedIds = isSpAllMode ? [] : initialSpRefs.filter(function(ref) {
-		return ref && ref !== '*' && Boolean(outMap[ref]) && model.isStandaloneProxyType(outMap[ref], defaultExcludeTypes);
-	});
-	var initialSpMode = isSpAllMode
-		? 'all'
-		: ((initialSpSelectedIds.length > 0 || invalidSpRefs.length > 0) ? 'selected' : 'none');
-
-	var spModeSelect = E('select', { 'id': 'nimbus-grp-sp-mode', 'class': 'cbi-input-select' }, [
-		E('option', { 'value': 'all', 'selected': initialSpMode === 'all' ? 'selected' : null },
-			_('All proxy nodes (%d)').format(standaloneProxyCount)),
-		E('option', { 'value': 'selected', 'selected': initialSpMode === 'selected' ? 'selected' : null },
-			_('Selected proxy nodes')),
-		E('option', { 'value': 'none', 'selected': initialSpMode === 'none' ? 'selected' : null },
-			_('Do not include'))
-	]);
-
 	var spChoices = {};
 	var spOrder = [];
 	draft.outbounds.forEach(function(o) {
@@ -826,78 +1043,31 @@ function openGroupModal(ctx, editIndex, initialError) {
 		spOrder.push(o.id);
 	});
 
-	var spDropdown = spOrder.length > 0
-		? new ui.Dropdown(initialSpSelectedIds, spChoices, {
-			multiple: true,
-			create: false,
-			optional: true,
-			sort: spOrder,
-			display_items: 4
-		})
-		: null;
-
-	var spFieldChildren = [];
-	if (spDropdown) {
-		spFieldChildren.push(spDropdown.render());
-	} else {
-		spFieldChildren.push(E('div', { 'class': 'cbi-value-description' },
-			_('No standalone proxy nodes defined yet. Add one in the Standalone Outbounds section.')));
-	}
-	if (invalidSpRefs.length > 0) {
-		var invalidSpLabels = invalidSpRefs.map(function(ref) {
-			var out = outMap[ref];
-			return out ? '%s (%s)'.format(out.tag || ref, out.type || '-') : ref;
-		});
-		spFieldChildren.push(E('div', { 'class': 'cbi-value-description' },
-			_('Invalid or non-proxy standalone outbound reference(s) will be removed on save: %s').format(invalidSpLabels.join(', '))));
-	}
-
-	var selectedSpRow = E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title' }, _('Selected Proxy Nodes')),
-		E('div', { 'class': 'cbi-value-field' }, spFieldChildren)
-	]);
-
-	function syncSpPickerState() {
-		selectedSpRow.style.display = (spModeSelect.value === 'selected') ? '' : 'none';
-	}
-	spModeSelect.addEventListener('change', syncSpPickerState);
-	syncSpPickerState();
-
-	function getSelectedStandaloneProxies() {
-		var mode = spModeSelect.value;
-		if (mode === 'all')
-			return [ '*' ];
-		if (mode !== 'selected' || !spDropdown)
-			return [];
-		var vals = spDropdown.getValue();
-		return Array.isArray(vals) ? vals : (vals ? [ vals ] : []);
-	}
+	var spPicker = createGroupMemberPicker({
+		modeId: 'nimbus-grp-sp-mode',
+		modeTitle: _('Standalone Outbounds'),
+		modeDescr: _('Dynamically include proxy nodes from Standalone Outbounds (excludes direct/block/dns; disabled entries are skipped).'),
+		selectedTitle: _('Selected Proxy Nodes'),
+		allLabel: _('All proxy nodes (%d)').format(standaloneProxyCount),
+		selectedLabel: _('Selected proxy nodes'),
+		emptyDescr: _('No standalone proxy nodes defined yet. Add one in the Standalone Outbounds section.'),
+		initialRefs: g.standalone_proxies,
+		choices: spChoices,
+		order: spOrder,
+		formatInvalidWarning: function(invalidRefs) {
+			var labels = invalidRefs.map(function(ref) {
+				var out = outMap[ref];
+				return out ? '%s (%s)'.format(out.tag || ref, out.type || '-') : ref;
+			});
+			return _('Invalid or non-proxy standalone outbound reference(s) will be removed on save: %s').format(labels.join(', '));
+		}
+	});
+	var getSelectedStandaloneProxies = spPicker.getValue;
 
 	var pmap = model.getProfileMap(profiles);
-	var initialNodeSets = Array.isArray(g.node_sets) ? g.node_sets : [];
-	var isAllMode = initialNodeSets.indexOf('*') >= 0;
-
-	var nodeSetMap = model.getNodeSetMap(draft);
-	var missingNodeSetIds = isAllMode ? [] : initialNodeSets.filter(function(ref) {
-		return ref && ref !== '*' && !nodeSetMap[ref];
-	});
-	var initialSelectedIds = isAllMode ? [] : initialNodeSets.filter(function(ref) {
-		return ref && ref !== '*' && Boolean(nodeSetMap[ref]);
-	});
-	var initialNsMode = isAllMode
-		? 'all'
-		: ((initialSelectedIds.length > 0 || missingNodeSetIds.length > 0) ? 'selected' : 'none');
-
 	var allSetsLabel = (nodeCounts.totalSubNodes !== null)
 		? _('All enabled (%d nodes)').format(nodeCounts.totalSubNodes)
 		: _('All enabled');
-
-	var nsModeSelect = E('select', { 'id': 'nimbus-grp-ns-mode', 'class': 'cbi-input-select' }, [
-		E('option', { 'value': 'all', 'selected': initialNsMode === 'all' ? 'selected' : null }, allSetsLabel),
-		E('option', { 'value': 'selected', 'selected': initialNsMode === 'selected' ? 'selected' : null }, _('Selected node sets')),
-		E('option', { 'value': 'none', 'selected': initialNsMode === 'none' ? 'selected' : null }, _('Do not include'))
-	]);
-
 	var nodeSetChoices = {};
 	var nodeSetOrder = [];
 	draft.node_sets.forEach(function(ns) {
@@ -920,55 +1090,26 @@ function openGroupModal(ctx, editIndex, initialError) {
 		nodeSetOrder.push(ns.id);
 	});
 
-	var nodeSetDropdown = nodeSetOrder.length > 0
-		? new ui.Dropdown(initialSelectedIds, nodeSetChoices, {
-			multiple: true,
-			create: false,
-			optional: true,
-			sort: nodeSetOrder,
-			display_items: 4
-		})
-		: null;
-
-	var missingRefsHint = missingNodeSetIds.length > 0
-		? E('div', { 'class': 'cbi-value-description' },
-			_('Missing node set reference(s) will be removed on save: %s').format(missingNodeSetIds.join(', ')))
-		: null;
-
-	var nodeSetsFieldChildren = [];
-	if (nodeSetDropdown) {
-		nodeSetsFieldChildren.push(nodeSetDropdown.render());
-	} else {
-		nodeSetsFieldChildren.push(E('div', { 'class': 'cbi-value-description' },
-			_('No node sets defined yet. Add one in the Subscription Node Sets section.')));
-	}
-	if (missingRefsHint)
-		nodeSetsFieldChildren.push(missingRefsHint);
-
-	var selectedNodeSetsRow = E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title' }, _('Selected Node Sets')),
-		E('div', { 'class': 'cbi-value-field' }, nodeSetsFieldChildren)
-	]);
-
-	function syncNodeSetPickerState() {
-		selectedNodeSetsRow.style.display = (nsModeSelect.value === 'selected') ? '' : 'none';
-	}
-	nsModeSelect.addEventListener('change', syncNodeSetPickerState);
-	syncNodeSetPickerState();
-
-	function getSelectedNodeSets() {
-		var mode = nsModeSelect.value;
-		if (mode === 'all')
-			return [ '*' ];
-		if (mode !== 'selected' || !nodeSetDropdown)
-			return [];
-		var vals = nodeSetDropdown.getValue();
-		return Array.isArray(vals) ? vals : (vals ? [ vals ] : []);
-	}
+	var nsPicker = createGroupMemberPicker({
+		modeId: 'nimbus-grp-ns-mode',
+		modeTitle: _('Subscription Node Sets'),
+		modeDescr: _('Dynamically include nodes from Subscription Node Sets (disabled sets are skipped).'),
+		selectedTitle: _('Selected Node Sets'),
+		allLabel: allSetsLabel,
+		selectedLabel: _('Selected node sets'),
+		emptyDescr: _('No node sets defined yet. Add one in the Subscription Node Sets section.'),
+		initialRefs: g.node_sets,
+		choices: nodeSetChoices,
+		order: nodeSetOrder,
+		formatInvalidWarning: function(invalidRefs) {
+			return _('Missing node set reference(s) will be removed on save: %s').format(invalidRefs.join(', '));
+		}
+	});
+	var getSelectedNodeSets = nsPicker.getValue;
 
 	var lastSnipTag = null;
 	var lastSnipRemark = null;
-	var jsonEditor = model.buildSnippetTextarea(
+	var jsonEditor = buildSnippetTextarea(
 		g.config || {},
 		snippets.GROUP_SNIPPETS,
 		function(snip, ta) {
@@ -1042,53 +1183,26 @@ function openGroupModal(ctx, editIndex, initialError) {
 		errBox.el,
 		E('div', { 'class': 'cbi-section-node' }, [
 			jsonEditor.quickFillRow,
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-enabled' }, _('Enabled')),
-				E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-grp-enabled' }) ]))
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-type' }, _('Type')),
-				E('div', { 'class': 'cbi-value-field' }, typeSelect)
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-tag' }, _('Tag')),
-				E('div', { 'class': 'cbi-value-field' }, tagInput)
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-remark' }, _('Remark')),
-				E('div', { 'class': 'cbi-value-field' }, remarkInput)
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-explicit' }, _('Explicit Outbounds')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					explicitTextarea,
-					E('br'),
-					tagPicker,
-					E('div', { 'class': 'cbi-value-description' }, _('Placed first in exact order (sub-groups, direct, or any pinned/custom outbound tag).'))
-				])
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-sp-mode' }, _('Standalone Outbounds')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					spModeSelect,
-					E('div', { 'class': 'cbi-value-description' },
-						_('Dynamically include proxy nodes from Standalone Outbounds (excludes direct/block/dns; disabled entries are skipped).'))
-				])
-			]),
-			selectedSpRow,
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-ns-mode' }, _('Subscription Node Sets')),
-				E('div', { 'class': 'cbi-value-field' }, [
-					nsModeSelect,
-					E('div', { 'class': 'cbi-value-description' },
-						_('Dynamically include nodes from Subscription Node Sets (disabled sets are skipped).'))
-				])
-			]),
-			selectedNodeSetsRow,
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-grp-config' }, _('Config JSON')),
-				E('div', { 'class': 'cbi-value-field' }, jsonEditor.el)
-			])
+			uiHelpers.cbiRow(
+				_('Enabled'),
+				E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-grp-enabled' }) ]),
+				null,
+				'nimbus-grp-enabled'
+			),
+			uiHelpers.cbiRow(_('Type'), typeSelect, null, 'nimbus-grp-type'),
+			uiHelpers.cbiRow(_('Tag'), tagInput, null, 'nimbus-grp-tag'),
+			uiHelpers.cbiRow(_('Remark'), remarkInput, null, 'nimbus-grp-remark'),
+			uiHelpers.cbiRow(
+				_('Explicit Outbounds'),
+				[ explicitTextarea, E('br'), tagPicker ],
+				_('Placed first in exact order (sub-groups, direct, or any pinned/custom outbound tag).'),
+				'nimbus-grp-explicit'
+			),
+			spPicker.modeRow,
+			spPicker.selectedRow,
+			nsPicker.modeRow,
+			nsPicker.selectedRow,
+			uiHelpers.cbiRow(_('Config JSON'), jsonEditor.el, null, 'nimbus-grp-config')
 		]),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
@@ -1144,13 +1258,12 @@ function openTypedItemModal(ctx, cfg) {
 	});
 
 	var formatRow = cfg.showFormat
-		? E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title' }, _('Format')),
-			E('div', { 'class': 'cbi-value-field' }, [
-				formatCombo.container,
-				E('div', { 'class': 'cbi-value-description' }, _('Required for remote/local (binary or source); omitted for inline.'))
-			])
-		])
+		? uiHelpers.cbiRow(
+			_('Format'),
+			formatCombo.container,
+			_('Required for remote/local (binary or source); omitted for inline.'),
+			null
+		)
 		: null;
 
 	var typeHintEl = (typeof cfg.typeHintFn === 'function')
@@ -1191,7 +1304,7 @@ function openTypedItemModal(ctx, cfg) {
 
 	var lastSnipTag = null;
 	var lastSnipRemark = null;
-	var jsonEditor = model.buildSnippetTextarea(
+	var jsonEditor = buildSnippetTextarea(
 		item.config || {},
 		cfg.snippets,
 		function(snip, ta) {
@@ -1266,30 +1379,25 @@ function openTypedItemModal(ctx, cfg) {
 
 	var formRows = [ jsonEditor.quickFillRow ];
 	if (hasEnabled) {
-		formRows.push(E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-enabled' }, _('Enabled')),
-			E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-item-enabled' }) ]))
-		]));
+		formRows.push(uiHelpers.cbiRow(
+			_('Enabled'),
+			E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-item-enabled' }) ]),
+			null,
+			'nimbus-item-enabled'
+		));
 	}
-	formRows.push(E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title' }, _('Type')),
-		E('div', { 'class': 'cbi-value-field' }, typeHintEl ? [ typeCombo.container, typeHintEl ] : typeCombo.container)
-	]));
+	formRows.push(uiHelpers.cbiRow(
+		_('Type'),
+		typeHintEl ? [ typeCombo.container, typeHintEl ] : typeCombo.container,
+		null,
+		null
+	));
 	if (formatRow)
 		formRows.push(formatRow);
 	formRows.push(
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-tag' }, _('Tag')),
-			E('div', { 'class': 'cbi-value-field' }, tagInput)
-		]),
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-remark' }, _('Remark')),
-			E('div', { 'class': 'cbi-value-field' }, remarkInput)
-		]),
-		E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-item-config' }, _('Config JSON')),
-			E('div', { 'class': 'cbi-value-field' }, jsonEditor.el)
-		])
+		uiHelpers.cbiRow(_('Tag'), tagInput, null, 'nimbus-item-tag'),
+		uiHelpers.cbiRow(_('Remark'), remarkInput, null, 'nimbus-item-remark'),
+		uiHelpers.cbiRow(_('Config JSON'), jsonEditor.el, null, 'nimbus-item-config')
 	);
 
 	if (cfg.initialError)
@@ -1346,10 +1454,7 @@ function openRuleItemModal(ctx, cfg) {
 		'placeholder': _('Optional remark')
 	});
 
-	var targetRow = E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title' }, cfg.targetLabel),
-		E('div', { 'class': 'cbi-value-field' }, targetCombo.container)
-	]);
+	var targetRow = uiHelpers.cbiRow(cfg.targetLabel, targetCombo.container, null, null);
 
 	function syncTargetVisibility() {
 		targetRow.style.display = snippets.ruleActionNeedsTarget(scope, actionCombo.getValue()) ? '' : 'none';
@@ -1394,19 +1499,7 @@ function openRuleItemModal(ctx, cfg) {
 		'style': 'width:100%;font-family:monospace;resize:vertical;'
 	}, snippets.prettyJson(initialSplit.extra));
 
-	var formatBtn = E('button', {
-		'type': 'button',
-		'class': 'btn cbi-button cbi-button-neutral',
-		'click': function() {
-			var parsed = snippets.parseJsonObject(extraTextarea.value);
-			if (!parsed.ok) {
-				showModalError(parsed.error);
-				return;
-			}
-			errBox.hide();
-			extraTextarea.value = snippets.prettyJson(parsed.value);
-		}
-	}, _('Format JSON'));
+	var formatBtn = createFormatJsonBtn(extraTextarea, errBox, showModalError);
 
 	var extraRemoveBtn = E('button', {
 		'type': 'button',
@@ -1452,7 +1545,11 @@ function openRuleItemModal(ctx, cfg) {
 			if (!f || activeKeys.indexOf(picked) >= 0)
 				return;
 			var defaultVal = (f.kind === 'boolean') ? true : undefined;
-			fieldCtrls[picked] = createConditionCtrl(f, defaultVal);
+			fieldCtrls[picked] = createConditionCtrl(f, defaultVal, {
+				onRemove: removeConditionKey,
+				getSuggestions: getSuggestionsForField,
+				hasRuleSets: ctx.getDraft().rule_sets.length > 0
+			});
 			activeKeys.push(picked);
 			renderConditions();
 			if (fieldCtrls[picked] && typeof fieldCtrls[picked].focus === 'function')
@@ -1460,10 +1557,7 @@ function openRuleItemModal(ctx, cfg) {
 		}
 	});
 
-	var addCondRow = E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-add-cond' }, _('Add Condition')),
-		E('div', { 'class': 'cbi-value-field' }, addCondSelect)
-	]);
+	var addCondRow = uiHelpers.cbiRow(_('Add Condition'), addCondSelect, null, 'nimbus-rule-item-add-cond');
 
 	var conditionsNode = E('div', { 'class': 'cbi-section-node' });
 
@@ -1474,96 +1568,6 @@ function openRuleItemModal(ctx, cfg) {
 			activeKeys.splice(pos, 1);
 		delete fieldCtrls[key];
 		renderConditions();
-	}
-
-	function createConditionCtrl(f, initVal) {
-		var removeBtn = E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button cbi-button-negative',
-			'click': function() { removeConditionKey(f.key); }
-		}, _('Remove'));
-
-		var readFn;
-		var focusFn;
-		var fieldBody;
-		var labelFor = null;
-		var inputId = 'nimbus-rf-' + f.key;
-
-		if (f.kind === 'dropdown') {
-			var dd = snippets.createMultiDropdown(initVal || [], getSuggestionsForField(f, initVal), {
-				create: f.create !== false,
-				placeholder: f.placeholder,
-				customPlaceholder: f.customPlaceholder
-			});
-			readFn = function() { return { ok: true, value: dd.getValue() }; };
-			focusFn = function() {
-				if (dd.container && typeof dd.container.focus === 'function')
-					dd.container.focus();
-			};
-			fieldBody = E('div', { 'class': 'control-group' }, [ dd.container, removeBtn ]);
-		} else if (f.kind === 'combo') {
-			var cb = snippets.createComboInput(initVal || '', getSuggestionsForField(f, initVal), f.placeholder);
-			readFn = function() { return { ok: true, value: cb.getValue() }; };
-			focusFn = function() {
-				if (cb.container && typeof cb.container.focus === 'function')
-					cb.container.focus();
-			};
-			fieldBody = E('div', { 'class': 'control-group' }, [ cb.container, removeBtn ]);
-		} else if (f.kind === 'boolean') {
-			var chk = E('input', { 'id': inputId, 'type': 'checkbox', 'checked': initVal === true ? 'checked' : null });
-			labelFor = inputId;
-			readFn = function() { return { ok: true, value: chk.checked }; };
-			focusFn = function() { chk.focus(); };
-			fieldBody = [
-				E('div', { 'class': 'cbi-checkbox' }, [ chk, E('label', { 'for': inputId }) ]),
-				' ',
-				removeBtn
-			];
-		} else {
-			var textInput = E('input', {
-				'id': inputId,
-				'type': 'text',
-				'class': 'cbi-input-text',
-				'value': Array.isArray(initVal) ? initVal.join(', ') : '',
-				'placeholder': f.placeholder || ''
-			});
-			labelFor = inputId;
-			focusFn = function() { textInput.focus(); };
-			fieldBody = E('div', { 'class': 'control-group' }, [ textInput, removeBtn ]);
-			if (f.kind === 'int_list') {
-				readFn = function() {
-					var tokens = model.parseUniqueList(textInput.value);
-					var nums = [];
-					for (var i = 0; i < tokens.length; i++) {
-						if (!/^[0-9]+$/.test(tokens[i]))
-							return { ok: false, error: _('%s contains invalid port "%s" (expected 0-65535).').format(f.label, tokens[i]) };
-						var n = parseInt(tokens[i], 10);
-						if (isNaN(n) || n < 0 || n > 65535)
-							return { ok: false, error: _('%s contains invalid port "%s" (expected 0-65535).').format(f.label, tokens[i]) };
-						nums.push(n);
-					}
-					return { ok: true, value: nums };
-				};
-			} else {
-				readFn = function() { return { ok: true, value: model.parseUniqueList(textInput.value) }; };
-			}
-		}
-
-		var fieldChildren = [ E('div', {}, fieldBody) ];
-		var descr = f.description || '';
-		if (f.key === 'rule_set' && ctx.getDraft().rule_sets.length === 0)
-			descr = _('No rule sets defined yet. Add one in the Rule Sets tab.');
-		if (descr)
-			fieldChildren.push(E('div', { 'class': 'cbi-value-description' }, descr));
-
-		return {
-			read: readFn,
-			focus: focusFn,
-			row: E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': labelFor }, f.label),
-				E('div', { 'class': 'cbi-value-field' }, fieldChildren)
-			])
-		};
 	}
 
 	function rebuildAddSelect() {
@@ -1628,7 +1632,11 @@ function openRuleItemModal(ctx, cfg) {
 			fields.forEach(function(f) {
 				var hasVal = Object.prototype.hasOwnProperty.call(splitObj.values, f.key);
 				if (hasVal || forced.indexOf(f.key) >= 0) {
-					fieldCtrls[f.key] = createConditionCtrl(f, hasVal ? splitObj.values[f.key] : undefined);
+					fieldCtrls[f.key] = createConditionCtrl(f, hasVal ? splitObj.values[f.key] : undefined, {
+						onRemove: removeConditionKey,
+						getSuggestions: getSuggestionsForField,
+						hasRuleSets: ctx.getDraft().rule_sets.length > 0
+					});
 					activeKeys.push(f.key);
 				}
 			});
@@ -1752,26 +1760,21 @@ function openRuleItemModal(ctx, cfg) {
 	ui.showModal(isEdit ? cfg.editTitle : cfg.addTitle, [
 		errBox.el,
 		E('div', { 'class': 'cbi-section-node' }, [
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-snippet' }, _('Quick Fill')),
-				E('div', { 'class': 'cbi-value-field' }, E('div', {}, E('div', { 'class': 'control-group' }, [
-					snipSelect,
-					applySnipBtn
-				])))
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-enabled' }, _('Enabled')),
-				E('div', { 'class': 'cbi-value-field' }, E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-rule-item-enabled' }) ]))
-			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Action')),
-				E('div', { 'class': 'cbi-value-field' }, actionCombo.container)
-			]),
+			uiHelpers.cbiRow(
+				_('Quick Fill'),
+				E('div', {}, E('div', { 'class': 'control-group' }, [ snipSelect, applySnipBtn ])),
+				null,
+				'nimbus-rule-item-snippet'
+			),
+			uiHelpers.cbiRow(
+				_('Enabled'),
+				E('div', { 'class': 'cbi-checkbox' }, [ enabledCb, E('label', { 'for': 'nimbus-rule-item-enabled' }) ]),
+				null,
+				'nimbus-rule-item-enabled'
+			),
+			uiHelpers.cbiRow(_('Action'), actionCombo.container, null, null),
 			targetRow,
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title', 'for': 'nimbus-rule-item-remark' }, _('Remark')),
-				E('div', { 'class': 'cbi-value-field' }, remarkInput)
-			])
+			uiHelpers.cbiRow(_('Remark'), remarkInput, null, 'nimbus-rule-item-remark')
 		]),
 		conditionsNode,
 		E('div', { 'class': 'right' }, [
@@ -1791,19 +1794,7 @@ function openExtraJsonModal(ctx, title, descr, currentObj, onApply) {
 		'style': 'width:100%;font-family:monospace;resize:vertical;'
 	}, snippets.prettyJson(currentObj || {}));
 
-	var formatBtn = E('button', {
-		'type': 'button',
-		'class': 'btn cbi-button cbi-button-neutral',
-		'click': function() {
-			var parsed = snippets.parseJsonObject(textarea.value);
-			if (!parsed.ok) {
-				errBox.show(parsed.error);
-				return;
-			}
-			errBox.hide();
-			textarea.value = snippets.prettyJson(parsed.value);
-		}
-	}, _('Format JSON'));
+	var formatBtn = createFormatJsonBtn(textarea, errBox);
 
 	var saveBtn = E('button', {
 		'type': 'button',

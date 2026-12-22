@@ -430,11 +430,16 @@ function renderWorkspace(opts) {
 		var jsonStr = validateBeforeSend();
 		if (!jsonStr)
 			return;
-		model.showComposerPreviewModal(_('Preview & Check: %s').format(composerName || composerId), {
-			section_id: composerId,
-			composer_json: jsonStr,
-			validate: true
-		});
+		if (typeof options.showPreviewModal === 'function') {
+			options.showPreviewModal({
+				title: _('Preview & Check: %s').format(composerName || composerId),
+				previewArgs: {
+					section_id: composerId,
+					composer_json: jsonStr,
+					validate: true
+				}
+			});
+		}
 	}
 
 	var ctx = {
@@ -618,6 +623,5 @@ function renderWorkspace(opts) {
 }
 
 return baseclass.extend({
-	renderWorkspace: renderWorkspace,
-	showPreviewModal: model.showComposerPreviewModal
+	renderWorkspace: renderWorkspace
 });

@@ -5,19 +5,69 @@
 'require nimbus.composer_snippets as snippets';
 'require nimbus.composer_model as model';
 
-function renderOutboundsTab(ctx) {
-	ctx.refreshNodeCountsIfNeeded(false);
+function renderCountPill(text, opts) {
+	var o = opts || {};
+	var label = o.warn ? ('⚠ ' + text) : text;
+	var cls = o.warn ? 'label warning' : 'label';
 
-	var draft = ctx.getDraft();
-	var profiles = ctx.getProfiles();
-	var nodeCounts = ctx.getNodeCounts();
-	var defaultExcludeTypes = ctx.getDefaultExcludeTypes();
-	var pmap = model.getProfileMap(profiles);
-	var nsMap = model.getNodeSetMap(draft);
-	var outMap = model.getOutboundMap(draft);
-	var subUrl = L.url('admin', 'services', 'nimbus', 'subscriptions');
+	if (typeof o.onClick === 'function') {
+		var linkAttrs = {
+			'href': '#',
+			'class': cls,
+			'data-clickable': 'true',
+			'click': function(ev) {
+				ev.preventDefault();
+				o.onClick(ev);
+			}
+		};
+		if (o.title)
+			linkAttrs.title = o.title;
+		return E('a', linkAttrs, label);
+	}
 
-	// Section A: Subscription Node Sets
+	var spanAttrs = { 'class': cls };
+	if (o.title)
+		spanAttrs.title = o.title;
+	return E('span', spanAttrs, label);
+}
+
+function renderUsedByCell(usedBy, onShowAll) {
+	if (!Array.isArray(usedBy) || usedBy.length === 0)
+		return '-';
+	var maxShown = 3;
+	var usedByNodes = [];
+	usedBy.slice(0, maxShown).forEach(function(u, uIdx) {
+		if (uIdx > 0)
+			usedByNodes.push(', ');
+		var lbl = u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
+		usedByNodes.push(u.enabled
+			? E('span', {}, lbl)
+			: E('em', {}, lbl));
+	});
+	if (usedBy.length > maxShown) {
+		var fullList = usedBy.map(function(u) {
+			return u.viaWildcard ? '%s (*)'.format(u.tag) : u.tag;
+		}).join(', ');
+		usedByNodes.push(' ', E('a', {
+			'href': '#',
+			'title': fullList,
+			'click': function(ev) {
+				ev.preventDefault();
+				if (typeof onShowAll === 'function')
+					onShowAll();
+			}
+		}, _('(+%d more)').format(usedBy.length - maxShown)));
+	}
+	return E('small', {}, usedByNodes);
+}
+
+function renderNodeSetsSection(ctx, shared) {
+	var draft = shared.draft;
+	var profiles = shared.profiles;
+	var nodeCounts = shared.nodeCounts;
+	var pmap = shared.pmap;
+	var subUrl = shared.subUrl;
+
 	var nsCreateBar = E('div', { 'class': 'cbi-section-create' }, [
 		E('button', {
 			'type': 'button',
@@ -123,7 +173,7 @@ function renderOutboundsTab(ctx) {
 				countCell = '...';
 			} else if (Object.prototype.hasOwnProperty.call(nodeCounts.perSet, ns.id)) {
 				var cnt = nodeCounts.perSet[ns.id];
-				countCell = model.renderCountPill(_('%d nodes').format(cnt), {
+				countCell = renderCountPill(_('%d nodes').format(cnt), {
 					warn: cnt === 0,
 					title: cnt === 0 ? _('No nodes matched; click to inspect') : _('Click to inspect matched nodes'),
 					onClick: function() { ctx.modals.openNodeSetNodesModal(ns); }
@@ -146,7 +196,7 @@ function renderOutboundsTab(ctx) {
 				: E('em', {}, _('All Nodes'));
 
 			var usedBy = model.getGroupsUsingNodeSet(draft, ns.id, ns.enabled !== false);
-			var usedByCell = model.renderUsedByCell(usedBy, function() {
+			var usedByCell = renderUsedByCell(usedBy, function() {
 				ctx.modals.openNodeSetGroupsModal(ns, usedBy);
 			});
 
@@ -205,9 +255,16 @@ function renderOutboundsTab(ctx) {
 		E('tbody', { 'class': 'tbody cbi-section-tbody' }, nsRows)
 	]));
 	nsNodes.push(nsCreateBar);
-	var nsSection = E('div', { 'class': 'cbi-section cbi-tblsection' }, nsNodes);
+	return E('div', { 'class': 'cbi-section cbi-tblsection' }, nsNodes);
+}
 
-	// Section B: Outbound Groups
+function renderOutboundGroupsSection(ctx, shared) {
+	var draft = shared.draft;
+	var nodeCounts = shared.nodeCounts;
+	var defaultExcludeTypes = shared.defaultExcludeTypes;
+	var nsMap = shared.nsMap;
+	var outMap = shared.outMap;
+
 	var grpCreateBar = E('div', { 'class': 'cbi-section-create' }, [
 		E('button', {
 			'type': 'button',
@@ -257,17 +314,17 @@ function renderOutboundsTab(ctx) {
 			} else if (Object.prototype.hasOwnProperty.call(nodeCounts.perGroup, g.id)) {
 				var gc = nodeCounts.perGroup[g.id];
 				if (gc.total === 0) {
-					memberCell = model.renderCountPill(_('%d members').format(0), {
+					memberCell = renderCountPill(_('%d members').format(0), {
 						warn: true,
 						title: _('Empty outbound group will fail validation')
 					});
 				} else if (gc.explicit === 0) {
-					memberCell = model.renderCountPill(_('%d nodes').format(gc.nodes));
+					memberCell = renderCountPill(_('%d nodes').format(gc.nodes));
 				} else if (gc.nodes === 0) {
-					memberCell = model.renderCountPill(_('%d explicit').format(gc.explicit));
+					memberCell = renderCountPill(_('%d explicit').format(gc.explicit));
 				} else {
 					memberCell = [
-						model.renderCountPill(_('%d members').format(gc.total)),
+						renderCountPill(_('%d members').format(gc.total)),
 						E('br'),
 						E('small', {}, _('%d explicit · %d nodes').format(gc.explicit, gc.nodes))
 					];
@@ -342,7 +399,7 @@ function renderOutboundsTab(ctx) {
 		});
 	}
 
-	var grpSection = E('div', { 'class': 'cbi-section cbi-tblsection' }, [
+	return E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 		E('h4', {}, _('Outbound Groups (selector / urltest)')),
 		E('div', { 'class': 'cbi-section-descr' },
 			_('Combine subscription node sets and standalone outbounds into manual selection (selector) or auto-benchmark (urltest) policy groups.')),
@@ -352,8 +409,12 @@ function renderOutboundsTab(ctx) {
 		]),
 		grpCreateBar
 	]);
+}
 
-	// Section C: Standalone Outbounds
+function renderStandaloneOutboundsSection(ctx, shared) {
+	var draft = shared.draft;
+	var defaultExcludeTypes = shared.defaultExcludeTypes;
+
 	function openManualOutboundModal(editIndex, seedItem, initialError) {
 		ctx.modals.openTypedItemModal({
 			addTitle: _('Add Standalone Outbound'),
@@ -419,7 +480,7 @@ function renderOutboundsTab(ctx) {
 			}
 
 			var outUsedBy = model.getGroupsUsingStandalone(draft, o, defaultExcludeTypes);
-			var outUsedByCell = model.renderUsedByCell(outUsedBy, function() {
+			var outUsedByCell = renderUsedByCell(outUsedBy, function() {
 				ctx.modals.openStandaloneGroupsModal(o, outUsedBy);
 			});
 
@@ -501,7 +562,7 @@ function renderOutboundsTab(ctx) {
 		});
 	}
 
-	var outSection = E('div', { 'class': 'cbi-section cbi-tblsection' }, [
+	return E('div', { 'class': 'cbi-section cbi-tblsection' }, [
 		E('h4', {}, _('Standalone Outbounds')),
 		E('div', { 'class': 'cbi-section-descr' },
 			_('Individual outbounds such as direct, custom proxy nodes, or upstream proxies that can be referenced by outbound groups or route rules.')),
@@ -511,8 +572,29 @@ function renderOutboundsTab(ctx) {
 		]),
 		outCreateBar
 	]);
+}
 
-	dom.content(ctx.getTabPanel(), [ nsSection, grpSection, outSection ]);
+function renderOutboundsTab(ctx) {
+	ctx.refreshNodeCountsIfNeeded(false);
+
+	var draft = ctx.getDraft();
+	var profiles = ctx.getProfiles();
+	var shared = {
+		draft: draft,
+		profiles: profiles,
+		nodeCounts: ctx.getNodeCounts(),
+		defaultExcludeTypes: ctx.getDefaultExcludeTypes(),
+		pmap: model.getProfileMap(profiles),
+		nsMap: model.getNodeSetMap(draft),
+		outMap: model.getOutboundMap(draft),
+		subUrl: L.url('admin', 'services', 'nimbus', 'subscriptions')
+	};
+
+	dom.content(ctx.getTabPanel(), [
+		renderNodeSetsSection(ctx, shared),
+		renderOutboundGroupsSection(ctx, shared),
+		renderStandaloneOutboundsSection(ctx, shared)
+	]);
 }
 
 function renderInboundsTab(ctx) {

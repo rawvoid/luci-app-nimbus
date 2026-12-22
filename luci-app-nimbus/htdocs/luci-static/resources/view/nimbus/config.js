@@ -4,26 +4,50 @@
 'require ui';
 'require nimbus.api as nimbusApi';
 'require nimbus.ui_helpers as uiHelpers';
-'require nimbus.composer as composerView';
-'require nimbus.composer_snippets as snippets';
 
-function showStandalonePreviewModal(profile) {
+function prettyJson(obj) {
+	return JSON.stringify(obj || {}, null, 2);
+}
+
+function parseJsonObject(raw) {
+	var text = String(raw == null ? '' : raw).trim();
+	if (!text)
+		return { ok: true, value: {} };
+	try {
+		var parsed = JSON.parse(text);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+			return { ok: false, error: _('Value must be a JSON object.') };
+		return { ok: true, value: parsed };
+	} catch (e) {
+		return { ok: false, error: _('Invalid JSON syntax: %s').format(e && e.message ? e.message : String(e)) };
+	}
+}
+
+function showPreviewModal(opts) {
+	var isComposer = (opts && opts.mode === 'composer');
+	var profile = isComposer ? null : (opts && opts.profile ? opts.profile : {});
+	var title = isComposer
+		? (opts.title || _('Preview & Check'))
+		: _('Preview & Check: %s').format(profile.name || profile.id);
 	var copyErrBox = uiHelpers.createErrBox();
 	var bodyBox = E('div', {}, [
 		E('p', {}, E('span', { 'class': 'spinning' }, _('Synthesizing configuration and running sing-box check...')))
 	]);
 	var effectiveText = '';
+	var composedText = '';
+	var previewTab = 'effective';
 	var copyBtn = E('button', {
 		'type': 'button',
 		'class': 'btn cbi-button cbi-button-action',
 		'disabled': 'disabled',
 		'click': function(ev) {
+			var text = (isComposer && previewTab === 'composed') ? composedText : effectiveText;
 			copyErrBox.hide();
-			uiHelpers.copyWithFeedback(ev.currentTarget, effectiveText, copyErrBox.show);
+			uiHelpers.copyWithFeedback(ev.currentTarget, text, copyErrBox.show);
 		}
 	}, _('Copy JSON'));
 
-	ui.showModal(_('Preview & Check: %s').format(profile.name || profile.id), [
+	ui.showModal(title, [
 		copyErrBox.el,
 		bodyBox,
 		E('div', { 'class': 'right' }, [
@@ -33,24 +57,77 @@ function showStandalonePreviewModal(profile) {
 		])
 	], 'cbi-modal');
 
-	return nimbusApi.profilePreview(profile.id, true).then(function(res) {
+	var reqPromise = isComposer
+		? nimbusApi.composerPreview(opts.previewArgs)
+		: nimbusApi.profilePreview(profile.id, true);
+
+	return reqPromise.then(function(res) {
 		if (!res || res.ok === false) {
 			dom.content(bodyBox, E('div', { 'class': 'alert-message error' }, nimbusApi.formatError(res)));
 			return;
 		}
 
-		effectiveText = res.effective_json || snippets.prettyJson(res.effective || {});
+		effectiveText = res.effective_json || prettyJson(res.effective || {});
 		copyBtn.disabled = false;
-		var blocks = uiHelpers.renderPreviewResultBlocks(res, profile.filename || '-');
 
-		blocks.push(E('h4', {}, _('Effective Runtime JSON (Stage B)')));
-		blocks.push(E('textarea', {
+		var trailingNode;
+		if (isComposer) {
+			composedText = res.composed_json || prettyJson(res.composed || {});
+			var sum = res.summary || {};
+			trailingNode = E('small', {},
+				_('%d node sets · %d nodes · %d groups · %d inbounds · %d DNS · %d rules · %d rule sets').format(
+					sum.node_sets || 0,
+					sum.extracted_nodes || 0,
+					sum.groups || 0,
+					sum.inbounds || 0,
+					sum.dns_servers || 0,
+					sum.route_rules || 0,
+					sum.rule_sets || 0
+				));
+		} else {
+			trailingNode = profile.filename || '-';
+		}
+
+		var blocks = uiHelpers.renderPreviewResultBlocks(res, trailingNode);
+		var previewTextarea = E('textarea', {
 			'class': 'cbi-input-textarea',
 			'rows': '17',
 			'readonly': 'readonly',
 			'spellcheck': 'false',
 			'style': 'width:100%;font-family:monospace;resize:vertical;'
-		}, effectiveText));
+		}, effectiveText);
+
+		if (isComposer) {
+			var effLi = E('li', { 'class': 'cbi-tab', 'data-tab': 'effective' }, [
+				E('a', {
+					'href': '#',
+					'click': function(ev) {
+						ev.preventDefault();
+						previewTab = 'effective';
+						effLi.className = 'cbi-tab';
+						compLi.className = 'cbi-tab-disabled';
+						previewTextarea.value = effectiveText;
+					}
+				}, _('Effective Runtime JSON (Stage B)'))
+			]);
+			var compLi = E('li', { 'class': 'cbi-tab-disabled', 'data-tab': 'composed' }, [
+				E('a', {
+					'href': '#',
+					'click': function(ev) {
+						ev.preventDefault();
+						previewTab = 'composed';
+						effLi.className = 'cbi-tab-disabled';
+						compLi.className = 'cbi-tab';
+						previewTextarea.value = composedText;
+					}
+				}, _('Composed JSON (Stage A)'))
+			]);
+			blocks.push(E('ul', { 'class': 'cbi-tabmenu' }, [ effLi, compLi ]));
+			blocks.push(E('div', { 'class': 'cbi-section-node cbi-section-node-tabbed' }, previewTextarea));
+		} else {
+			blocks.push(E('h4', {}, _('Effective Runtime JSON (Stage B)')));
+			blocks.push(previewTextarea);
+		}
 
 		dom.content(bodyBox, blocks);
 	}).catch(function(err) {
@@ -215,13 +292,15 @@ return view.extend({
 				nimbusApi.composerGet(sectionId),
 				nimbusApi.profileList(),
 				nimbusApi.getHostHints().catch(function() { return {}; }),
-				nimbusApi.getNetworkInterfaces().catch(function() { return []; })
+				nimbusApi.getNetworkInterfaces().catch(function() { return []; }),
+				L.require('nimbus.composer')
 			]).then(function(results) {
 				busy = false;
 				var cRes = results[0];
 				var pRes = results[1];
 				var hostHints = (results[2] && typeof results[2] === 'object') ? results[2] : {};
 				var netIfaces = Array.isArray(results[3]) ? results[3] : [];
+				var composerView = results[4];
 				if (!cRes || cRes.ok === false) {
 					uiHelpers.notifyError(cRes);
 					renderListViews();
@@ -239,6 +318,13 @@ return view.extend({
 					initialProfileList: profileListData,
 					initialHostHints: hostHints,
 					initialInterfaces: netIfaces,
+					showPreviewModal: function(previewOpts) {
+						showPreviewModal({
+							mode: 'composer',
+							title: previewOpts.title,
+							previewArgs: previewOpts.previewArgs
+						});
+					},
 					onTabChange: function(tabId) {
 						setEditorHash(sectionId, tabId);
 					},
@@ -374,7 +460,7 @@ return view.extend({
 						errBox.show(_('Content exceeds the 256 KiB inline transfer limit.'));
 						return;
 					}
-					var parsed = snippets.parseJsonObject(raw);
+					var parsed = parseJsonObject(raw);
 					if (!parsed.ok) {
 						errBox.show(parsed.error);
 						return;
@@ -539,9 +625,13 @@ return view.extend({
 							'class': 'btn cbi-button cbi-button-action',
 							'disabled': (busy || !c.exists || c.invalid) ? 'disabled' : null,
 							'click': function() {
-								composerView.showPreviewModal(_('Preview & Check: %s').format(c.name || c.id), {
-									section_id: c.id,
-									validate: true
+								showPreviewModal({
+									mode: 'composer',
+									title: _('Preview & Check: %s').format(c.name || c.id),
+									previewArgs: {
+										section_id: c.id,
+										validate: true
+									}
 								});
 							}
 						}, _('Preview & Check')),
@@ -636,7 +726,7 @@ return view.extend({
 							'type': 'button',
 							'class': 'btn cbi-button cbi-button-action',
 							'disabled': (busy || !p.exists) ? 'disabled' : null,
-							'click': function() { showStandalonePreviewModal(p); }
+							'click': function() { showPreviewModal({ mode: 'standalone', profile: p }); }
 						}, _('Preview & Check')),
 						' ',
 						E('button', {

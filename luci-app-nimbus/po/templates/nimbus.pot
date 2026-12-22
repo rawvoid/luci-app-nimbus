@@ -2054,7 +2054,7 @@ msgstr ""
 msgid "-- Select Configuration --"
 msgstr ""
 
-msgid "TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)"
+msgid "TCP Redirect + UDP TPROXY"
 msgstr ""
 
 msgid "Fail-Open on Error"
@@ -2132,7 +2132,7 @@ msgstr ""
 msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\". Select \"dnsmasq -> Local sing-box DNS\" for strict zero DNS leak protection."
 msgstr ""
 
-msgid "Do Not Manage (Keep Existing dnsmasq)"
+msgid "Do Not Manage"
 msgstr ""
 
 msgid "dnsmasq -> Local sing-box DNS"

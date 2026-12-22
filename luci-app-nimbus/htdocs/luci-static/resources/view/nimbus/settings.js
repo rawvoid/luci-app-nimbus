@@ -131,7 +131,7 @@ return view.extend({
 		}
 
 		o = sGlobal.option(form.ListValue, 'proxy_mode', _('Proxy Mode'));
-		o.value('tproxy_redirect', _('TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)'));
+		o.value('tproxy_redirect', _('TCP Redirect + UDP TPROXY'));
 		o.default = 'tproxy_redirect';
 
 		o = sGlobal.option(form.Flag, 'fail_open', _('Fail-Open on Error'),
@@ -251,7 +251,7 @@ return view.extend({
 
 		var oDnsMode = sDns.option(form.ListValue, 'mode', _('DNS Mode'),
 			_('Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to "Do Not Manage". Select "dnsmasq -> Local sing-box DNS" for strict zero DNS leak protection.'));
-		oDnsMode.value('none', _('Do Not Manage (Keep Existing dnsmasq)'));
+		oDnsMode.value('none', _('Do Not Manage'));
 		oDnsMode.value('dnsmasq_singbox', _('dnsmasq -> Local sing-box DNS'));
 		oDnsMode.value('dnsmasq_custom', _('dnsmasq -> Custom Upstreams'));
 		oDnsMode.default = 'none';

@@ -23,7 +23,7 @@ function renderStateBadge(state) {
 
 function formatProxyMode(mode) {
 	if (!mode || mode === 'tproxy_redirect')
-		return _('TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)');
+		return _('TCP Redirect + UDP TPROXY');
 	return String(mode);
 }
 
@@ -618,7 +618,7 @@ return view.extend({
 			} else if (eff.dns_mode && eff.dns_mode !== 'none') {
 				dnsText = eff.dns_mode;
 			} else {
-				dnsText = _('Do Not Manage (Keep Existing dnsmasq)');
+				dnsText = _('Do Not Manage');
 			}
 
 			var proxyLocalText = _('Disabled');

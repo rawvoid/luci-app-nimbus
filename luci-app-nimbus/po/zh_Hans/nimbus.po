@@ -2059,8 +2059,8 @@ msgstr "选择一套编排配置，或选择一个启用了“允许作为活动
 msgid "-- Select Configuration --"
 msgstr "-- 请选择配置 --"
 
-msgid "TPROXY + Redirect (TCP REDIRECT + UDP TPROXY)"
-msgstr "TPROXY + Redirect（TCP REDIRECT + UDP TPROXY）"
+msgid "TCP Redirect + UDP TPROXY"
+msgstr "TCP Redirect + UDP TPROXY"
 
 msgid "Fail-Open on Error"
 msgstr "故障回落直连 (Fail-Open)"
@@ -2137,8 +2137,8 @@ msgstr "DNS 模式"
 msgid "Original dnsmasq settings are backed up before takeover and restored automatically when stopped or set to \"Do Not Manage\". Select \"dnsmasq -> Local sing-box DNS\" for strict zero DNS leak protection."
 msgstr "接管前自动备份原始 dnsmasq 设置，停止服务或切回“不接管”时自动还原。如需严格防 DNS 泄漏，请选择“dnsmasq -> 本机 sing-box DNS”。"
 
-msgid "Do Not Manage (Keep Existing dnsmasq)"
-msgstr "不接管（保持现有 dnsmasq 配置）"
+msgid "Do Not Manage"
+msgstr "不接管"
 
 msgid "dnsmasq -> Local sing-box DNS"
 msgstr "dnsmasq -> 本机 sing-box DNS"

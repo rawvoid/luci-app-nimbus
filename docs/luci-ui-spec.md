@@ -106,6 +106,7 @@ E('div', { 'class': 'cbi-checkbox' }, [
 | Tab 内多个子模块视觉割裂 | 平铺多张顶层卡片或 `div.cbi-map` 会生成重复外框；单一 `div.cbi-section` 内嵌套子 `.cbi-section` 可由主题自动合并外框并补分隔线 | Tab 内容根容器固定为单一 `div.cbi-section` |
 | 裸 `<input type="checkbox">` 错位或移动端不可见 | 主题依赖 `.cbi-checkbox input + label::before` 自绘或对齐 | 使用 `.cbi-checkbox` + 唯一 `id`/`for` 空 `<label>` |
 | 工具栏内独立 `<select>` 被拉满整行 | Vantage `.vt-main select` 全局设为 `width: 100%` | 行内工具栏 `<select>` 可设 `width:auto;` |
+| iOS 上整页出现横向滚动条（桌面浏览器模拟不复现） | iOS WebKit 中 `<select>` 框宽正常，但超长选项文字仍计入页面可滚动宽度（Vantage 下实测） | 固定选项文案保持简短（手机框内一行放得下），细节放到字段说明中 |
 | 多行代码/JSON `<textarea>` 宽度受限 | Bootstrap 默认将通用 `<textarea>` 设为 `width: 210px`，Vantage 表单区域受 `--field-max`（`360px`）约束 | 代码/JSON/日志 `<textarea>` 使用 `.cbi-input-textarea` 并设 `width:100%;` |
 | `.cbi-value-field` 内纯文本/只读内容偏上不居中 | Vantage 仅对 `.cbi-value-field > div:not([class])` 启用 `min-height: var(--ctl-h); display: flex; align-items: center;` | 只读文本、行内元素组合及 `.control-group` 在 `.cbi-value-field` 内统一包一层无类 `<div>` |
 | `.label` 展示长文案或多标签列表时换行溢出边框且撑宽列 | Vantage 将 `.label` 固定为 `height: 22px`（未设 `white-space: nowrap` 且无纵向外边距），Bootstrap 则强制 `white-space: nowrap` 并转为全大写 | `.label` 仅用于简短单行状态徽标；规则引用、出站组列表等改用 `<small>` 内行内元素（`<strong>`、`<span>`、`<em>`）渲染，条目较多时折叠为 `(+N more)` 链接配 `title` 与详情弹窗 |

@@ -2485,7 +2485,6 @@ function delete_composer(section_id, opts) {
 }
 
 export {
-	SCHEMA_VERSION,
 	DEFAULT_EXCLUDE_TYPES,
 	DEFAULT_STRIP_FIELDS,
 	deep_clone,
@@ -2504,7 +2503,6 @@ export {
 	get_enabled_node_sets_for_profile,
 	resolve_composer_path,
 	find_composers_using_profile,
-	generate_api_secret,
 	import_from_profile_file,
 	create_composer,
 	delete_composer,

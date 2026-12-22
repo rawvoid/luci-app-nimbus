@@ -874,7 +874,6 @@ function delete_profile(section_id, opts) {
 
 export {
 	CRON_TAG,
-	CRON_EXPR,
 	MAX_UPLOAD_PROFILE_BYTES,
 	list_profiles,
 	save_profile_content,
@@ -883,7 +882,6 @@ export {
 	delete_profile,
 	update_profiles,
 	run_scheduled_updates,
-	has_auto_update_subscriptions,
 	build_cron_line,
 	sync_cron
 };

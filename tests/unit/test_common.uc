@@ -715,4 +715,19 @@ check(common.find_section_by_filename(fn_uci, 'list_source', 'a.txt', null, (s) 
 	common.find_section_by_filename(fn_uci, 'profile', 's.json', null)?.id == 'p_sub',
 	'common.find_section_by_filename honors skip_id and optional filter_fn without restricting profiles');
 
+let m1 = common.load_module('state_store');
+let m2 = common.load_module('state_store');
+check(type(m1) == 'object' && m1 === m2 && type(m1.read) == 'function',
+	'common.load_module loads module cleanly and caches the module object');
+
+for (let bad in [ '../foo', "a'; exit(1); '", '', null ]) {
+	let threw = false;
+	try {
+		common.load_module(bad);
+	} catch (e) {
+		threw = true;
+	}
+	check(threw, sprintf('common.load_module rejects invalid module name: %s', '' + bad));
+}
+
 printf('test_common.uc: %d assertions passed\n', passed);

@@ -1681,6 +1681,24 @@ function log_msg(level, msg, log_path) {
 	return ok;
 }
 
+let _lazy_mod_cache = {};
+
+function load_module(name) {
+	if (type(name) != 'string' || !match(name, /^[a-z0-9_]+$/))
+		die(sprintf('invalid module name: %s', '' + name));
+	if (!exists(_lazy_mod_cache, name)) {
+		try {
+			_lazy_mod_cache[name] = loadstring(sprintf("import * as m from '%s'; return m;", name))();
+		} catch (e) {
+			// Direct execution without -L (or rpcd-mod-ucode) resolves via /usr/share/ucode/nimbus symlink.
+			if (index('' + e, 'Unable to resolve path for module') < 0)
+				die(e);
+			_lazy_mod_cache[name] = loadstring(sprintf("import * as m from 'nimbus.%s'; return m;", name))();
+		}
+	}
+	return _lazy_mod_cache[name];
+}
+
 export {
 	RUN_DIR,
 	STATE_FILE,
@@ -1820,5 +1838,6 @@ export {
 	normalize_abs_dir,
 	normalize_abs_file,
 	has_kernel_ipv6,
-	log_msg
+	log_msg,
+	load_module
 };

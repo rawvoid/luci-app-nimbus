@@ -21,22 +21,10 @@ const ALLOWED_MODS = {
 	core_manager: true
 };
 
-let mod_cache = {};
-
 function load_mod(name) {
 	if (!exists(ALLOWED_MODS, name))
 		die(sprintf('disallowed supervisor module: %s', '' + name));
-	if (!exists(mod_cache, name)) {
-		try {
-			mod_cache[name] = loadstring(sprintf("import * as m from '%s'; return m;", name))();
-		} catch (e) {
-			// Direct execution (/usr/share/nimbus/supervisor.uc without -L) resolves via /usr/share/ucode/nimbus symlink.
-			if (index('' + e, 'Unable to resolve path for module') < 0)
-				die(e);
-			mod_cache[name] = loadstring(sprintf("import * as m from 'nimbus.%s'; return m;", name))();
-		}
-	}
-	return mod_cache[name];
+	return common.load_module(name);
 }
 
 const DEFAULT_MAX_RETRIES = 3;
@@ -434,7 +422,8 @@ function build_standby_base_state(is_waiting, uci_cfg, old_state, net_ctx, bctx,
 			version: bctx?.core_version || old_state?.core?.version || null,
 			bin_sha256: null,
 			bin_size: st_core_bin?.size ?? null,
-			bin_mtime: st_core_bin?.mtime ?? null
+			bin_mtime: st_core_bin?.mtime ?? null,
+			bin_inode: st_core_bin?.inode ?? null
 		}
 		: old_state?.core;
 

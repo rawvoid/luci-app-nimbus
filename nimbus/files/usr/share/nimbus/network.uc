@@ -877,7 +877,6 @@ function resolve_wan_upstream_dns(uci_cfg, opts) {
 }
 
 export {
-	is_valid_uci_iface,
 	is_valid_ifname,
 	filter_ifname_list,
 	classify_ip_or_cidr,

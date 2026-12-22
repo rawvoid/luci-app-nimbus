@@ -13,14 +13,10 @@ const ALLOWED_MODS = {
 	core_manager: true
 };
 
-let mod_cache = {};
-
 function load_mod(name) {
 	if (!exists(ALLOWED_MODS, name))
 		die(sprintf('disallowed worker module: %s', '' + name));
-	if (!exists(mod_cache, name))
-		mod_cache[name] = loadstring(sprintf("import * as m from '%s'; return m;", name))();
-	return mod_cache[name];
+	return common.load_module(name);
 }
 
 const OPS = {

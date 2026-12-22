@@ -411,8 +411,6 @@ function ensure_routes(opts) {
 }
 
 export {
-	parse_route_params,
-	tune_udp_buffers,
 	apply_side_sysctls,
 	restore_side_sysctls,
 	setup_routes,

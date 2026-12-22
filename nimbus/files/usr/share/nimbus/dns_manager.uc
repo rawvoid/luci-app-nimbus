@@ -1313,14 +1313,10 @@ function apply_dns(uci_cfg, opts) {
 }
 
 export {
-	BACKUP_FIELDS,
 	parse_dnsmasq_nftset_support,
-	probe_dnsmasq_capabilities,
 	compute_dnsmasq_bin_sig,
-	resolve_dnsmasq_cap_path,
 	try_get_cached_dnsmasq_nftset,
 	resolve_dnsmasq_nftset,
-	resolve_dnsmasq_confdir,
 	resolve_direct_dns_for_acl,
 	diff_dom_rule_sigs,
 	compile_acl_dns,

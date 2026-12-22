@@ -4,20 +4,6 @@ import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
 
-let _cb_mod = null;
-function load_config_builder() {
-	if (!_cb_mod) {
-		try {
-			_cb_mod = loadstring("import * as m from 'config_builder'; return m;")();
-		} catch (e) {
-			if (index('' + e, 'Unable to resolve path for module') < 0)
-				die(e);
-			_cb_mod = loadstring("import * as m from 'nimbus.config_builder'; return m;")();
-		}
-	}
-	return _cb_mod;
-}
-
 const DEFAULT_BIN_DIR = common.BIN_DIR;
 const DEFAULT_REPO = 'SagerNet/sing-box';
 const DEFAULT_WORK_DIR = '/tmp/nimbus-core-dl';
@@ -1623,7 +1609,7 @@ function precheck_switch_core(bin_path, opts) {
 	let svc_active = (cur_state.state == 'running' || cur_state.state == 'lockdown' || cur_state.state == 'waiting');
 
 	if (svc_active && length(trim('' + (uci_data?.global?.active_profile || ''))) > 0) {
-		let bres = load_config_builder().build_config({
+		let bres = common.load_module('config_builder').build_config({
 			uci: uci_data,
 			uci_confdir: options.uci_confdir,
 			uci_savedir: options.uci_savedir,

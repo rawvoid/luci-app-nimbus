@@ -675,7 +675,6 @@ function clean_list_content(content, opts) {
 
 export {
 	DEFAULT_CRON_EXPR,
-	is_section_enabled,
 	normalize_lan_mode,
 	normalize_policy,
 	normalize_proto,

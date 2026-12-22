@@ -865,6 +865,7 @@ check(st_wait?.state == 'waiting' && st_wait?.static_guard === true && st_wait?.
 	!exists(st_wait?.effective, 'tun_iface') &&
 	!exists(st_wait?.effective?.inbound_sources, 'tun') &&
 	st_wait?.core?.bin_size != null &&
+	type(st_wait?.core?.bin_inode) == 'int' && st_wait.core.bin_inode == fs.stat(singbox_bin)?.inode &&
 	fs.stat(wait_env.NIMBUS_CONFIG_FILE) == null &&
 	index(wait_rules, 'chain input_guard_dns {') >= 0 &&
 	index(wait_rules, 'chain forward_guard {') >= 0,

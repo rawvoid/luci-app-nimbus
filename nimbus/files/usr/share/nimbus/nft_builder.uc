@@ -8,7 +8,6 @@ const DOM_SET_TIMEOUT_EXPR = (common.DOM_SET_TIMEOUT_SEC % 3600 == 0)
 	? sprintf('%dh', common.DOM_SET_TIMEOUT_SEC / 3600)
 	: sprintf('%ds', common.DOM_SET_TIMEOUT_SEC);
 const DOM_SET_FLAGS = [ 'flags timeout', 'timeout ' + DOM_SET_TIMEOUT_EXPR ];
-const LAN_RULE_POLICIES = { bypass: true, proxy: true, block: true };
 const OUTPUT_RULE_POLICIES = { bypass: true, proxy: true };
 
 // Conntrack mark 2-bit verdict layout (mask 0x30):
@@ -121,8 +120,7 @@ function filter_mac_list(list) {
 	return out;
 }
 
-function parse_device_rules(uci_cfg, opts) {
-	let acc_cfg = ac.parse_access_config(uci_cfg, opts);
+function parse_device_rules(acc_cfg) {
 	let rules = [];
 	for (let dev in acc_cfg.devices) {
 		if (!dev.enabled)
@@ -145,9 +143,8 @@ function parse_device_rules(uci_cfg, opts) {
 	return rules;
 }
 
-function parse_access_rules(uci_cfg, opts) {
+function parse_access_rules(uci_cfg, acc_cfg, opts) {
 	let options = opts || {};
-	let acc_cfg = ac.parse_access_config(uci_cfg, options);
 	if (!acc_cfg.enabled)
 		return [];
 
@@ -599,16 +596,15 @@ function compute_eval_flags(proxy_local, lan_mode, default_policy, dev_rules, ac
 
 function prepare_eval_inputs(uci_cfg, options) {
 	let g = uci_cfg?.global || {};
-	let acc = uci_cfg?.access || {};
 	let ctx = options.context || {};
+	let acc_cfg = ac.parse_access_config(uci_cfg, options);
 
-	let proxy_local_raw = options.proxy_local ?? g.proxy_local ?? '0';
-	let proxy_local = (proxy_local_raw == '1' || proxy_local_raw === 1 || proxy_local_raw === true);
-	let lan_mode = ac.normalize_lan_mode(options.lan_device_mode ?? acc.lan_device_mode ?? 'default_proxy');
-	let default_policy = ac.normalize_policy(options.default_policy ?? acc.default_policy, 'proxy');
+	let proxy_local = common.to_bool(options.proxy_local ?? g.proxy_local, false);
+	let lan_mode = acc_cfg.lan_device_mode;
+	let default_policy = acc_cfg.default_policy;
 
-	let dev_rules = parse_device_rules(uci_cfg, options);
-	let acl_rules = parse_access_rules(uci_cfg, options);
+	let dev_rules = parse_device_rules(acc_cfg);
+	let acl_rules = parse_access_rules(uci_cfg, acc_cfg, options);
 	let fakeip_v4 = net.filter_ip_list(options.fakeip_v4 ?? ctx?.fakeip?.ipv4, 4);
 	let fakeip_v6 = net.filter_ip_list(options.fakeip_v6 ?? ctx?.fakeip?.ipv6, 6);
 	let flags = compute_eval_flags(proxy_local, lan_mode, default_policy, dev_rules, acl_rules, fakeip_v4, fakeip_v6);
@@ -651,8 +647,7 @@ function prepare_rules_plan_ctx(uci_cfg, options) {
 		? options.topology
 		: net.resolve_context(uci_cfg, options).topology;
 
-	let hijack_dns_raw = options.hijack_lan_dns ?? d.hijack_lan_dns ?? '0';
-	let hijack_lan_dns = (hijack_dns_raw == '1' || hijack_dns_raw === 1 || hijack_dns_raw === true);
+	let hijack_lan_dns = common.to_bool(options.hijack_lan_dns ?? d.hijack_lan_dns, false);
 
 	let om_res = resolve_mark_param(
 		options.outbound_mark ?? ctx.effective_outbound_mark ?? p.outbound_mark,
@@ -1040,21 +1035,22 @@ function build_rules_plan(uci_cfg, opts) {
 function get_declared_src_sets(uci_cfg, opts) {
 	let options = opts || {};
 	let uci_data = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let eval_in = prepare_eval_inputs(uci_data, options);
+	let plan = build_rules_plan(uci_data, {
+		...options,
+		topology: (options.topology == 'side') ? 'side' : 'main',
+		skip_skgid: true,
+		outbound_mark: common.DEFAULT_OUTBOUND_MARK,
+		proxy_mark: common.DEFAULT_PROXY_MARK,
+		redirect_port: common.DEFAULT_REDIRECT_PORT,
+		tproxy_port: common.DEFAULT_TPROXY_PORT
+	});
+	if (!plan.ok)
+		die(plan.error || 'failed to build nftables rules plan');
 
 	let out = {};
-	for (let r in eval_in.acl_rules) {
-		if (r.match_type != 'ip_list')
-			continue;
-		let in_lan = eval_in.need_traffic_eval && exists(LAN_RULE_POLICIES, r.policy);
-		let in_out_v4 = (eval_in.out_tcp_v4 && rule_applies_to_output(r, 'tcp')) ||
-			(eval_in.out_udp_v4 && rule_applies_to_output(r, 'udp'));
-		let in_out_v6 = (eval_in.out_tcp_v6 && rule_applies_to_output(r, 'tcp')) ||
-			(eval_in.out_udp_v6 && rule_applies_to_output(r, 'udp'));
-		if (r.set_v4 != null && (in_lan || in_out_v4))
-			out[r.set_v4] = true;
-		if (r.set_v6 != null && (in_lan || in_out_v6))
-			out[r.set_v6] = true;
+	for (let sname in keys(plan.used_sets)) {
+		if (substr(sname, 0, 4) == 'src_')
+			out[sname] = true;
 	}
 	return out;
 }

@@ -310,7 +310,7 @@ table inet nimbus {
 EOF
 nft -c -f /tmp/nimbus-probe-tproxy.nft
 
-ucode -S -L "$NIMBUS_LIB" -e "import * as nft from 'nft_manager'; print(nft.build_static_guard_rules());" > /tmp/nimbus-probe-lockdown.nft
+ucode -S -L "$NIMBUS_LIB" -e "import * as nb from 'nft_builder'; print(nb.build_static_guard_rules());" > /tmp/nimbus-probe-lockdown.nft
 nft -c -f /tmp/nimbus-probe-lockdown.nft
 
 nft_fixture_count=0

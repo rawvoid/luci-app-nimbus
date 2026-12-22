@@ -3,6 +3,8 @@
 
 import * as fs from 'fs';
 import * as common from 'common';
+import * as nb from 'nft_builder';
+import * as fw4_diag from 'fw4_diag';
 import * as nft from 'nft_manager';
 
 let passed = 0;
@@ -591,7 +593,7 @@ check(parsed_named.ok === true &&
 	'parse_counters maps tcp_proxied to tcp_connections and parses udp/acl_blocked/lockdown counters accurately');
 
 // Supernet poisoning defense inside filter_source_ip_list + 2500-CIDR chunking performance + fw4 diagnostics
-let poison_filtered = nft.filter_source_ip_list([ '1.0.0.0/1', '128.0.0.0/1', '198.0.0.0/8', '32.0.0.0/3', '1.0.1.0/24' ], 4);
+let poison_filtered = nb.filter_source_ip_list([ '1.0.0.0/1', '128.0.0.0/1', '198.0.0.0/8', '32.0.0.0/3', '1.0.1.0/24' ], 4);
 check(length(poison_filtered) == 1 && poison_filtered[0] == '1.0.1.0/24',
 	'filter_source_ip_list blocks supernet and reserved-overlapping CIDRs');
 
@@ -599,13 +601,13 @@ let big_v4 = [];
 for (let i = 1; i <= 2500; i++)
 	push(big_v4, sprintf('11.%d.%d.0/24', int(i / 256), i % 256));
 let t0 = clock(true);
-let big_script = nft.build_set_reload_script({ src_big_v4: big_v4 });
+let big_script = nb.build_set_reload_script({ src_big_v4: big_v4 });
 let t1 = clock(true);
 let big_ms = ((t1[0] - t0[0]) * 1000) + int((t1[1] - t0[1]) / 1000000);
 check(length(big_script) > 10000 && big_ms < 2000 && index(big_script, ',\n\t') >= 0,
 	sprintf('O(N) build_set_reload_script handles 2500 CIDRs quickly (%dms)', big_ms));
 
-let fw_adv = nft.check_fw4_lan_input(
+let fw_adv = fw4_diag.check_system_policies(
 	{
 		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
@@ -625,9 +627,9 @@ let fw_adv = nft.check_fw4_lan_input(
 		}
 	}
 );
-check(length(fw_adv) == 4, 'check_fw4_lan_input detects zone REJECT, syn_flood, side drop_invalid, and IPv6 localservice');
+check(length(fw_adv) == 4, 'check_system_policies detects zone REJECT, syn_flood, side drop_invalid, and IPv6 localservice');
 
-let fw_adv_no_v6 = nft.check_fw4_lan_input(
+let fw_adv_no_v6 = fw4_diag.check_system_policies(
 	{
 		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
@@ -647,7 +649,7 @@ let fw_adv_no_v6 = nft.check_fw4_lan_input(
 		}
 	}
 );
-check(length(fw_adv_no_v6) == 3, 'check_fw4_lan_input skips IPv6 localservice warning when kernel IPv6 is disabled');
+check(length(fw_adv_no_v6) == 3, 'check_system_policies skips IPv6 localservice warning when kernel IPv6 is disabled');
 
 // 7. Adversarial hardening regressions: proxy_local direct_dns :53 exemption, prerouting_dns @reserved return, Fake-IP & non-TCP/UDP/ICMP 0x20 leak guard, and dom_* expires=0 / exclude_dom_sets
 let pl_direct_dns = nft.apply_rules({
@@ -690,13 +692,13 @@ let pl_fakeip_ula = nft.apply_rules({
 	fakeip_v4: [ '198.18.0.0/15' ],
 	fakeip_v6: [ 'fc00::/18' ]
 });
-let pl_rfc1918_dns = nft.generate_rules({
+let pl_rfc1918_dns = nb.generate_rules({
 	uci: {},
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
 	acl_direct_dns: '192.168.1.1'
 });
-let pl_linklocal_dns = nft.generate_rules({
+let pl_linklocal_dns = nb.generate_rules({
 	uci: {},
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
@@ -756,11 +758,11 @@ check(length(exp_snap.dom_r_test_v4 || []) == 1 &&
 //    unchanged rules fast-skip, live counter preservation across rebuilds, and >8 dom_* terse pre-filtered snapshot
 let threw_obj_tok = false;
 try {
-	nft.make_dom_set_names({ id: 'r_bad_obj' });
+	nb.make_dom_set_names({ id: 'r_bad_obj' });
 } catch (e) {
 	threw_obj_tok = (index('' + e, 'sanitize_set_token: expected string or int id, got object') >= 0);
 }
-check(threw_obj_tok === true && nft.sanitize_set_token(42) == '42' && nft.sanitize_set_token('r-1') == 'r_1',
+check(threw_obj_tok === true && nb.sanitize_set_token(42) == '42' && nb.sanitize_set_token('r-1') == 'r_1',
 	'sanitize_set_token rejects object input immediately while accepting string and int IDs');
 
 let missing_src_res = nft.apply_rules({
@@ -790,7 +792,7 @@ check(missing_src_res.ok === false && missing_src_res.code == common.ERR_INVALID
 	dom_only_no_src.ok === true,
 	'apply_rules rejects missing source_entries for IP list rules while allowing domain-only list rules');
 
-let trusted_rules = nft.generate_rules({
+let trusted_rules = nb.generate_rules({
 	uci: {},
 	mode: 'tproxy_redirect',
 	access_rules: [
@@ -952,8 +954,8 @@ check(length(keys(snap_empty)) == 0 && empty_target_calls == 0,
 // 9. Track 1 regressions: fast_hash_hex token truncation, list_sets.nft & wan_sets.nft sidecar invalidation, and reload_sets trusted + No-Op Skip
 let long_id_a = 'very_long_rule_identifier_exceeding_forty_characters_alpha';
 let long_id_b = 'very_long_rule_identifier_exceeding_forty_characters_bravo';
-let tok_a = nft.sanitize_set_token(long_id_a);
-let tok_b = nft.sanitize_set_token(long_id_b);
+let tok_a = nb.sanitize_set_token(long_id_a);
+let tok_b = nb.sanitize_set_token(long_id_b);
 check(length(tok_a) == 39 && length(tok_b) == 39 && tok_a != tok_b &&
 	substr(tok_a, 27) == substr(common.fast_hash_hex(long_id_a), 0, 12),
 	'sanitize_set_token truncates >40-char IDs deterministically using 12-char fast_hash_hex suffix');
@@ -1176,7 +1178,7 @@ check(p_iif >= 0 && p_dnat > p_iif && p_rep > p_dnat && p_0x10 > p_rep &&
 	'prerouting_acl (dstnat - 10) hoists cached ct mark returns before outbound_mark/invalid and prerouting_tproxy (dstnat + 4) checks != 0x20 + invalid/untracked before @lan_ifaces while preserving fib/@lan_*');
 
 // fakeip_* must no longer be accepted by reload_sets / build_set_reload_script
-check(nft.build_set_reload_script({ fakeip_v4: [ '198.18.0.0/15' ], fakeip_v6: [ 'fc00::/18' ] }) == '',
+check(nb.build_set_reload_script({ fakeip_v4: [ '198.18.0.0/15' ], fakeip_v6: [ 'fc00::/18' ] }) == '',
 	'is_reloadable_set_name excludes non-hot-reloadable fakeip_* sets');
 
 // Check all 4 (has_lan_proxy, has_any_block) combinations for hot-reload ct mark closure & forward_acl 4 states
@@ -1476,7 +1478,7 @@ check(sc_hotplug.ok === true && nft.table_exists({ nft_bin: nft_bin }) === true,
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up short_circuit_bypass live table');
 
 // 11. Step 4 regressions: dns_redirect='1' diagnostic, simplified parse_counters/get_counters, and >16-elem set formatting
-let dns_redir_main = nft.check_fw4_lan_input(
+let dns_redir_main = fw4_diag.check_system_policies(
 	{
 		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '0' }
@@ -1498,9 +1500,9 @@ let dns_redir_main = nft.check_fw4_lan_input(
 );
 check(length(dns_redir_main) == 1 &&
 	index(dns_redir_main[0]?.message || '', 'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4)') == 0,
-	'check_fw4_lan_input detects enabled dnsmasq dns_redirect=1 even when hijack_lan_dns=0 on main router');
+	'check_system_policies detects enabled dnsmasq dns_redirect=1 even when hijack_lan_dns=0 on main router');
 
-let dns_redir_disabled = nft.check_fw4_lan_input(
+let dns_redir_disabled = fw4_diag.check_system_policies(
 	{
 		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '0' }
@@ -1520,11 +1522,11 @@ let dns_redir_disabled = nft.check_fw4_lan_input(
 	}
 );
 check(length(dns_redir_disabled) == 0,
-	'check_fw4_lan_input skips disabled dnsmasq sections with dns_redirect=1');
+	'check_system_policies skips disabled dnsmasq sections with dns_redirect=1');
 
 // Multi-instance dnsmasq: LAN instance has localservice=0 while unrelated guest instance has localservice=1 -> no false positive;
 // two LAN-serving instances both triggering dns_redirect & localservice -> deduplicated to 1 each
-let dns_multi_clean = nft.check_fw4_lan_input(
+let dns_multi_clean = fw4_diag.check_system_policies(
 	{
 		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
@@ -1549,9 +1551,9 @@ let dns_multi_clean = nft.check_fw4_lan_input(
 	}
 );
 check(length(dns_multi_clean) == 0,
-	'check_fw4_lan_input scopes IPv6 localservice check to DNS-enabled LAN-serving dnsmasq instances (notinterface wins over interface, port=0 and localservice=false ignored)');
+	'check_system_policies scopes IPv6 localservice check to DNS-enabled LAN-serving dnsmasq instances (notinterface wins over interface, port=0 and localservice=false ignored)');
 
-let dns_partial_excl = nft.check_fw4_lan_input(
+let dns_partial_excl = fw4_diag.check_system_policies(
 	{
 		global: { lan_interfaces: [ 'lan', 'lan2' ] },
 		dns: { hijack_lan_dns: '1' }
@@ -1571,9 +1573,9 @@ let dns_partial_excl = nft.check_fw4_lan_input(
 	}
 );
 check(length(dns_partial_excl) == 1 && index(dns_partial_excl[0]?.message || '', 'localservice') >= 0,
-	'check_fw4_lan_input still warns when another LAN interface remains served after notinterface exclusion');
+	'check_system_policies still warns when another LAN interface remains served after notinterface exclusion');
 
-let dns_multi_dedup = nft.check_fw4_lan_input(
+let dns_multi_dedup = fw4_diag.check_system_policies(
 	{
 		global: { lan_interfaces: [ 'lan' ] },
 		dns: { hijack_lan_dns: '1' }
@@ -1594,7 +1596,7 @@ let dns_multi_dedup = nft.check_fw4_lan_input(
 	}
 );
 check(length(dns_multi_dedup) == 2,
-	'check_fw4_lan_input deduplicates dns_redirect and localservice warnings across multiple dnsmasq instances');
+	'check_system_policies deduplicates dns_redirect and localservice warnings across multiple dnsmasq instances');
 
 let legacy_ctrs = nft.parse_counters({
 	nftables: [
@@ -1721,13 +1723,13 @@ check(system([ nft_bin, 'delete', 'table', 'inet', 'nimbus_probe' ]) == 0 &&
 	'clean up isolated dstnat coexistence and probe tables');
 
 // 12b. generate_rules() honors explicit options.acl_direct_dns and NEVER resurrects stale context.acl_direct_dns or options.direct_dns_server
-let explicit_dns_rules = nft.generate_rules({
+let explicit_dns_rules = nb.generate_rules({
 	uci: { global: { proxy_local: '1' }, dns: { mode: 'dnsmasq_singbox' } },
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
 	acl_direct_dns: '222.246.129.80'
 });
-let null_dns_rules = nft.generate_rules({
+let null_dns_rules = nb.generate_rules({
 	uci: { global: { proxy_local: '1' }, dns: { mode: 'dnsmasq_singbox' } },
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
@@ -1738,7 +1740,7 @@ let null_dns_rules = nft.generate_rules({
 		{ id: 'r_byp', enabled: '1', match_type: 'domain', proto: 'all', domains: [ 'cn.example.com' ], policy: 'bypass' }
 	]
 });
-let omitted_dns_rules = nft.generate_rules({
+let omitted_dns_rules = nb.generate_rules({
 	uci: { global: { proxy_local: '1' }, dns: { mode: 'dnsmasq_singbox' } },
 	mode: 'tproxy_redirect',
 	proxy_local: '1',
@@ -1930,8 +1932,8 @@ check(lean_ports.ok === true &&
 	index(set_p_mrng_blk, 'flags interval') >= 0 && index(set_p_mrng_blk, 'auto-merge') >= 0 && index(set_p_mrng_blk, 'flags constant') < 0,
 	'tcp_udp uses single-rule meta l4proto { tcp, udp }, single port/range inlines without set, discrete multi-port uses flags constant, and range multi-port uses flags interval + auto-merge');
 
-// 14. check_fw4_lan_input: unknown global.lan_interfaces warning and multi-LAN per-interface device resolution
-let fw_unknown_lan = nft.check_fw4_lan_input(
+// 14. check_system_policies: unknown global.lan_interfaces warning and multi-LAN per-interface device resolution
+let fw_unknown_lan = fw4_diag.check_system_policies(
 	{ global: { lan_interfaces: [ 'lan', 'lan_typo' ] }, dns: {} },
 	{
 		skip_network_uci: true,
@@ -1953,9 +1955,9 @@ let fw_unknown_lan = nft.check_fw4_lan_input(
 check(length(fw_unknown_lan) == 1 &&
 	index(fw_unknown_lan[0]?.message || '', 'lan_typo') >= 0 &&
 	index(fw_unknown_lan[0]?.message || '', 'not found') >= 0,
-	'check_fw4_lan_input warns when explicit global.lan_interfaces contains an unknown interface');
+	'check_system_policies warns when explicit global.lan_interfaces contains an unknown interface');
 
-let fw_multi_lan_dev = nft.check_fw4_lan_input(
+let fw_multi_lan_dev = fw4_diag.check_system_policies(
 	{ global: { lan_interfaces: [ 'lan', 'iot' ] }, dns: {} },
 	{
 		skip_network_uci: true,
@@ -1980,7 +1982,7 @@ let fw_multi_lan_dev = nft.check_fw4_lan_input(
 check(length(fw_multi_lan_dev) == 1 &&
 	index(fw_multi_lan_dev[0]?.message || '', '"iot"') >= 0 &&
 	index(fw_multi_lan_dev[0]?.message || '', '"lan"') < 0,
-	'check_fw4_lan_input resolves each LAN interface device independently without options.lan_ifaces pollution');
+	'check_system_policies resolves each LAN interface device independently without options.lan_ifaces pollution');
 
 // 15. Equivalence between get_declared_src_sets() and actual src_* set declarations emitted by generate_rules()
 function extract_declared_src_sets(rules_text) {
@@ -2176,8 +2178,8 @@ for (let tc in eq_cases) {
 		skip_skgid: true,
 		...tc.opts
 	};
-	let declared = nft.get_declared_src_sets(tc.uci, common_opts);
-	let rules_txt = nft.generate_rules({ uci: tc.uci, mode: 'tproxy_redirect', ...common_opts });
+	let declared = nb.get_declared_src_sets(tc.uci, common_opts);
+	let rules_txt = nb.generate_rules({ uci: tc.uci, mode: 'tproxy_redirect', ...common_opts });
 	let generated = extract_declared_src_sets(rules_txt);
 	let decl_s = sorted_set_keys(declared);
 	let gen_s = sorted_set_keys(generated);
@@ -2319,18 +2321,18 @@ check(ov_res.ok === true &&
 	'build/render bundle preserves caller IP overrides and writes canonical structural rules.nft while loading live dom/counters');
 check(nft.delete_table({ nft_bin: nft_bin }).ok === true, 'clean up bundle override live table');
 
-check(nft.resolve_skgid({ skgid: false }) === null &&
-	nft.resolve_skgid({ skgid: 0 }) === null &&
-	nft.resolve_skgid({ skgid: '' }) === null &&
-	nft.resolve_skgid({ skgid: ' 450 ' }) === 450 &&
-	nft.resolve_skgid({ skgid: '4294967295' }) === null &&
-	nft.resolve_skgid({ skgid: 4294967294 }) === 4294967294,
+check(nb.resolve_skgid({ skgid: false }) === null &&
+	nb.resolve_skgid({ skgid: 0 }) === null &&
+	nb.resolve_skgid({ skgid: '' }) === null &&
+	nb.resolve_skgid({ skgid: ' 450 ' }) === 450 &&
+	nb.resolve_skgid({ skgid: '4294967295' }) === null &&
+	nb.resolve_skgid({ skgid: 4294967294 }) === 4294967294,
 	'resolve_skgid delegates bounds validation cleanly to common.parse_int_range');
 
 // 18. Commit 1 hardening: runtime effective_proxy_mark pinning, strict fail-fast mark/port validation,
 //     get_counters error signaling, check_only structural disk invariant, staging/rename/timeout failures,
 //     and tmpfs-unwritable fallback for delete_table & apply_static_guard
-let pin_rules = nft.generate_rules({
+let pin_rules = nb.generate_rules({
 	uci: {
 		global: { proxy_local: '1' },
 		proxy: { proxy_mark: '0x9', outbound_mark: '0xfe', redirect_port: '9991', tproxy_port: '9992' },
@@ -2390,7 +2392,7 @@ let bad_tp = nft.apply_rules({
 });
 let gen_threw = false;
 try {
-	nft.generate_rules({
+	nb.generate_rules({
 		uci: { proxy: { proxy_mark: 'zzz' } },
 		topology: 'main',
 		lan_ifaces: [ 'br-lan' ]
@@ -2538,5 +2540,49 @@ check(sg_tmpfail_rc == 0 &&
 	fs.stat(sg_writable_out) != null &&
 	nft.delete_table({ nft_bin: nft_bin }).ok === true,
 	'apply_static_guard falls back to direct nft execution and still commits rules.nft when out_path is writable but TMPDIR is unwritable');
+
+// 19. Commit 3 cleanup: strict module boundaries (no facade re-exports), mandatory reload_sets output_path,
+//     dynamic synflood_rate/burst diagnostics, and resilient SSOT get_declared_src_sets
+let removed_facade_syms = [
+	'sanitize_set_token', 'make_src_set_names', 'make_dom_set_names',
+	'filter_source_ip_list', 'resolve_skgid', 'get_declared_src_sets',
+	'generate_rules', 'build_static_guard_rules', 'build_set_reload_script',
+	'check_fw4_lan_input', 'check_system_policies'
+];
+let leaked_facade_syms = filter(removed_facade_syms, (sym) => exists(nft, sym));
+check(length(leaked_facade_syms) == 0,
+	'nft_manager no longer re-exports nft_builder/fw4_diag facade symbols');
+
+let rl_no_out = nft.reload_sets({ src_cn_ipv4_v4: [ '1.0.1.0/24' ] }, { dry_run: true });
+check(rl_no_out.ok === false && rl_no_out.code == common.ERR_INVALID_ARG &&
+	index(rl_no_out.error, 'output_path') >= 0,
+	'reload_sets requires explicit output_path and fails fast with E_INVALID_ARG');
+
+let fw_custom_syn = fw4_diag.check_system_policies(
+	{ global: { lan_interfaces: [ 'lan' ] }, dns: {} },
+	{
+		topology: 'main',
+		skip_network_uci: true,
+		lan_ifaces: [ 'br-lan' ],
+		firewall_uci: {
+			defs: { '.type': 'defaults', input: 'ACCEPT', syn_flood: '1', synflood_rate: '200/s', synflood_burst: '400', drop_invalid: '0' },
+			z_lan: { '.type': 'zone', name: 'lan', network: [ 'lan' ], input: 'ACCEPT' }
+		},
+		dhcp_uci: {}
+	}
+);
+check(length(fw_custom_syn) == 1 &&
+	index(fw_custom_syn[0]?.message || '', '(200/s burst 400)') >= 0,
+	'check_system_policies reports configured synflood_rate and synflood_burst dynamically');
+
+let dirty_uci_src = nb.get_declared_src_sets({
+	global: { proxy_local: '1' },
+	proxy: { proxy_mark: 'bad_mark', redirect_port: '99999' },
+	access: { enabled: '1', default_policy: 'proxy', lan_device_mode: 'default_proxy' },
+	s_v4: { '.type': 'list_source', enabled: '1', format: 'ip', family: 'ipv4' },
+	r1: { '.type': 'access_rule', '.index': 0, enabled: '1', match_type: 'list', proto: 'all', list_id: 's_v4', policy: 'bypass' }
+}, { source_entries: { s_v4: { format: 'ip', enabled: true, family: 'ipv4', v4: [ '1.0.1.0/24' ], v6: [] } } });
+check(dirty_uci_src.src_s_v4_v4 === true && length(keys(dirty_uci_src)) == 1,
+	'get_declared_src_sets derives src_* sets via build_rules_plan SSOT without being blocked by unapplied dirty UCI mark/port');
 
 printf('test_nft_manager.uc: %d assertions passed\n', passed);

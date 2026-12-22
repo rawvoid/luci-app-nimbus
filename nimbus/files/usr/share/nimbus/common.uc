@@ -1491,9 +1491,7 @@ function format_hex_u32(n) {
 }
 
 function is_proxy_local(uci_cfg) {
-	let g = uci_cfg?.global || {};
-	let raw = g.proxy_local ?? '0';
-	return (raw == '1' || raw === 1 || raw === true);
+	return to_bool(uci_cfg?.global?.proxy_local, false);
 }
 
 function resolve_group_gid(group_name, group_file) {

@@ -28,7 +28,7 @@ function dnsmasq_serves_lan(sec, lan_names) {
 	return false;
 }
 
-function check_fw4_lan_input(uci_cfg, opts) {
+function check_system_policies(uci_cfg, opts) {
 	let options = opts || {};
 	let nimbus_uci = uci_cfg || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
 	let d = nimbus_uci?.dns || {};
@@ -48,6 +48,8 @@ function check_fw4_lan_input(uci_cfg, opts) {
 	if (type(fw_uci) == 'object') {
 		let default_input = 'ACCEPT';
 		let syn_flood = false;
+		let synflood_rate = '25/s';
+		let synflood_burst = '50';
 		let drop_invalid = false;
 		let has_fw_config = false;
 		let covered_lan = {};
@@ -61,17 +63,30 @@ function check_fw4_lan_input(uci_cfg, opts) {
 				has_fw_config = true;
 				if (sec.input != null && length(trim('' + sec.input)) > 0)
 					default_input = uc(trim('' + sec.input));
-				if (sec.syn_flood == '1' || sec.synflood_protect == '1')
+				if (common.to_bool(sec.syn_flood, false) || common.to_bool(sec.synflood_protect, false))
 					syn_flood = true;
-				if (sec.drop_invalid == '1')
+				if (sec.synflood_rate != null && length(trim('' + sec.synflood_rate)) > 0)
+					synflood_rate = trim('' + sec.synflood_rate);
+				if (sec.synflood_burst != null && length(trim('' + sec.synflood_burst)) > 0)
+					synflood_burst = trim('' + sec.synflood_burst);
+				if (common.to_bool(sec.drop_invalid, false))
 					drop_invalid = true;
 			}
+		}
+
+		let lan_devs_by_name = {};
+		function get_lan_devs(ln) {
+			if (length(lan_names) == 1)
+				return net_ctx.lan_ifaces;
+			if (!exists(lan_devs_by_name, ln))
+				lan_devs_by_name[ln] = net.resolve_lan_devices([ ln ], net_ctx.net_uci, net_ctx.ubus_ifaces);
+			return lan_devs_by_name[ln];
 		}
 
 		for (let k, sec in fw_uci) {
 			if (type(sec) != 'object' || sec['.type'] != 'zone')
 				continue;
-			if (sec.enabled == '0' || sec.enabled === false)
+			if (!common.to_bool(sec.enabled, true))
 				continue;
 
 			has_fw_config = true;
@@ -86,9 +101,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 					continue;
 				}
 				if (length(devs) > 0) {
-					let ln_devs = (length(lan_names) == 1)
-						? net_ctx.lan_ifaces
-						: net.resolve_lan_devices([ ln ], net_ctx.net_uci, net_ctx.ubus_ifaces);
+					let ln_devs = get_lan_devs(ln);
 					let dev_hit = false;
 					for (let dev in ln_devs) {
 						for (let dpat in devs) {
@@ -110,7 +123,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 				continue;
 
 			any_lan_zone_matched = true;
-			if (sec.masq != '1')
+			if (!common.to_bool(sec.masq, false))
 				any_lan_zone_unmasq = true;
 
 			let policy = uc(trim('' + ((sec.input != null && length(trim('' + sec.input)) > 0) ? sec.input : default_input)));
@@ -134,9 +147,10 @@ function check_fw4_lan_input(uci_cfg, opts) {
 		}
 
 		if (syn_flood) {
-			push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
-				'fw4 defaults.syn_flood="1" (25/s burst 50) applies to LAN TCP REDIRECT connections entering INPUT; consider disabling syn_flood or raising synflood_rate/burst if high-concurrency LAN traffic experiences stalls'
-			));
+			push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4, sprintf(
+				'fw4 defaults.syn_flood="1" (%s burst %s) applies to LAN TCP REDIRECT connections entering INPUT; consider disabling syn_flood or raising synflood_rate/burst if high-concurrency LAN traffic experiences stalls',
+				synflood_rate, synflood_burst
+			)));
 		}
 
 		if (topology == 'side' && drop_invalid && (!any_lan_zone_matched || any_lan_zone_unmasq)) {
@@ -146,7 +160,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 		}
 	}
 
-	let hijack_lan_dns = (d.hijack_lan_dns == '1' || d.hijack_lan_dns === 1 || d.hijack_lan_dns === true);
+	let hijack_lan_dns = common.to_bool(d.hijack_lan_dns, false);
 	let check_ipv6_localservice = (hijack_lan_dns && common.has_kernel_ipv6(options) && length(net_ctx.lan_v6) == 0);
 	let dhcp_uci = options.dhcp_uci || common.uci_get_all('dhcp', options.uci_confdir, options.uci_savedir);
 	if (type(dhcp_uci) == 'object') {
@@ -155,10 +169,10 @@ function check_fw4_lan_input(uci_cfg, opts) {
 		for (let k, sec in dhcp_uci) {
 			if (type(sec) != 'object' || sec['.type'] != 'dnsmasq')
 				continue;
-			if (sec.disabled == '1' || sec.disabled === 1 || sec.disabled === true)
+			if (common.to_bool(sec.disabled, false))
 				continue;
 
-			if (!warned_dns_redirect && (sec.dns_redirect == '1' || sec.dns_redirect === 1 || sec.dns_redirect === true)) {
+			if (!warned_dns_redirect && common.to_bool(sec.dns_redirect, false)) {
 				warned_dns_redirect = true;
 				push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
 					'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4), causing split TCP/UDP port-53 hijacking on proxied devices and overriding bypass/block device DNS isolation; disable dnsmasq dns_redirect and use nimbus dns.hijack_lan_dns instead'
@@ -168,7 +182,7 @@ function check_fw4_lan_input(uci_cfg, opts) {
 			if (check_ipv6_localservice && !warned_localservice &&
 				sec.port != '0' && sec.port !== 0 &&
 				dnsmasq_serves_lan(sec, lan_names) &&
-				sec.localservice != '0' && sec.localservice !== 0 && sec.localservice !== false) {
+				common.to_bool(sec.localservice, true)) {
 				warned_localservice = true;
 				push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
 					'dns.hijack_lan_dns="1" while LAN has no IPv6 prefix and dnsmasq localservice="1": hijacked IPv6 GUA DNS queries may be dropped by dnsmasq unless LAN has an IPv6 prefix or localservice is set to 0'
@@ -182,5 +196,5 @@ function check_fw4_lan_input(uci_cfg, opts) {
 
 
 export {
-	check_fw4_lan_input
+	check_system_policies
 };

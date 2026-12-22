@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as common from 'common';
 import * as state_store from 'state_store';
 import * as net from 'network';
+import * as nb from 'nft_builder';
 import * as nft from 'nft_manager';
 import * as dns from 'dns_manager';
 import * as cb from 'config_builder';
@@ -517,14 +518,11 @@ function reload_access_control(uci_cfg, opts) {
 
 		if (options.ip_sets_only === true) {
 			let declared_src = model.access.enabled
-				? nft.get_declared_src_sets(uci_data, {
+				? nb.get_declared_src_sets(uci_data, {
 					topology: live_topology,
 					proxy_local: live_proxy_local,
 					context: runtime_ctx,
-					source_entries: model.source_entries,
-					ubus_dump: options.ubus_dump,
-					proc_route_path: options.proc_route_path,
-					net_ctx: options.net_ctx
+					source_entries: model.source_entries
 				})
 				: {};
 			let sets_map = {};
@@ -534,7 +532,7 @@ function reload_access_control(uci_cfg, opts) {
 				let se = model.source_entries[r.list_id];
 				if (!se || !se.enabled || se.format != 'ip')
 					continue;
-				let sn = nft.make_src_set_names(r.list_id);
+				let sn = nb.make_src_set_names(r.list_id);
 				if (declared_src[sn.v4])
 					sets_map[sn.v4] = se.v4;
 				if (declared_src[sn.v6])

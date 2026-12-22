@@ -4,18 +4,6 @@ import * as fs from 'fs';
 import * as common from 'common';
 import * as net from 'network';
 import * as nb from 'nft_builder';
-import * as fd from 'fw4_diag';
-
-const sanitize_set_token = nb.sanitize_set_token;
-const make_src_set_names = nb.make_src_set_names;
-const make_dom_set_names = nb.make_dom_set_names;
-const filter_source_ip_list = nb.filter_source_ip_list;
-const resolve_skgid = nb.resolve_skgid;
-const get_declared_src_sets = nb.get_declared_src_sets;
-const generate_rules = nb.generate_rules;
-const build_static_guard_rules = nb.build_static_guard_rules;
-const build_set_reload_script = nb.build_set_reload_script;
-const check_fw4_lan_input = fd.check_fw4_lan_input;
 
 const DEFAULT_NFT_BIN = '/usr/sbin/nft';
 const NFT_TIMEOUT_MS = 10000;
@@ -503,7 +491,7 @@ function apply_rules(opts) {
 
 function apply_static_guard(opts) {
 	let options = opts || {};
-	let script = build_static_guard_rules();
+	let script = nb.build_static_guard_rules();
 	let out_path = options.output_path || common.RULES_NFT_FILE;
 
 	if (options.dry_run === true) {
@@ -581,21 +569,15 @@ function delete_table(opts) {
 
 function reload_sets(sets_map, opts) {
 	let options = opts || {};
+	let out_path = options.output_path;
+	if (type(out_path) != 'string' || length(out_path) == 0)
+		return common.fail(common.ERR_INVALID_ARG, 'reload_sets requires explicit output_path');
+
 	let parts = nb.build_set_reload_parts(sets_map, options);
 	if (length(parts.target_names) == 0)
 		return { ok: true, script: '', output_path: null, counts: {} };
 
 	let script = parts.script;
-	let is_wan_only = true;
-	for (let sname in parts.target_names) {
-		if (!match(sname, /^(lan_ifaces|(lan|wan)_(v4|v6))$/)) {
-			is_wan_only = false;
-			break;
-		}
-	}
-
-	let out_path = options.output_path ||
-		(is_wan_only ? common.WAN_SETS_NFT_FILE : common.LIST_SETS_NFT_FILE);
 
 	if (options.dry_run === true) {
 		if (!common.atomic_write(out_path, script, 0600)) {
@@ -654,25 +636,15 @@ function reload_iface_sets(uci_cfg, opts) {
 }
 
 export {
-	sanitize_set_token,
-	make_src_set_names,
-	make_dom_set_names,
-	filter_source_ip_list,
-	resolve_skgid,
 	parse_dynamic_dom_snapshot,
 	snapshot_dynamic_dom_sets,
-	get_declared_src_sets,
-	generate_rules,
-	build_static_guard_rules,
 	apply_rules,
 	apply_static_guard,
 	replay_rules_file,
 	table_exists,
 	delete_table,
-	build_set_reload_script,
 	reload_sets,
 	reload_iface_sets,
 	parse_counters,
-	get_counters,
-	check_fw4_lan_input
+	get_counters
 };

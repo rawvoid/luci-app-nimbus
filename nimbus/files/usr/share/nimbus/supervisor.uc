@@ -9,6 +9,7 @@ import * as rctx from 'runtime_ctx';
 import * as net from 'network';
 import * as cb from 'config_builder';
 import * as nft from 'nft_manager';
+import * as fw4_diag from 'fw4_diag';
 import * as route from 'route_manager';
 import * as dns from 'dns_manager';
 import * as ac from 'access_config';
@@ -848,7 +849,7 @@ function cmd_prepare_start(paths, mode) {
 				'system group "nimbus" not found; router outbound proxy relies solely on SO_MARK anti-loop protection')
 		]);
 	}
-	warnings = state_store.merge_warnings(warnings, nft.check_fw4_lan_input(uci_cfg, {
+	warnings = state_store.merge_warnings(warnings, fw4_diag.check_system_policies(uci_cfg, {
 		uci_confdir: paths.uci_confdir,
 		uci_savedir: paths.uci_savedir,
 		net_ctx: net_ctx

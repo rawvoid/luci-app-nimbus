@@ -80,7 +80,7 @@
 6. **Set 按生命周期精准裁剪与反超网投毒边界**：
    - **动态接口集合**：`lan_ifaces`、`lan_v4`、`lan_v6` 始终声明（`lan_interfaces` 留空时自动取 `fw4` `lan` Zone 接口，并聚合 `@<lan>` 或共享同一 `l3_device` 的别名接口如 `lan6` 填充 `lan_v4`/`lan_v6`）；`wan_v4`、`wan_v6` 仅自动识别为 `topology == 'main'` 时声明与匹配（供主路由拨号后 `hotplug` 热刷；旁路由恒空且 `reload_iface_sets` 已跳过，彻底省略）。主路由扫描由 `network.uc` 自动发现的 `wan_interfaces`（默认路由接口按 `metric` 排序 + `<wname>_6` + 同设备/`@<wan>` 启用中兄弟接口 + `fw4` 中 `name == 'wan'` 或「LAN 转发目标且 `masq='1'`」的非 LAN Zone；冷启动回退常规 UCI WAN 接口）并在填充 `wan_v6` 时过滤链路本地 `fe80::/10` 地址/前缀（`@wan_v4` 与其余前缀原样保留）。
    - **静态按需集合（先建链记录 `used_sets` 再精确声明）**：`reserved_v4` / `reserved_v6` 仅对应族存在实际链引用时声明；`fakeip_v4` / `fakeip_v6` 永不热刷，仅对应族非空且存在实际链引用时声明。
-   - **IP 列表源与规则集合（`src_<id>_v4/v6`、`rule_<id>_v4/v6`、`rule_<id>_ports`）**：严格按实际被生成链引用（`used_sets`）声明，并由 `nft_manager.get_declared_src_sets()` 与 `access_manager.uc` 共享同一事实来源（`short_circuit_bypass`、纯设备阻断或仅单族/单协议 `output_*` 模式下彻底省略无引用集合且 `ip_sets_only` 零误刷）；IP 集合使用 `type ipv4_addr/ipv6_addr; flags interval; auto-merge;`；单端口/单区间规则直接内联而不声明 `rule_<id>_ports`，多端口集合按是否含区间（`-`）分别声明 `flags interval; auto-merge;` 或纯离散 `flags constant;`。远程与本地 `list_source` 强制最小前缀长度（IPv4 `>= 8`、IPv6 `>= 16`）与保留段/Fake-IP 双向重叠拦截；单条 `access_rule` 手填 IP/CIDR 禁止 `/0` 默认路由并清零主机位。同一 `list_source` 仅按其 `family`（`ipv4` 仅声明 `_v4`、`ipv6` 仅声明 `_v6`、`auto` 声明双族）实例化，零恒空异族集合且多规则引用零内存重复。
+   - **IP 列表源与规则集合（`src_<id>_v4/v6`、`rule_<id>_v4/v6`、`rule_<id>_ports`）**：严格按实际被生成链引用（`used_sets`）声明，并由 `nft_builder.get_declared_src_sets()`（直接复用 `build_rules_plan(...).used_sets`）与 `access_manager.uc` 共享同一结构级事实源（`short_circuit_bypass`、纯设备阻断或仅单族/单协议 `output_*` 模式下彻底省略无引用集合且 `ip_sets_only` 零误刷）；IP 集合使用 `type ipv4_addr/ipv6_addr; flags interval; auto-merge;`；单端口/单区间规则直接内联而不声明 `rule_<id>_ports`，多端口集合按是否含区间（`-`）分别声明 `flags interval; auto-merge;` 或纯离散 `flags constant;`。远程与本地 `list_source` 强制最小前缀长度（IPv4 `>= 8`、IPv6 `>= 16`）与保留段/Fake-IP 双向重叠拦截；单条 `access_rule` 手填 IP/CIDR 禁止 `/0` 默认路由并清零主机位。同一 `list_source` 仅按其 `family`（`ipv4` 仅声明 `_v4`、`ipv6` 仅声明 `_v6`、`auto` 声明双族）实例化，零恒空异族集合且多规则引用零内存重复。
    - **动态域名集合（`dom_<id>_v4/v6`）**：为所有已启用的非 `block` `domain`/`domain_list` 规则始终声明双栈集合（与 `dnsmasq` `99-nimbus-acl.conf` 的 `nftset=` 严格对齐，避免 `dnsmasq` 触发 `ENOENT` 日志刷屏）；**严禁声明 `flags interval`**，固定使用纯内核哈希表 `type ipv4_addr/ipv6_addr; flags timeout; timeout 2h;`，实现 $O(1)$ 查找与内核自动过期回收。
 
 ### 2.2 公共 Set 与具名计数器定义（`tproxy_redirect` 主表）
@@ -361,7 +361,7 @@ table inet nimbus {
 ### 2.5 Set 原子热更新事务格式
 
 #### IP 列表源热更新 (`/var/run/nimbus/list_sets.nft`)
-当远程或本地 `format='ip'` 的 `list_source` 内容更新而规则结构与源元数据（`family`/`format`）未变时，`access_manager.uc` 按 `state.json` 中当前已加载主表的运行态 `topology` 与 `effective.proxy_local` 调用 `nft_manager.get_declared_src_sets()` 获取主表实际声明的 `@src_<id>_v4` / `@src_<id>_v6` 集合名（天然与 `list_source.family`、`short_circuit_bypass` 及本机出站裁剪保持单一事实来源，且在运行态主表尚未随拓扑变更或 `proxy_local` 修改重载前不会与当前运行态主表漂移），仅对实际存在的集合执行单事务 `flush set` + `add element` 热刷新，**不删表、不丢动态域名缓存、不触碰 `dnsmasq`、不重启 `sing-box`**：
+当远程或本地 `format='ip'` 的 `list_source` 内容更新而规则结构与源元数据（`family`/`format`）未变时，`access_manager.uc` 按 `state.json` 中当前已加载主表的运行态 `topology` 与 `effective.proxy_local` 调用 `nft_builder.get_declared_src_sets()` 获取主表实际声明的 `@src_<id>_v4` / `@src_<id>_v6` 集合名（直接派生自 `build_rules_plan(...).used_sets`，天然与 `list_source.family`、`short_circuit_bypass` 及本机出站裁剪保持单一事实来源，且在运行态主表尚未随拓扑变更或 `proxy_local` 修改重载前不会与当前运行态主表漂移），仅对实际存在的集合执行单事务 `flush set` + `add element` 热刷新，**不删表、不丢动态域名缓存、不触碰 `dnsmasq`、不重启 `sing-box`**：
 ```nft
 flush set inet nimbus src_cn_ipv4_v4
 add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
@@ -374,10 +374,10 @@ add element inet nimbus src_cn_ipv4_v4 { 1.0.1.0/24, 1.0.2.0/23 }
 ### 2.6 计数器读取规范（供 `rpcd` 状态页）
 仅执行轻量级 `nft -j list counters table inet nimbus` 直接解析表级具名计数器（`running` 主表声明 `tcp_proxied` / `udp_proxied` / `acl_blocked`；静态护栏声明 `lockdown_dropped`），不回退扫描 `list table` 规则内联计数器。因 `tcp_proxied` 挂于 `type nat` 链（`prerouting_tcp` / `output_tcp`），内核仅对每条新建 TCP 连接的首包求值，解析层与 RPC 契约将其 `packets` 明确映射为 `tcp_connections`（新建 TCP 代理连接数，跨重载按 `packets <N> bytes 0` 保留，不输出无意义的 SYN 字节数）；`udp_proxied` 统计进入 TPROXY 的上行 UDP 包数与字节数，`acl_blocked` 统计 `forward_acl` 阻断包数与字节数。
 
-### 2.7 `fw4` / `dnsmasq` 边界只读诊断 (`fw4_diag.uc`)
+### 2.7 `fw4` / `dnsmasq` 边界只读诊断 (`fw4_diag.uc`: `check_system_policies`)
 `nimbus` 严禁向 `table inet fw4` 注入代理链或访问控制 Set，也严禁修改 `/etc/config/firewall` 或 `/etc/config/dhcp`（除 6.1 节明确声明的受管 `dnsmasq` 上游接管外）。以下场景在启动/重载时执行只读检测并写入 `state.json` 的 `warnings`：
 - **LAN Zone `input` 策略**：跳过 `enabled='0'` 的 Zone，按 `sec.network` 与已解析物理 `sec.device` 双维度匹配，Zone 未声明 `option input` 时正确继承 `defaults.input`；若策略非 `ACCEPT` 或未归属任何 Zone 且 `defaults.input != 'ACCEPT'`，输出拦截提示。
-- **`fw4::syn_flood` 限速提示**：若 `defaults.syn_flood == '1'`，提示高并发 LAN TCP REDIRECT 流量经 `INPUT` 链可能触发 25/s burst 50 限速丢包。
+- **`fw4::syn_flood` 限速提示**：若 `defaults.syn_flood == '1'`，读取实际 `synflood_rate`/`synflood_burst`（缺省 `25/s` / `50`），提示高并发 LAN TCP REDIRECT 流量经 `INPUT` 链可能触发限速丢包。
 - **旁路由 `drop_invalid` 冲突提示**：自动识别为 `topology == 'side'` 下若 `defaults.drop_invalid == '1'` 且 `lan` Zone 未开 `masq='1'`，提示非对称直连 TCP 首包之后会被判 `ct state invalid` 丢弃。
 - **`dnsmasq` `dns_redirect='1'` 优先级冲突提示**：遍历所有未禁用（`disabled != '1'`）的 `dhcp.@dnsmasq[*]` Section，若 `dns_redirect == '1'`，提示系统生成的 `table inet dnsmasq`（`type nat hook prerouting priority dstnat + 5`）在 `-100` `nf_nat_inet_fn()` 内运行于 `prerouting_tcp`（`dstnat + 3`）之后、且早于 `prerouting_tproxy`（`dstnat + 4`），会导致代理设备出现 TCP:53 走 `sing-box` 而 UDP:53 被 `dnsmasq` 劫持的分裂行为并越权覆盖 `bypass`/`block` 设备 DNS 隔离，建议关闭 `dnsmasq` 的 `dns_redirect` 并统一使用 `nimbus.dns.hijack_lan_dns`。
 - **IPv6 DNS 劫持与 `dnsmasq --local-service` 冲突提示**：`hijack_lan_dns == '1'` 且内核启用 IPv6、`lan_v6` 为空、且实际服务受管 `lan_interfaces` 的未禁用 DNS 实例（跳过 `port='0'` 纯 DHCP 实例，并遵循 `notinterface` 优先于 `interface`）存在 `localservice != '0'` 时，提示非本机前缀的 IPv6 GUA DNS 劫持包将被 `dnsmasq` 静默丢弃（忽略仅绑定其他接口的独立 `dnsmasq` 实例）。

@@ -2,10 +2,10 @@
 
 import * as fs from 'fs';
 import * as ubus from 'ubus';
-import * as uloop from 'uloop';
 import * as common from 'nimbus.common';
 import * as state_store from 'nimbus.state_store';
 import * as rctx from 'nimbus.runtime_ctx';
+import * as rtrans from 'nimbus.rpc_transport';
 import * as net from 'nimbus.network';
 import * as cb from 'nimbus.config_builder';
 import * as cc from 'nimbus.config_composer';
@@ -21,12 +21,8 @@ const LOG_READ_DEFAULT_LINES = 200;
 const LOG_READ_MAX_LINES = 2000;
 const NFT_COUNTERS_TIMEOUT_MS = 10000;
 
-let shared_ubus = null;
 let core_ver_memo = null;
-let in_flight_write = false;
 let core_task_running = false;
-let active_jobs = {};
-let job_seq = 0;
 
 function get_cfg() {
 	let ov = (type(global?.__nimbus_rpc_cfg) == 'object') ? global.__nimbus_rpc_cfg : {};
@@ -36,7 +32,6 @@ function get_cfg() {
 const fail = common.fail;
 const to_bool = common.to_bool;
 const is_valid_section_id = common.is_valid_section_id;
-const is_http_url = common.is_http_url;
 const parse_int_range = common.parse_int_range;
 
 function read_uci(cfg) {
@@ -54,281 +49,12 @@ function commit_uci(cfg, mutate_fn, commit_err_msg) {
 const build_worker_opts = rctx.to_worker_opts;
 const build_child_env = rctx.to_child_env;
 
-function get_ubus_conn(cfg) {
-	if (cfg.skip_ubus)
-		return null;
-	if (!shared_ubus) {
-		try {
-			shared_ubus = cfg.ubus_socket ? ubus.connect(cfg.ubus_socket) : ubus.connect();
-		} catch (e) {
-			shared_ubus = null;
-		}
-	}
-	return shared_ubus;
-}
-
-function disconnect_ubus() {
-	if (!shared_ubus)
-		return;
-	try {
-		shared_ubus.disconnect();
-	} catch (e) {
-		// Best-effort teardown of stale ubus connection before reconnecting
-	}
-	shared_ubus = null;
-}
-
-function run_detached(cmd, argv, env, on_exit) {
-	let jid = ++job_seq;
-	let job = { proc: null };
-	active_jobs[jid] = job;
-	job.proc = uloop.process(cmd, argv, env, (rc) => {
-		delete active_jobs[jid];
-		if (type(on_exit) == 'function') {
-			try {
-				on_exit(rc);
-			} catch (e) {
-				common.log_msg('warn', sprintf('detached callback error for %s: %s', cmd, '' + (e?.message || e)), env?.NIMBUS_LOG_FILE || null);
-			}
-		}
-	});
-	if (!job.proc) {
-		delete active_jobs[jid];
-		return false;
-	}
-	return true;
-}
-
-function run_async_manual(req, cfg, cmd, argv, on_done, on_cleanup, opts) {
-	let jid = ++job_seq;
-	let job = { proc: null, defer: null };
-	active_jobs[jid] = job;
-	let replied = false;
-	let timed_out = false;
-	let timer = null;
-	function cancel_timer() {
-		if (timer) {
-			timer.cancel();
-			timer = null;
-		}
-	}
-	function reply_once(obj) {
-		if (!replied) {
-			replied = true;
-			req.reply(obj);
-		}
-	}
-	function cleanup_once() {
-		if (type(on_cleanup) == 'function') {
-			try {
-				on_cleanup();
-			} catch (e) {
-				common.log_msg('warn', sprintf('async cleanup error for %s: %s', cmd, '' + (e?.message || e)), cfg.log_file);
-			}
-		}
-	}
-
-	if (!cfg.skip_ubus) {
-		// rpcd-mod-ucode (rpcd/ucode.c) only treats ubus.deferred returned from conn.defer()
-		// as an async response token; target the zero-side-effect _defer_noop method so async RPCs
-		// do not perform extraneous disk reads.
-		let conn = get_ubus_conn(cfg);
-		if (conn) {
-			job.defer = conn.defer('luci.nimbus', '_defer_noop', {}, () => {
-				job.defer = null;
-			});
-			if (!job.defer) {
-				disconnect_ubus();
-				conn = get_ubus_conn(cfg);
-				if (conn) {
-					job.defer = conn.defer('luci.nimbus', '_defer_noop', {}, () => {
-						job.defer = null;
-					});
-				}
-			}
-		}
-		if (!job.defer) {
-			delete active_jobs[jid];
-			cleanup_once();
-			return { started: false, deferred: null, reply: fail(common.ERR_INTERNAL, 'failed to defer ubus request') };
-		}
-	}
-
-	job.proc = uloop.process(cmd, argv, build_child_env(cfg), (rc) => {
-		cancel_timer();
-		if (timed_out)
-			return;
-		delete active_jobs[jid];
-		try {
-			on_done(rc, reply_once);
-		} catch (e) {
-			cleanup_once();
-			reply_once(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
-		}
-	});
-
-	if (!job.proc) {
-		cancel_timer();
-		delete active_jobs[jid];
-		if (job.defer && type(job.defer.abort) == 'function') {
-			try {
-				job.defer.abort();
-			} catch (e) {
-				// Best-effort abort when process spawn fails
-			}
-		}
-		job.defer = null;
-		let sync_reply = null;
-		try {
-			on_done(-1, (obj) => {
-				sync_reply = obj;
-			});
-		} catch (e) {
-			cleanup_once();
-			sync_reply = fail(common.ERR_INTERNAL, '' + (e?.message || e));
-		}
-		if (sync_reply == null) {
-			cleanup_once();
-			sync_reply = fail(common.ERR_INTERNAL, 'failed to spawn async process');
-		}
-		return { started: false, deferred: null, reply: sync_reply };
-	}
-
-	let timeout_ms = (type(opts?.timeout_ms) == 'int' && opts.timeout_ms > 0) ? opts.timeout_ms : 0;
-	if (timeout_ms > 0) {
-		timer = uloop.timer(timeout_ms, () => {
-			timer = null;
-			if (replied || timed_out)
-				return;
-			timed_out = true;
-			let pid = job.proc ? job.proc.pid() : null;
-			if (job.proc) {
-				try {
-					job.proc.delete();
-				} catch (e) {
-					// Best-effort detach on timeout
-				}
-				job.proc = null;
-			}
-			delete active_jobs[jid];
-			if (job.defer && type(job.defer.abort) == 'function') {
-				try {
-					job.defer.abort();
-				} catch (e) {
-					// Best-effort abort when timing out
-				}
-			}
-			job.defer = null;
-			if (type(pid) == 'int' && pid > 1)
-				run_detached('/bin/kill', [ '-KILL', '' + pid ], build_child_env(cfg));
-			cleanup_once();
-			let timeout_reply = null;
-			try {
-				timeout_reply = (type(opts?.on_timeout) == 'function')
-					? opts.on_timeout()
-					: fail(common.ERR_INTERNAL, 'async operation timed out');
-			} catch (e) {
-				timeout_reply = fail(common.ERR_INTERNAL, '' + (e?.message || e));
-			}
-			reply_once(timeout_reply);
-		});
-	}
-
-	return { started: true, deferred: job.defer, reply: null };
-}
-
-function run_async(req, cfg, cmd, argv, on_done, on_cleanup) {
-	return run_async_manual(req, cfg, cmd, argv, (rc, reply_once) => {
-		reply_once(on_done(rc));
-	}, on_cleanup);
-}
-
-function create_tmp_json_path(prefix) {
-	let tmp_dir = getenv('TMPDIR') || '/tmp';
-	common.ensure_dir(tmp_dir, 0755);
-	return common.next_tmp_path(sprintf('%s/%s', tmp_dir, prefix)) + '.json';
-}
-
-function run_ucode_worker_manual(req, cfg, op, worker_args, on_result, on_cleanup) {
-	let args_path = create_tmp_json_path('nimbus-rpc-args');
-	let out_path = create_tmp_json_path('nimbus-rpc-out');
-
-	if (!common.write_json_atomic(args_path, worker_args || {}, 0600)) {
-		fs.unlink(args_path);
-		let cleanup_err = () => {
-			if (type(on_cleanup) == 'function') {
-				try {
-					on_cleanup();
-				} catch (e2) {
-					common.log_msg('warn', sprintf('worker cleanup error for %s: %s', op, '' + (e2?.message || e2)), cfg.log_file);
-				}
-			}
-		};
-		let sync_reply = null;
-		try {
-			on_result(fail(common.ERR_INTERNAL, 'failed to stage worker arguments'), -1, (obj) => {
-				sync_reply = obj;
-			});
-		} catch (e) {
-			cleanup_err();
-			sync_reply = fail(common.ERR_INTERNAL, '' + (e?.message || e));
-		}
-		if (sync_reply == null) {
-			cleanup_err();
-			sync_reply = fail(common.ERR_INTERNAL, 'failed to stage worker arguments');
-		}
-		return { started: false, deferred: null, reply: sync_reply };
-	}
-
-	let worker_cleanup = () => {
-		fs.unlink(args_path);
-		fs.unlink(out_path);
-		if (type(on_cleanup) == 'function')
-			on_cleanup();
-	};
-
-	let ar = run_async_manual(req, cfg, cfg.ucode_bin,
-		[ '-S', '-L', cfg.lib_dir, cfg.lib_dir + '/rpc_worker.uc', op, args_path, out_path ],
-		(rc, reply_once) => {
-			let res = common.read_json(out_path);
-			fs.unlink(args_path);
-			fs.unlink(out_path);
-			on_result(res, rc, reply_once);
-		},
-		worker_cleanup
-	);
-	if (!ar.started) {
-		fs.unlink(args_path);
-		fs.unlink(out_path);
-	}
-	return ar;
-}
-
-function run_ucode_worker(req, cfg, op, worker_args, on_result, on_cleanup) {
-	return run_ucode_worker_manual(req, cfg, op, worker_args, (res, rc, reply_once) => {
-		reply_once(on_result(res, rc));
-	}, on_cleanup);
-}
-
-function normalize_state_name(raw) {
-	if (raw == 'preparing' || raw == 'waiting' || raw == 'running' || raw == 'lockdown' || raw == 'stopped')
-		return raw;
-	return 'stopped';
-}
-
-function format_init_action_error(st_after, action, rc, extra) {
-	let next_state = normalize_state_name(st_after?.state);
-	if (rc == common.EXIT_LOCKED)
-		return fail(common.ERR_LOCKED, 'another nimbus operation is currently in progress', extra);
-	if (rc != 0 || (action != 'stop' && next_state == 'lockdown')) {
-		return fail(
-			common.ERR_VALIDATE_FAILED,
-			st_after?.last_error || sprintf('service %s failed (exit %d)', action, rc),
-			extra
-		);
-	}
-	return null;
-}
+const run_detached = rtrans.run_detached;
+const run_async_manual = rtrans.run_async_manual;
+const create_tmp_json_path = rtrans.create_tmp_json_path;
+const dispatch_async_read = rtrans.dispatch_async_read;
+const normalize_state_name = rtrans.normalize_state_name;
+const format_init_action_error = rtrans.format_init_action_error;
 
 function is_core_task_active(cfg) {
 	if (core_task_running)
@@ -344,136 +70,10 @@ function is_core_task_installing(cfg) {
 }
 
 function with_write_lock(cfg, fn) {
-	if (in_flight_write)
-		return fail(common.ERR_LOCKED, 'another write operation is already in progress');
-	if (is_core_task_installing(cfg))
-		return fail(common.ERR_LOCKED, 'core installation is currently replacing binary or reloading service');
-
-	let lock_fh = common.acquire_lock(0, cfg.lock_file);
-	if (!lock_fh)
-		return fail(common.ERR_LOCKED, 'nimbus lock is busy');
-
-	let lock_released = false;
-	let write_active = false;
-
-	function release_file_lock() {
-		if (!lock_released) {
-			lock_released = true;
-			common.release_lock(lock_fh);
-		}
-	}
-
-	function finish() {
-		if (write_active) {
-			write_active = false;
-			in_flight_write = false;
-		}
-		release_file_lock();
-	}
-
-	function activate() {
-		write_active = true;
-		in_flight_write = true;
-	}
-
-	function handoff_init_reload(reply_once, ok_payload, make_err_extra) {
-		release_file_lock();
-		let jid = ++job_seq;
-		let job = { proc: null };
-		active_jobs[jid] = job;
-		job.proc = uloop.process(cfg.init_script, [ 'reload' ], build_child_env(cfg), (rc) => {
-			delete active_jobs[jid];
-			finish();
-			try {
-				let st_after = state_store.read(cfg.state_file) || {};
-				let next_state = normalize_state_name(st_after.state);
-				let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
-				let err = format_init_action_error(st_after, 'reload', rc, extra);
-				if (err) {
-					reply_once(err);
-					return;
-				}
-				reply_once({ ...ok_payload, state: next_state });
-			} catch (e) {
-				reply_once(fail(common.ERR_INTERNAL, '' + (e?.message || e)));
-			}
-		});
-		if (!job.proc) {
-			delete active_jobs[jid];
-			finish();
-			let st_cur = state_store.read(cfg.state_file) || {};
-			let next_state = normalize_state_name(st_cur.state);
-			let extra = (type(make_err_extra) == 'function') ? make_err_extra(next_state) : null;
-			reply_once(fail(common.ERR_INTERNAL, 'failed to spawn service reload', extra));
-		}
-	}
-
-	let wlock = {
-		run_init: (req, argv, on_done) => {
-			activate();
-			release_file_lock();
-			return run_async(req, cfg, cfg.init_script, argv, (rc) => {
-				finish();
-				return on_done(rc);
-			}, finish);
-		},
-		run_worker: (req, op, worker_args, on_result, opts) => {
-			let on_finally = (type(opts?.on_finally) == 'function') ? opts.on_finally : null;
-			let done_once_flag = false;
-			let cleanup = () => {
-				if (!done_once_flag) {
-					done_once_flag = true;
-					if (on_finally) {
-						try {
-							on_finally();
-						} catch (e) {
-							common.log_msg('warn', sprintf('worker on_finally error for %s: %s', op, '' + (e?.message || e)), cfg.log_file);
-						}
-					}
-					finish();
-				}
-			};
-			activate();
-			if (opts?.release_before_spawn === true)
-				release_file_lock();
-			return run_ucode_worker(req, cfg, op, worker_args, (res, rc) => {
-				// Run on_result while nimbus.lock and in_flight_write are still held (e.g. profile_save finish_save).
-				let reply = on_result(res, rc);
-				cleanup();
-				return reply;
-			}, cleanup);
-		},
-		run_worker_manual: (req, op, worker_args, on_result) => {
-			activate();
-			return run_ucode_worker_manual(req, cfg, op, worker_args, (res, rc, reply_once) => {
-				let finish_reply = (obj) => {
-					finish();
-					reply_once(obj);
-				};
-				on_result(res, rc, finish_reply, (ok_payload, make_err_extra) => {
-					handoff_init_reload(reply_once, ok_payload, make_err_extra);
-				});
-			}, finish);
-		}
-	};
-
-	try {
-		let res = fn(wlock);
-		if (type(res) == 'object' && exists(res, '__async_result')) {
-			let ar = res.__async_result;
-			if (!ar.started) {
-				finish();
-				return ar.reply;
-			}
-			return ar.deferred;
-		}
-
-		finish();
-		return res;
-	} catch (e) {
-		finish();
-		return fail(common.ERR_INTERNAL, '' + (e?.message || e));
-	}
+	return rtrans.with_write_lock(cfg, fn, {
+		is_blocked: () => is_core_task_installing(cfg),
+		blocked_error: 'core installation is currently replacing binary or reloading service'
+	});
 }
 
 function sync_cron_nonblocking(kind, uci_cfg, cfg) {
@@ -755,11 +355,6 @@ function build_status_payload(uci_cfg, st, proc_info, bin_path, core_installed, 
 		last_error: st?.last_error ?? null,
 		warnings: (type(st?.warnings) == 'array') ? st.warnings : []
 	};
-}
-
-function dispatch_async_read(req, cfg, op, worker_args, on_result) {
-	let ar = run_ucode_worker(req, cfg, op, worker_args, on_result);
-	return ar.started ? ar.deferred : ar.reply;
 }
 
 function read_validated_file(filename, validator, base_dir, kind_label) {
@@ -1730,48 +1325,22 @@ const methods = {
 		args: { channel: '', source: '', download_url: '', digest: '', asset_size: 0 },
 		call: function(req) {
 			let cfg = get_cfg();
-			let a = req.args || {};
-			let source = trim('' + (a.source || 'github'));
-			if (source != 'github' && source != 'upload')
-				return fail(common.ERR_INVALID_ARG, sprintf('unsupported core installation source "%s"', source));
-
-			let raw_ch = (type(a.channel) == 'string') ? lc(trim(a.channel)) : '';
-			if (source == 'github') {
-				if (raw_ch != 'stable' && raw_ch != 'prerelease')
-					return fail(common.ERR_INVALID_ARG, 'channel must be "stable" or "prerelease" for GitHub installation');
-			} else if (length(raw_ch) > 0 && raw_ch != 'auto' && raw_ch != 'stable' && raw_ch != 'prerelease') {
-				return fail(common.ERR_INVALID_ARG, 'channel must be empty, "auto", "stable", or "prerelease"');
-			}
-
-			let dl_url = trim('' + (a.download_url || ''));
-			if (length(dl_url) > 0 && !is_http_url(dl_url))
-				return fail(common.ERR_INVALID_ARG, 'invalid download_url');
-
-			let digest = trim('' + (a.digest || ''));
-			if (length(digest) > 0 && !match(digest, /^(sha256:)?[0-9a-fA-F]{64}$/i))
-				return fail(common.ERR_INVALID_ARG, 'invalid sha256 digest format');
-
-			let asset_size = 0;
-			if (a.asset_size != null && a.asset_size !== '' && a.asset_size !== 0 && a.asset_size !== '0') {
-				asset_size = parse_int_range(a.asset_size, 1, 2147483647);
-				if (asset_size == null)
-					return fail(common.ERR_INVALID_ARG, 'asset_size must be a positive integer');
-			}
-
-			if (source == 'upload') {
-				let lst = fs.lstat(cfg.upload_bin_path);
-				if (!lst)
-					return fail(common.ERR_NOT_FOUND, 'uploaded core file not found');
-				if (lst.type != 'file')
-					return fail(common.ERR_INVALID_ARG, 'uploaded core path must be a regular file (symlinks rejected)');
-			}
+			let vargs = cm.validate_install_args(req.args, {
+				check_upload_file: true,
+				upload_bin_path: cfg.upload_bin_path
+			});
+			if (!vargs.ok)
+				return vargs;
+			let source = vargs.source;
+			let target_channel = vargs.target_channel;
+			let dl_url = vargs.download_url;
+			let digest = vargs.digest;
+			let asset_size = vargs.asset_size;
 
 			if (is_core_task_active(cfg))
 				return fail(common.ERR_LOCKED, 'a core installation task is already in progress');
 
 			return with_write_lock(cfg, () => {
-				let target_channel = (raw_ch == 'stable' || raw_ch == 'prerelease') ? raw_ch : null;
-
 				let opts = {
 					...build_worker_opts(cfg),
 					source: source
@@ -1885,56 +1454,22 @@ const methods = {
 						return;
 					}
 
-					let cur_uci = read_uci(cfg);
-					let uci_res = commit_uci(cfg, (cur) => {
-						if (!cur_uci?.core)
-							cur.set('nimbus', 'core', 'core');
-						if (!cur_uci?.core?.bin_dir)
-							cur.set('nimbus', 'core', 'bin_dir', cm.resolve_core_dir(cur_uci, { bin_dir: cfg.bin_dir }));
-						cur.set('nimbus', 'core', 'active_bin', res.bin_path);
-					}, 'failed to commit active_bin to UCI');
-					if (!uci_res.ok) {
-						finish_reply(uci_res);
+					let cres = cm.commit_switch_core(res, {
+						uci_confdir: cfg.uci_confdir,
+						uci_savedir: cfg.uci_savedir,
+						bin_dir: cfg.bin_dir,
+						state_file: cfg.state_file,
+						skip_reload: cfg.skip_reload
+					});
+					if (!cres.ok) {
+						finish_reply(cres);
 						return;
 					}
-
-					let st_before = state_store.read(cfg.state_file) || {};
-					let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
-					let svc_enabled = (cur_uci?.global?.enabled == '1');
-					let need_reload = (!cfg.skip_reload && svc_active && svc_enabled);
-
-					if (!need_reload) {
-						state_store.patch_core(cfg.state_file, {
-							bin_path: res.bin_path,
-							managed: (res.managed === true),
-							channel: res.channel ?? null,
-							release_type: res.release_type || 'unknown',
-							version: res.version,
-							bin_sha256: null,
-							bin_size: res.bin_size,
-							bin_mtime: res.bin_mtime
-						}, { require_state: true });
-						finish_reply({
-							ok: true,
-							bin_path: res.bin_path,
-							managed: (res.managed === true),
-							channel: res.channel ?? null,
-							release_type: res.release_type || 'unknown',
-							version: res.version,
-							reloaded: false
-						});
+					if (!cres.need_reload) {
+						finish_reply(cres.payload);
 						return;
 					}
-
-					handoff_reload({
-						ok: true,
-						bin_path: res.bin_path,
-						managed: (res.managed === true),
-						channel: res.channel ?? null,
-						release_type: res.release_type || 'unknown',
-						version: res.version,
-						reloaded: true
-					}, (next_state) => ({ state: next_state }));
+					handoff_reload(cres.payload, (next_state) => ({ state: next_state }));
 				});
 				return { __async_result: ar };
 			});

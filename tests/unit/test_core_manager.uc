@@ -1213,4 +1213,65 @@ cm.check_update({ core: { repo: 'SagerNet/sing-box', download_via_proxy: true } 
 });
 check(seen_proxy_arg == 'http://127.0.0.1:17890', 'check_update honors boolean download_via_proxy: true with local proxy inbound');
 
+// Direct unit tests for validate_install_args and commit_switch_core
+let v_bad_src = cm.validate_install_args({ source: 'ftp' });
+let v_bad_url = cm.validate_install_args({ source: 'github', channel: 'stable', download_url: 'ftp://x/y' });
+let v_bad_dig = cm.validate_install_args({ source: 'github', channel: 'stable', digest: 'not-a-sha' });
+let v_bad_sz = cm.validate_install_args({ source: 'github', channel: 'stable', asset_size: -1 });
+let v_ok_gh = cm.validate_install_args({ source: 'github', channel: ' Prerelease ', download_url: 'https://example.com/a.tgz', asset_size: '1234' });
+let v_up_bad_ch = cm.validate_install_args({ source: 'upload', channel: 'nightly' });
+let v_up_ok_auto = cm.validate_install_args({ source: 'upload', channel: 'auto' });
+let v_up_missing = cm.validate_install_args({ source: 'upload' }, { check_upload_file: true, upload_bin_path: work_dir + '/no-such-upload.bin' });
+let v_sym_path = work_dir + '/sym-upload.bin';
+fs.symlink('/etc/hosts', v_sym_path);
+let v_up_sym = cm.validate_install_args({ source: 'upload' }, { check_upload_file: true, upload_bin_path: v_sym_path });
+fs.unlink(v_sym_path);
+check(v_bad_src.ok === false && v_bad_src.code == common.ERR_INVALID_ARG &&
+	v_bad_url.ok === false && v_bad_url.code == common.ERR_INVALID_ARG &&
+	v_bad_dig.ok === false && v_bad_dig.code == common.ERR_INVALID_ARG &&
+	v_bad_sz.ok === false && v_bad_sz.code == common.ERR_INVALID_ARG &&
+	v_ok_gh.ok === true && v_ok_gh.target_channel == 'prerelease' && v_ok_gh.asset_size == 1234 &&
+	v_up_bad_ch.ok === false && v_up_bad_ch.code == common.ERR_INVALID_ARG &&
+	v_up_ok_auto.ok === true && v_up_ok_auto.target_channel == null &&
+	v_up_missing.ok === false && v_up_missing.code == common.ERR_NOT_FOUND &&
+	v_up_sym.ok === false && v_up_sym.code == common.ERR_INVALID_ARG,
+	'validate_install_args validates source, channel, url, digest, asset_size, and upload file checks uniformly');
+
+let sw_uci_dir = work_dir + '/sw_uci';
+let sw_uci_save = sw_uci_dir + '/.uci';
+let sw_state = work_dir + '/sw_state.json';
+common.ensure_dir(sw_uci_dir, 0755);
+common.ensure_dir(sw_uci_save, 0755);
+common.atomic_write(sw_uci_dir + '/nimbus', "config global 'global'\n\toption enabled '1'\n", 0644);
+state_store.write({ state: 'stopped', core: { bin_path: '/old/sb', version: '1.0.0' } }, sw_state);
+let sw_res_stop = cm.commit_switch_core({
+	bin_path: race_stable,
+	managed: true,
+	channel: 'stable',
+	release_type: 'stable',
+	version: '1.14.4',
+	bin_size: 100,
+	bin_mtime: 200
+}, { uci_confdir: sw_uci_dir, uci_savedir: sw_uci_save, bin_dir: race_bin_dir, state_file: sw_state, skip_reload: false });
+check(sw_res_stop.ok === true && sw_res_stop.need_reload === false &&
+	sw_res_stop.payload.reloaded === false &&
+	common.uci_get_all('nimbus', sw_uci_dir, sw_uci_save)?.core?.active_bin == race_stable &&
+	state_store.read(sw_state)?.core?.bin_path == race_stable &&
+	state_store.read(sw_state)?.core?.bin_sha256 == null,
+	'commit_switch_core commits UCI active_bin and patches st.core when service is stopped');
+state_store.write({ state: 'running', core: { bin_path: race_stable, version: '1.14.4' } }, sw_state);
+let sw_res_run = cm.commit_switch_core({
+	bin_path: race_pre,
+	managed: true,
+	channel: 'prerelease',
+	release_type: 'prerelease',
+	version: '1.15.0-alpha.1',
+	bin_size: 101,
+	bin_mtime: 201
+}, { uci_confdir: sw_uci_dir, uci_savedir: sw_uci_save, bin_dir: race_bin_dir, state_file: sw_state, skip_reload: false });
+check(sw_res_run.ok === true && sw_res_run.need_reload === true && sw_res_run.payload.reloaded === true &&
+	common.uci_get_all('nimbus', sw_uci_dir, sw_uci_save)?.core?.active_bin == race_pre &&
+	state_store.read(sw_state)?.core?.bin_path == race_stable,
+	'commit_switch_core signals need_reload=true and skips pre-reload st.core patch when enabled service is running');
+
 printf('test_core_manager.uc: %d assertions passed\n', passed);

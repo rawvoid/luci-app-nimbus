@@ -29,7 +29,7 @@
 |  |  fw4_diag        | route_manager  | dns_manager   | access_config |  |
 |  |  access_manager  | list_updater   |profile_updater| core_manager  |  |
 |  |  runtime_ctx     | state_store    | supervisor    | rpc_worker    |  |
-|  |  network         | common                                         |  |
+|  |  rpc_transport   | network        | common                          |  |
 |  +--------+---------------+---------------+---------------+--------+  |
 +-----------|---------------|---------------|---------------|-----------+
             |               |               |               |

@@ -230,6 +230,33 @@ return view.extend({
 			}
 		}
 
+		function syncUi() {
+			renderChannelsSection();
+			syncSettingsButtonState();
+		}
+
+		function runBusy(setBusy, fn) {
+			setBusy(true);
+			syncUi();
+			var p;
+			try {
+				p = Promise.resolve(fn());
+			} catch (err) {
+				setBusy(false);
+				syncUi();
+				return Promise.reject(err);
+			}
+			return p.then(function(val) {
+				setBusy(false);
+				syncUi();
+				return val;
+			}, function(err) {
+				setBusy(false);
+				syncUi();
+				return Promise.reject(err);
+			});
+		}
+
 		function refreshInfo(syncInputs) {
 			return nimbusApi.coreInfo().then(function(res) {
 				if (!res || res.ok === false) {
@@ -251,8 +278,7 @@ return view.extend({
 					}
 				});
 
-				renderChannelsSection();
-				syncSettingsButtonState();
+				syncUi();
 			}).catch(function(err) {
 				uiHelpers.notifyError(err);
 			});
@@ -304,44 +330,35 @@ return view.extend({
 				cur.repo !== savedSettings.repo ||
 				cur.mirror_prefix !== savedSettings.mirror_prefix
 			);
-			savingSettings = true;
-			renderChannelsSection();
-			syncSettingsButtonState();
-
-			return nimbusApi.coreSettingsSave(cur).then(function(res) {
-				if (!res || res.ok === false) {
-					savingSettings = false;
-					syncSettingsButtonState();
-					showSettingsError(nimbusApi.formatError(res));
-					renderChannelsSection();
-					return false;
-				}
-				savedSettings = normalizeLoadedSettings(cur);
-				if (invalidateUpdates) {
-					updatesByChannel.stable = null;
-					updatesByChannel.prerelease = null;
-				}
-				if (o.warnOnState) {
-					if (res.reloaded && res.state === 'waiting') {
-						uiHelpers.notifyWarning(
-							_('Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available.')
-						);
-					} else if (res.core_missing) {
-						uiHelpers.notifyWarning(
-							_('Core directory updated. Install a sing-box binary into the new directory before reloading the service.')
-						);
+			return runBusy(function(v) { savingSettings = v; }, function() {
+				return nimbusApi.coreSettingsSave(cur).then(function(res) {
+					if (!res || res.ok === false) {
+						savingSettings = false;
+						syncUi();
+						showSettingsError(nimbusApi.formatError(res));
+						return false;
 					}
-				}
-				return refreshInfo(Boolean(o.syncInputs)).then(function() {
-					savingSettings = false;
-					renderChannelsSection();
-					syncSettingsButtonState();
-					return true;
+					savedSettings = normalizeLoadedSettings(cur);
+					if (invalidateUpdates) {
+						updatesByChannel.stable = null;
+						updatesByChannel.prerelease = null;
+					}
+					if (o.warnOnState) {
+						if (res.reloaded && res.state === 'waiting') {
+							uiHelpers.notifyWarning(
+								_('Core settings saved. Waiting for OpenWrt upstream DNS; service will start automatically once available.')
+							);
+						} else if (res.core_missing) {
+							uiHelpers.notifyWarning(
+								_('Core directory updated. Install a sing-box binary into the new directory before reloading the service.')
+							);
+						}
+					}
+					return refreshInfo(Boolean(o.syncInputs)).then(function() {
+						return true;
+					});
 				});
 			}).catch(function(err) {
-				savingSettings = false;
-				syncSettingsButtonState();
-				renderChannelsSection();
 				showSettingsError(nimbusApi.formatError(err));
 				return false;
 			});
@@ -368,31 +385,21 @@ return view.extend({
 				if (!ok)
 					return;
 
-				checkingUpdate = true;
-				renderChannelsSection();
-				syncSettingsButtonState();
-
-				return nimbusApi.coreCheckUpdate('all').then(function(res) {
-					checkingUpdate = false;
-					if (!res || res.ok === false) {
-						uiHelpers.notifyError(res);
-						renderChannelsSection();
-						syncSettingsButtonState();
-						return;
-					}
-					if (res.channels) {
-						updatesByChannel.stable = res.channels.stable || null;
-						updatesByChannel.prerelease = res.channels.prerelease || null;
-					} else if (res.channel) {
-						updatesByChannel[res.channel] = res;
-					}
-					renderChannelsSection();
-					syncSettingsButtonState();
+				return runBusy(function(v) { checkingUpdate = v; }, function() {
+					return nimbusApi.coreCheckUpdate('all').then(function(res) {
+						if (!res || res.ok === false) {
+							uiHelpers.notifyError(res);
+							return;
+						}
+						if (res.channels) {
+							updatesByChannel.stable = res.channels.stable || null;
+							updatesByChannel.prerelease = res.channels.prerelease || null;
+						} else if (res.channel) {
+							updatesByChannel[res.channel] = res;
+						}
+					});
 				}).catch(function(err) {
-					checkingUpdate = false;
 					uiHelpers.notifyError(err);
-					renderChannelsSection();
-					syncSettingsButtonState();
 				});
 			});
 		}
@@ -410,11 +417,8 @@ return view.extend({
 				digest: dg,
 				asset_size: assetSize
 			}).then(function(res) {
-				startingInstall = false;
 				if (!res || res.ok === false) {
 					uiHelpers.notifyError(res);
-					renderChannelsSection();
-					syncSettingsButtonState();
 					return;
 				}
 				showTaskBanner = true;
@@ -427,37 +431,22 @@ return view.extend({
 					error: null
 				};
 				renderProgress();
-				renderChannelsSection();
-				syncSettingsButtonState();
 				startTaskPolling();
-			}).catch(function(err) {
-				startingInstall = false;
-				renderChannelsSection();
-				syncSettingsButtonState();
-				uiHelpers.notifyError(err);
 			});
 		}
 
 		function triggerInstall(channel, source) {
 			if (isAnyBusy())
 				return Promise.resolve();
-			startingInstall = true;
-			renderChannelsSection();
-			syncSettingsButtonState();
 
-			var prep = (source === 'github') ? ensureSettingsSaved() : Promise.resolve(true);
-			return prep.then(function(ok) {
-				if (!ok) {
-					startingInstall = false;
-					renderChannelsSection();
-					syncSettingsButtonState();
-					return;
-				}
-				return runInstallRequest(channel, source);
+			return runBusy(function(v) { startingInstall = v; }, function() {
+				var prep = (source === 'github') ? ensureSettingsSaved() : Promise.resolve(true);
+				return prep.then(function(ok) {
+					if (!ok)
+						return;
+					return runInstallRequest(channel, source);
+				});
 			}).catch(function(err) {
-				startingInstall = false;
-				renderChannelsSection();
-				syncSettingsButtonState();
 				uiHelpers.notifyError(err);
 			});
 		}
@@ -466,25 +455,16 @@ return view.extend({
 			if (isAnyBusy())
 				return Promise.resolve();
 
-			startingInstall = true;
-			renderChannelsSection();
-			syncSettingsButtonState();
+			return runBusy(function(v) { startingInstall = v; }, function() {
+				return ensureSettingsSaved().then(function(ok) {
+					if (!ok)
+						return;
 
-			return ensureSettingsSaved().then(function(ok) {
-				if (!ok) {
-					startingInstall = false;
-					renderChannelsSection();
-					syncSettingsButtonState();
-					return;
-				}
-
-				return uiHelpers.uploadCoreFile(btn).then(function() {
-					return runInstallRequest('', 'upload');
+					return uiHelpers.uploadCoreFile(btn).then(function() {
+						return runInstallRequest('', 'upload');
+					});
 				});
 			}).catch(function(err) {
-				startingInstall = false;
-				renderChannelsSection();
-				syncSettingsButtonState();
 				if (!nimbusApi.isUploadCancelled(err))
 					uiHelpers.notifyError(err);
 			});
@@ -494,33 +474,21 @@ return view.extend({
 			if (isAnyBusy() || !binPath)
 				return;
 
-			switchingBin = binPath;
-			renderChannelsSection();
-			syncSettingsButtonState();
-
-			nimbusApi.coreSwitch(binPath).then(function(res) {
-				if (!res || res.ok === false) {
-					switchingBin = '';
-					uiHelpers.notifyError(res);
-					renderChannelsSection();
-					syncSettingsButtonState();
-					return;
-				}
-				if (res.reloaded && res.state === 'waiting') {
-					uiHelpers.notifyWarning(
-						_('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(displayLabel || binPath, res.version || '')
-					);
-				}
-				return refreshInfo(false).then(function() {
-					switchingBin = '';
-					renderChannelsSection();
-					syncSettingsButtonState();
+			runBusy(function(v) { switchingBin = v ? binPath : ''; }, function() {
+				return nimbusApi.coreSwitch(binPath).then(function(res) {
+					if (!res || res.ok === false) {
+						uiHelpers.notifyError(res);
+						return;
+					}
+					if (res.reloaded && res.state === 'waiting') {
+						uiHelpers.notifyWarning(
+							_('Switched active core to %s (%s). Waiting for OpenWrt upstream DNS; service will start automatically once available.').format(displayLabel || binPath, res.version || '')
+						);
+					}
+					return refreshInfo(false);
 				});
 			}).catch(function(err) {
-				switchingBin = '';
 				uiHelpers.notifyError(err);
-				renderChannelsSection();
-				syncSettingsButtonState();
 			});
 		}
 
@@ -539,29 +507,17 @@ return view.extend({
 				if (!yes)
 					return;
 
-				removingChannel = slot.channel;
-				renderChannelsSection();
-				syncSettingsButtonState();
-
-				return nimbusApi.coreRemove(slot.channel).then(function(res) {
-					if (!res || res.ok === false) {
-						removingChannel = '';
-						uiHelpers.notifyError(res);
-						renderChannelsSection();
-						syncSettingsButtonState();
-						return;
-					}
-					return refreshInfo(false).then(function() {
-						removingChannel = '';
-						renderChannelsSection();
-						syncSettingsButtonState();
+				return runBusy(function(v) { removingChannel = v ? slot.channel : ''; }, function() {
+					return nimbusApi.coreRemove(slot.channel).then(function(res) {
+						if (!res || res.ok === false) {
+							uiHelpers.notifyError(res);
+							return;
+						}
+						return refreshInfo(false);
 					});
 				});
 			}).catch(function(err) {
-				removingChannel = '';
 				uiHelpers.notifyError(err);
-				renderChannelsSection();
-				syncSettingsButtonState();
 			});
 		}
 
@@ -896,9 +852,8 @@ return view.extend({
 		}
 
 		renderProgress();
-		renderChannelsSection();
 		renderSettingsSection();
-		syncSettingsButtonState();
+		syncUi();
 
 		if (isTaskActive(task.state))
 			startTaskPolling();

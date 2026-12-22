@@ -8,6 +8,7 @@ import * as common from 'common';
 import * as state_store from 'state_store';
 import * as cb from 'config_builder';
 import * as cc from 'config_composer';
+import * as rtrans from 'rpc_transport';
 
 let passed = 0;
 
@@ -2561,5 +2562,29 @@ check(st_cap.ok === true &&
 	!exists(acc_before_obj, 'dnsmasq_nftset') &&
 	acc_after_raw == acc_before_raw,
 	'dnsmasq capability cache is persisted to dnsmasq_cap.json without touching access_cache.json');
+
+// (k) rpc_transport.run_async_manual timeout_ms kills hung process, cleans up, and replies once
+let to_cleaned = false;
+let to_done_called = false;
+let to_reply = null;
+let to_req = {
+	reply: (obj) => {
+		to_reply = obj;
+		uloop.end();
+	}
+};
+let to_ar = rtrans.run_async_manual(
+	to_req,
+	{ skip_ubus: true, log_file: log_file },
+	'/bin/sleep',
+	[ '5' ],
+	() => { to_done_called = true; },
+	() => { to_cleaned = true; },
+	{ timeout_ms: 80, on_timeout: () => ({ ok: true, timed_out: true }) }
+);
+check(to_ar.started === true, 'run_async_manual starts sleeping child for timeout test');
+uloop.run();
+check(to_reply?.ok === true && to_reply?.timed_out === true && to_cleaned === true && to_done_called === false,
+	'run_async_manual timeout_ms fires on_timeout reply, runs cleanup, and skips late on_done');
 
 printf('test_rpc_contract.uc: %d assertions passed\n', passed);

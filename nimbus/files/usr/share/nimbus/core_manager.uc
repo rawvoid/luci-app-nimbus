@@ -1193,34 +1193,65 @@ function is_core_install_lock_held(opts) {
 	return true;
 }
 
+function validate_install_args(args, opts) {
+	let a = args || {};
+	let options = opts || {};
+	let source = trim('' + (a.source || 'github'));
+	if (source != 'github' && source != 'upload')
+		return common.fail(common.ERR_INVALID_ARG, sprintf('unsupported core installation source "%s"', source));
+
+	let raw_ch = (type(a.channel) == 'string') ? lc(trim(a.channel)) : '';
+	if (source == 'github') {
+		if (raw_ch != 'stable' && raw_ch != 'prerelease')
+			return common.fail(common.ERR_INVALID_ARG, 'channel must be "stable" or "prerelease" for GitHub installation');
+	} else if (length(raw_ch) > 0 && raw_ch != 'auto' && raw_ch != 'stable' && raw_ch != 'prerelease') {
+		return common.fail(common.ERR_INVALID_ARG, 'channel must be empty, "auto", "stable", or "prerelease"');
+	}
+
+	let dl_url = trim('' + (a.download_url || ''));
+	if (length(dl_url) > 0 && !common.is_http_url(dl_url))
+		return common.fail(common.ERR_INVALID_ARG, 'invalid download_url');
+
+	let digest = trim('' + (a.digest || ''));
+	if (length(digest) > 0 && !match(digest, /^(sha256:)?[0-9a-fA-F]{64}$/i))
+		return common.fail(common.ERR_INVALID_ARG, 'invalid sha256 digest format');
+
+	let asset_size = 0;
+	if (a.asset_size != null && a.asset_size !== '' && a.asset_size !== 0 && a.asset_size !== '0') {
+		asset_size = common.parse_int_range(a.asset_size, 1, 2147483647);
+		if (asset_size == null)
+			return common.fail(common.ERR_INVALID_ARG, 'asset_size must be a positive integer');
+	}
+
+	if (options.check_upload_file === true && source == 'upload') {
+		let up_path = (type(options.upload_bin_path) == 'string' && length(options.upload_bin_path) > 0)
+			? options.upload_bin_path
+			: common.UPLOAD_BIN_PATH;
+		let lst = fs.lstat(up_path);
+		if (!lst)
+			return common.fail(common.ERR_NOT_FOUND, 'uploaded core file not found');
+		if (lst.type != 'file')
+			return common.fail(common.ERR_INVALID_ARG, 'uploaded core path must be a regular file (symlinks rejected)');
+	}
+
+	return {
+		ok: true,
+		source: source,
+		raw_channel: raw_ch,
+		target_channel: (raw_ch == 'stable' || raw_ch == 'prerelease') ? raw_ch : null,
+		download_url: dl_url,
+		digest: digest,
+		asset_size: asset_size
+	};
+}
+
 function install_core(opts) {
 	let options = opts || {};
 	let uci_data = options.uci || common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
-	let source = trim('' + (options.source || 'github'));
-	if (source != 'github' && source != 'upload') {
-		return {
-			ok: false,
-			code: common.ERR_INVALID_ARG,
-			error: sprintf('unsupported core installation source "%s" in v1.0', source)
-		};
-	}
-
-	let raw_ch = (type(options.channel) == 'string') ? lc(trim(options.channel)) : '';
-	if (source == 'github') {
-		if (raw_ch != 'stable' && raw_ch != 'prerelease') {
-			return {
-				ok: false,
-				code: common.ERR_INVALID_ARG,
-				error: 'channel must be "stable" or "prerelease" for GitHub installation'
-			};
-		}
-	} else if (length(raw_ch) > 0 && raw_ch != 'auto' && raw_ch != 'stable' && raw_ch != 'prerelease') {
-		return {
-			ok: false,
-			code: common.ERR_INVALID_ARG,
-			error: 'channel must be empty, "auto", "stable", or "prerelease"'
-		};
-	}
+	let vargs = validate_install_args(options, { check_upload_file: false });
+	if (!vargs.ok)
+		return vargs;
+	let source = vargs.source;
 
 	let core_lock = null;
 	if (options.skip_core_lock !== true) {
@@ -1230,7 +1261,7 @@ function install_core(opts) {
 	}
 
 	function run_locked_install() {
-		let target_channel = (raw_ch == 'stable' || raw_ch == 'prerelease') ? raw_ch : null;
+		let target_channel = vargs.target_channel;
 		let has_override = has_explicit_bin_override(options);
 		let bin_path = target_channel
 			? resolve_channel_bin_path(target_channel, uci_data, options)
@@ -1305,16 +1336,16 @@ function install_core(opts) {
 		if (source == 'github') {
 			write_task_state('checking_space', 10, 'Checking release and available disk space', null, null, task_opts);
 
-			let dl_url = trim('' + (options.download_url || ''));
+			let dl_url = vargs.download_url;
 			let asset_name = options.asset_name || 'sing-box.tar.gz';
-			let asset_size = (type(options.asset_size) == 'int') ? options.asset_size : 0;
+			let asset_size = vargs.asset_size;
 			let expected_sha256 = null;
 			let sums_url = options.checksum_url || null;
 
 			if (type(options.expected_sha256) == 'string' && match(options.expected_sha256, /^[0-9a-fA-F]{64}$/)) {
 				expected_sha256 = lc(options.expected_sha256);
-			} else if (type(options.digest) == 'string' && match(options.digest, /^(sha256:)?[0-9a-fA-F]{64}$/i)) {
-				expected_sha256 = lc(replace(options.digest, /^sha256:/i, ''));
+			} else if (length(vargs.digest) > 0) {
+				expected_sha256 = lc(replace(vargs.digest, /^sha256:/i, ''));
 			}
 
 			if (length(dl_url) == 0) {
@@ -1768,6 +1799,57 @@ function save_core_settings(args, opts) {
 	};
 }
 
+function commit_switch_core(precheck_res, opts) {
+	let options = opts || {};
+	let cur_uci = common.uci_get_all('nimbus', options.uci_confdir, options.uci_savedir);
+	let uci_res = common.uci_commit((cur) => {
+		if (!cur_uci?.core)
+			cur.set('nimbus', 'core', 'core');
+		if (!cur_uci?.core?.bin_dir)
+			cur.set('nimbus', 'core', 'bin_dir', resolve_core_dir(cur_uci, { bin_dir: options.bin_dir }));
+		cur.set('nimbus', 'core', 'active_bin', precheck_res.bin_path);
+	}, {
+		uci_confdir: options.uci_confdir,
+		uci_savedir: options.uci_savedir,
+		error: 'failed to commit active_bin to UCI'
+	});
+	if (!uci_res.ok)
+		return uci_res;
+
+	let state_path = options.state_file || common.STATE_FILE;
+	let st_before = state_store.read(state_path) || {};
+	let svc_active = (st_before.state == 'running' || st_before.state == 'lockdown' || st_before.state == 'waiting');
+	let svc_enabled = (cur_uci?.global?.enabled == '1');
+	let need_reload = (!options.skip_reload && svc_active && svc_enabled);
+
+	if (!need_reload) {
+		state_store.patch_core(state_path, {
+			bin_path: precheck_res.bin_path,
+			managed: (precheck_res.managed === true),
+			channel: precheck_res.channel ?? null,
+			release_type: precheck_res.release_type || 'unknown',
+			version: precheck_res.version,
+			bin_sha256: null,
+			bin_size: precheck_res.bin_size,
+			bin_mtime: precheck_res.bin_mtime
+		}, { require_state: true });
+	}
+
+	return {
+		ok: true,
+		need_reload: need_reload,
+		payload: {
+			ok: true,
+			bin_path: precheck_res.bin_path,
+			managed: (precheck_res.managed === true),
+			channel: precheck_res.channel ?? null,
+			release_type: precheck_res.release_type || 'unknown',
+			version: precheck_res.version,
+			reloaded: need_reload
+		}
+	};
+}
+
 export {
 	DEFAULT_BIN_DIR,
 	DEFAULT_REPO,
@@ -1797,8 +1879,10 @@ export {
 	get_task_status,
 	resolve_core_lock_path,
 	is_core_install_lock_held,
+	validate_install_args,
 	install_core,
 	precheck_switch_core,
+	commit_switch_core,
 	remove_core_slot,
 	save_core_settings
 };

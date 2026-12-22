@@ -960,6 +960,7 @@ function emit_output_chains(chains, pctx, used_sets, options, verdict_bypass) {
 			push(chains, '\t\tct direction reply return');
 			push(chains, '\t\tct mark & 0x30 == 0x10 return');
 			push(chains, sprintf('\t\tct mark & 0x30 == 0x20 meta mark set %s accept', pctx.proxy_mark_hex));
+			push(chains, '\t\tct state invalid,untracked return');
 			push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
 			if (pctx.out_udp_v4)
 				push(chains, '\t\tmeta nfproto ipv4 udp sport 68 udp dport 67 return');

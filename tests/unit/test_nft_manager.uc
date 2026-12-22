@@ -1499,7 +1499,7 @@ let dns_redir_main = fw4_diag.check_system_policies(
 	}
 );
 check(length(dns_redir_main) == 1 &&
-	index(dns_redir_main[0]?.message || '', 'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4)') == 0,
+	index(dns_redir_main[0]?.message || '', 'dhcp dnsmasq dns_redirect="1" creates type nat table inet dnsmasq (priority dstnat + 5, inside the -100 nf_nat_inet_fn hook) after nimbus prerouting_tcp (dstnat + 3) and before type filter prerouting_tproxy (dstnat + 4)') == 0,
 	'check_system_policies detects enabled dnsmasq dns_redirect=1 even when hijack_lan_dns=0 on main router');
 
 let dns_redir_disabled = fw4_diag.check_system_policies(
@@ -2236,9 +2236,10 @@ check(dns_l4 >= 0 && dns_port > dns_l4 && dns_iif > dns_port,
 let oudp_rep = index(opt_oudp, 'ct direction reply return');
 let oudp_10 = index(opt_oudp, 'ct mark & 0x30 == 0x10 return');
 let oudp_20 = index(opt_oudp, 'ct mark & 0x30 == 0x20 meta mark set 0x1 accept');
+let oudp_inv = index(opt_oudp, 'ct state invalid,untracked return');
 let oudp_fib = index(opt_oudp, 'fib daddr type { local, broadcast, multicast, anycast } return');
-check(oudp_rep >= 0 && oudp_10 > oudp_rep && oudp_20 > oudp_10 && oudp_fib > oudp_20,
-	'output_udp checks cached ct mark fastpaths after ct direction reply and before fib daddr type');
+check(oudp_rep >= 0 && oudp_10 > oudp_rep && oudp_20 > oudp_10 && oudp_inv > oudp_20 && oudp_fib > oudp_inv,
+	'output_udp checks cached ct mark fastpaths after ct direction reply, guards invalid/untracked after ct mark, and runs before fib daddr type');
 
 let pos_byp_macs = index(opt_pacl, 'ether saddr { aa:bb:cc:dd:ee:01, aa:bb:cc:dd:ee:02 } ct mark set ct mark & 0xffffffcf | 0x10 return');
 let pos_byp_v4h = index(opt_pacl, 'ip saddr { 192.168.1.10, 192.168.1.11 } ct mark set ct mark & 0xffffffcf | 0x10 return');

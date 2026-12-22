@@ -170,6 +170,10 @@ function snapshot_dynamic_dom_sets(opts) {
 	if (length(existing_dom_sets) == 0)
 		return {};
 
+	// Keep per-set queries after terse discovery: nftables v1.1.6 (OpenWrt 25.12)
+	// overwrites filter->list.set in nft_cache_evaluate on multi-command `list set`
+	// (CLI, `-f -`, and JSON input all fail with ENOENT) and ships without `-i`.
+	// Benchmarked on router: 10 per-set queries (~17 ms) beat full `list sets` (~38 ms + large src_* JSON).
 	let combined = {};
 	for (let sname in existing_dom_sets) {
 		let r = run_nft_cmd([ nft_bin, '-j', 'list', 'set', 'inet', 'nimbus', sname ], options);

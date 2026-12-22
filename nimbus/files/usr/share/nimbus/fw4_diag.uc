@@ -175,7 +175,7 @@ function check_system_policies(uci_cfg, opts) {
 			if (!warned_dns_redirect && common.to_bool(sec.dns_redirect, false)) {
 				warned_dns_redirect = true;
 				push(warnings, state_store.make_warning(state_store.W_FW4_DIAG, state_store.SCOPE_FW4,
-					'dhcp dnsmasq dns_redirect="1" creates table inet dnsmasq (priority dstnat + 5) after nimbus prerouting_tcp (dstnat + 3) and before prerouting_tproxy (dstnat + 4), causing split TCP/UDP port-53 hijacking on proxied devices and overriding bypass/block device DNS isolation; disable dnsmasq dns_redirect and use nimbus dns.hijack_lan_dns instead'
+					'dhcp dnsmasq dns_redirect="1" creates type nat table inet dnsmasq (priority dstnat + 5, inside the -100 nf_nat_inet_fn hook) after nimbus prerouting_tcp (dstnat + 3) and before type filter prerouting_tproxy (dstnat + 4), causing split TCP/UDP port-53 hijacking on proxied devices and overriding bypass/block device DNS isolation; disable dnsmasq dns_redirect and use nimbus dns.hijack_lan_dns instead'
 				));
 			}
 

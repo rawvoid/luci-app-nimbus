@@ -242,6 +242,7 @@ Stage 1: Lint & Unit Tests (每次提交运行: .github/workflows/ci.yml)
   │     ├── shellcheck -s sh (init.d / hotplug.d / uci-defaults / scripts / tests)
   │     ├── JSON 合法性校验 (menu.d / acl.d / fixtures)
   │     ├── LuCI JS 语法检查 (`node --check` / ESLint) 与 i18n 校验 (`check-i18n.sh`)
+  │     ├── OpenWrt 打包校验 (`check-packaging.py`：`nimbus/Makefile` `prerm`/`postinst` 裸 `$` + `shellcheck -s sh` 与 `nimbus/files/` 安装清单 1:1 一致性)
   │     └── 确认仓库无残留 `uc.out`
   └── Job B [scripts/verify-local.sh -> openwrt/rootfs:*-openwrt-25.12 离线容器]:
         ├── 下载并校验真实 sing-box (linux-*-musl) 对合成配置执行 `sing-box check -c <out> -D /tmp/nimbus-check-dir`

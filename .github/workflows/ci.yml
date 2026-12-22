@@ -73,6 +73,9 @@ jobs:
       - name: Validate LuCI i18n catalogs
         run: ./scripts/check-i18n.sh ./luci-app-nimbus/po
 
+      - name: Validate OpenWrt packaging scripts and manifest
+        run: ./scripts/check-packaging.py .
+
       - name: Check for uc.out artifacts
         run: |
           set -eu

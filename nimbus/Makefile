@@ -15,7 +15,11 @@ define Package/nimbus
   TITLE:=Transparent proxy management core for sing-box
   PKGARCH:=all
   USERID:=nimbus:nimbus
-  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-uloop +rpcd-mod-ucode +nftables-json +ip-full +ca-bundle +curl +kmod-nft-core +kmod-nft-fib +kmod-nft-nat +kmod-nft-tproxy
+  DEPENDS:= \
+	+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-uloop \
+	+rpcd-mod-ucode \
+	+nftables-json +ip-full +ca-bundle +curl \
+	+kmod-nft-core +kmod-nft-fib +kmod-nft-nat +kmod-nft-tproxy
 endef
 
 define Package/nimbus/description
@@ -80,6 +84,7 @@ define Package/nimbus/postinst
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 
 if [ -r /lib/functions.sh ]; then
+	# shellcheck disable=SC1091
 	. /lib/functions.sh
 	group_exists nimbus || group_add_next nimbus >/dev/null 2>&1 || true
 fi

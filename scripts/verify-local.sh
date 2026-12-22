@@ -212,6 +212,13 @@ run_host_checks() {
         "${SCRIPT_DIR}/check-i18n.sh" "${REPO_ROOT}/luci-app-nimbus/po"
         printf '[host] i18n checks passed\n'
     fi
+
+    if [ -x "${SCRIPT_DIR}/check-packaging.py" ]; then
+        require_cmd python3
+        printf '[host] running packaging checks ...\n'
+        "${SCRIPT_DIR}/check-packaging.py" "$REPO_ROOT"
+        printf '[host] packaging checks passed\n'
+    fi
 }
 
 run_container_checks() {

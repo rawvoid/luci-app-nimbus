@@ -74,7 +74,7 @@
 | `nimbus/` | 后端核心包（`Makefile`、`init.d`/`hotplug.d`/`uci-defaults`/`keep.d`、`luci.nimbus.uc`、`/usr/share/nimbus/*.uc`） |
 | `luci-app-nimbus/` | LuCI 前端包（`htdocs/luci-static/resources/{nimbus,view/nimbus}/`、`po/`、`menu.d`、`acl.d`） |
 | `docs/` | 架构、数据面、UCI、RPC 与前端规范权威文档 |
-| `scripts/` | 本地全量验证（`verify-local.sh`）、i18n 校验（`check-i18n.sh`）、开发部署（`deploy-ui.sh`） |
+| `scripts/` | 本地全量验证（`verify-local.sh`）、i18n 校验（`check-i18n.sh`）、打包校验（`check-packaging.py`）、开发部署（`deploy-ui.sh`） |
 | `tests/` | 单元测试入口（`run_tests.sh`）、用例（`unit/`）与独立测试样本（`fixtures/`） |
 | `.github/workflows/` | CI 检查、SDK 打包与 GitHub Pages 发布 |
 
@@ -107,8 +107,8 @@
 
 ## 6. 变更验证清单
 
-- **首选全量验证（与 CI 一致）**：涉及代码变更时，运行 `./scripts/verify-local.sh`；它会自动完成宿主机 `shellcheck`/JSON/JS/i18n 校验，并在 OpenWrt 25.12 容器内执行 `ucode -S` 编译检查、`tests/run_tests.sh`、真实 `sing-box check`、`nft -c -f`（覆盖 `tproxy_redirect` 与 `static_guard`）及零 `uc.out` 检查。
+- **首选全量验证（与 CI 一致）**：涉及代码变更时，运行 `./scripts/verify-local.sh`；它会自动完成宿主机 `shellcheck`/JSON/JS/i18n/打包 校验，并在 OpenWrt 25.12 容器内执行 `ucode -S` 编译检查、`tests/run_tests.sh`、真实 `sing-box check`、`nft -c -f`（覆盖 `tproxy_redirect` 与 `static_guard`）及零 `uc.out` 检查。
 - **轻量 / 分项验证**：
   - 仅改 `.pot`/`.po` 翻译可先运行 `./scripts/check-i18n.sh`（若改动前端 `.js` 文案须同时跑 `node --check`）；仅改文档无需跑完整容器套件。
-  - 若当前环境无 Docker，可按实际可用工具运行 `shellcheck -s sh`（`init.d` 脚本加 `-e SC2034,SC1091`）、JSON（`jq empty` / `python3 -m json.tool`）与 JS（`node --check`）检查、`./scripts/check-i18n.sh`，或本机 `ucode -S`（脚本/测试用 `ucode -S -L nimbus/files/usr/share -L nimbus/files/usr/share/nimbus -c -o /dev/null <file>`，带 `export` 的 ES 模块用 `ucode -S -L nimbus/files/usr/share/nimbus -e "import * as _m from '<module>';"`）与 `tests/run_tests.sh`，并在答复中如实声明未运行项与原因。
+  - 若当前环境无 Docker，可按实际可用工具运行 `shellcheck -s sh`（`init.d` 脚本加 `-e SC2034,SC1091`）、JSON（`jq empty` / `python3 -m json.tool`）与 JS（`node --check`）检查、`./scripts/check-i18n.sh`、`./scripts/check-packaging.py`，或本机 `ucode -S`（脚本/测试用 `ucode -S -L nimbus/files/usr/share -L nimbus/files/usr/share/nimbus -c -o /dev/null <file>`，带 `export` 的 ES 模块用 `ucode -S -L nimbus/files/usr/share/nimbus -e "import * as _m from '<module>';"`）与 `tests/run_tests.sh`，并在答复中如实声明未运行项与原因。
 - **红线复核**：确认未引入非契约的高频 Flash 写盘、未篡改 `table inet fw4`、未破坏 `fail_open='0'` 默认基线，且仓库内无遗留 `uc.out`。

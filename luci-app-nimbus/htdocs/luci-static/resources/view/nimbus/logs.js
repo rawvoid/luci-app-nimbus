@@ -22,7 +22,6 @@ return view.extend({
 			? initialData
 			: { ok: true, content: '', size_bytes: 0, truncated: false };
 		var lineCount = 200;
-		var autoScroll = true;
 		var inFlight = false;
 		var pendingRefresh = false;
 		var pendingNotify = false;
@@ -46,8 +45,6 @@ return view.extend({
 			E('option', { 'value': '2000' }, _('Last 2000 lines'))
 		]);
 
-		var scrollCb = E('input', { 'id': 'nimbus-log-autoscroll', 'type': 'checkbox', 'checked': 'checked' });
-
 		function scrollToBottom() {
 			logPre.scrollTop = logPre.scrollHeight;
 		}
@@ -58,21 +55,18 @@ return view.extend({
 
 			if (logPre.value !== nextText) {
 				var prevTop = logPre.scrollTop;
+				// Follow new lines only while the view is already at the bottom
+				var follow = isInitial || logPre.scrollHeight - prevTop - logPre.clientHeight < 8;
 				logPre.value = nextText;
-				if (autoScroll)
+				if (follow)
 					scrollToBottom();
 				else
 					logPre.scrollTop = prevTop;
-			} else if (autoScroll && isInitial) {
-				scrollToBottom();
 			}
 
-			if (isInitial && autoScroll && typeof window.requestAnimationFrame === 'function') {
-				window.requestAnimationFrame(function() {
-					if (autoScroll)
-						scrollToBottom();
-				});
-			}
+			// The textarea is not attached yet on first render
+			if (isInitial && typeof window.requestAnimationFrame === 'function')
+				window.requestAnimationFrame(scrollToBottom);
 
 			var meta = _('File size: %s').format(nimbusApi.formatBytes(logData.size_bytes || 0));
 			if (logData.truncated)
@@ -122,12 +116,6 @@ return view.extend({
 			refreshLog(true, true);
 		});
 
-		scrollCb.addEventListener('change', function() {
-			autoScroll = scrollCb.checked;
-			if (autoScroll)
-				scrollToBottom();
-		});
-
 		var clearBtn = E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button cbi-button-negative',
@@ -173,13 +161,7 @@ return view.extend({
 				E('div', { 'class': 'cbi-section-create' }, [
 					linesSelect,
 					' ',
-					clearBtn,
-					' ',
-					E('div', { 'class': 'cbi-checkbox' }, [
-						scrollCb,
-						E('label', { 'for': 'nimbus-log-autoscroll' })
-					]),
-					E('label', { 'for': 'nimbus-log-autoscroll' }, _('Auto-scroll'))
+					clearBtn
 				])
 			])
 		]);

@@ -1736,9 +1736,6 @@ msgstr ""
 msgid "Live viewer for /var/log/nimbus.log in tmpfs (automatically rotated above 512 KiB)."
 msgstr ""
 
-msgid "Auto-scroll"
-msgstr ""
-
 msgid "Running"
 msgstr ""
 

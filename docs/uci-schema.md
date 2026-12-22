@@ -96,7 +96,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `enabled` | `bool` | `'1'` | `'0'`, `'1'` | 启用访问控制流量规则（关闭时跳过全部 `access_rule`，仍保留系统内置保留段/LAN/WAN 绕行、设备控制与 `default_policy`） |
 | `default_policy` | `enum` | `'proxy'` | `'proxy'`, `'bypass'`, `'block'` | 未命中任何已启用 `access_rule` 的受管局域网流量默认动作：`proxy`=送入代理；`bypass`=内核直连；`block`=阻断拒绝 |
-| `lan_device_mode` | `enum` | `'default_proxy'` | `'default_proxy'`, `'default_bypass'` | 未命中任何已启用 `lan_device` 规则的局域网设备默认策略：`default_proxy`=默认进入访问控制/代理管道；`default_bypass`=默认全局直连绕行 |
+| `lan_device_mode` | `enum` | `'default_proxy'` | `'default_proxy'`, `'default_bypass'` | 未命中任何已启用 `lan_device` 规则的局域网设备默认策略：`default_proxy`=默认进入访问控制/代理管道；`default_bypass`=默认全局直连绕行（变更仅对新建连接生效） |
 | `auto_update` | `bool` | `'1'` | `'0'`, `'1'` | 通过 `crond` 自动更新所有已启用的 `type='url'` 列表源并原子热刷新 `nftables` Set 与 `dnsmasq` |
 | `update_cron` | `string` | `'30 3 * * *'` | 标准 5 段 Cron 表达式 | 定时更新计划（crontab 标记 `# nimbus-list-sync`） |
 
@@ -122,7 +122,7 @@
 
 ### 2.7 `config lan_device`（多实例：有序局域网设备控制，前排优先）
 
-启用条目按 UCI `.index` 自上而下匹配，严格优先于 `access.lan_device_mode` 默认设备策略。
+启用条目按 UCI `.index` 自上而下匹配，严格优先于 `access.lan_device_mode` 默认设备策略；设备策略变更仅对新建连接生效（存量连接沿用 `prerouting_acl` 首包缓存的 `ct mark` 快路径）。
 
 | Option | 类型 | 默认值 | 合法值 / 校验规则 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |

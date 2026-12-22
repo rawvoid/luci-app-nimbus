@@ -1510,8 +1510,8 @@ msgstr "IP / 域名列表 (.txt)"
 msgid "Nimbus Access Control"
 msgstr "Nimbus 访问控制"
 
-msgid "Pure kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box config injection or restarts."
-msgstr "基于 nftables 与 dnsmasq 的纯内核态流量分流与黑白名单访问控制，统一管理 IP、端口、域名、局域网设备与 IP / 域名列表，零 sing-box 配置注入、零进程重启。"
+msgid "Kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box restarts. Policy and rule changes apply to new connections only."
+msgstr "基于 nftables 与 dnsmasq 的纯内核态流量分流与局域网设备控制，零 sing-box 进程重启。策略与规则变更仅对新建连接生效。"
 
 msgid "Discard Unsaved Changes"
 msgstr "放弃未保存的更改"

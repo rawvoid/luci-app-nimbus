@@ -1505,7 +1505,7 @@ msgstr ""
 msgid "Nimbus Access Control"
 msgstr ""
 
-msgid "Pure kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box config injection or restarts."
+msgid "Kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box restarts. Policy and rule changes apply to new connections only."
 msgstr ""
 
 msgid "Discard Unsaved Changes"

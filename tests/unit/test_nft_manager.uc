@@ -195,7 +195,7 @@ for (let topo in topologies) {
 					}
 
 					if (mode == 'tproxy_redirect') {
-						// Device rules: bypass -> 0x10, proxy -> goto acl_lan_proxy -> acl_traffic_eval, block -> 0x30 + 2-bit forward_acl
+						// Device rules: bypass -> 0x10, proxy -> goto acl_traffic_eval, block -> 0x30 + 2-bit forward_acl (no acl_lan_proxy)
 						let fwd_blk_pos = index(res.rules, 'chain forward_acl_block {');
 						let fwd_pos = index(res.rules, 'chain forward_acl {');
 						let fwd_blk = (fwd_pos >= 0) ? substr(res.rules, fwd_pos) : '';
@@ -209,8 +209,8 @@ for (let topo in topologies) {
 						let tcp_rst_pos = index(fwd_blk, 'meta l4proto tcp reject with tcp reset');
 						let non_icmp_pos = index(fwd_blk, 'meta l4proto != { icmp, ipv6-icmp } reject with icmpx type admin-prohibited');
 						check(index(res.rules, 'ether saddr aa:bb:cc:dd:ee:01 ct mark set ct mark & 0xffffffcf | 0x10 return') >= 0 &&
-							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:02 goto acl_lan_proxy') >= 0 &&
-							index(res.rules, 'chain acl_lan_proxy {') >= 0 &&
+							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:02 goto acl_traffic_eval') >= 0 &&
+							index(res.rules, 'chain acl_lan_proxy {') < 0 &&
 							index(res.rules, 'ether saddr aa:bb:cc:dd:ee:03 ct mark set ct mark & 0xffffffcf | 0x30 return') >= 0 &&
 							fwd_blk_pos >= 0 && fwd_pos > fwd_blk_pos &&
 							bit20_pos >= 0 && untrk_pos > bit20_pos && bit10_pos > untrk_pos &&
@@ -218,18 +218,21 @@ for (let topo in topologies) {
 							fk4_pos > rel_pos && fk6_pos > fk4_pos &&
 							tcp_rst_pos > fk6_pos && non_icmp_pos > tcp_rst_pos &&
 							index(res.rules, 'meta l4proto tcp counter name "acl_blocked" reject with tcp reset') >= 0,
-							'device bypass/proxy/block and 2-bit early-exit forward_acl (with invalid/untracked + post-block dnat exemption) generated in strict order: ' + desc);
+							'device bypass/proxy/block (direct goto acl_traffic_eval, no acl_lan_proxy) and 2-bit early-exit forward_acl generated in strict order: ' + desc);
 
-						// Verify invalid/untracked guard and LAN & router local destinations return BEFORE device block rules!
+						// Verify hoisted ct mark fastpath, invalid/untracked guard, and LAN & router local destinations return BEFORE device block rules!
 						let pre_acl_blk = extract_chain(res.rules, 'prerouting_acl');
+						let pre_rep_pos = index(pre_acl_blk, 'ct direction reply return');
+						let pre_ctm_pos = index(pre_acl_blk, 'ct mark & 0x30 != 0 return');
 						let pre_outm_pos = index(pre_acl_blk, 'meta mark 0xff return');
 						let pre_inv_pos = index(pre_acl_blk, 'ct state invalid,untracked return');
 						let pre_fib_pos = index(pre_acl_blk, 'fib daddr type { local, broadcast, multicast, anycast } return');
-						check(pre_outm_pos >= 0 && pre_inv_pos > pre_outm_pos && pre_fib_pos > pre_inv_pos &&
+						check(pre_rep_pos >= 0 && pre_ctm_pos > pre_rep_pos && pre_outm_pos > pre_ctm_pos &&
+							pre_inv_pos > pre_outm_pos && pre_fib_pos > pre_inv_pos &&
 							pre_fib_pos < index(pre_acl_blk, 'ether saddr aa:bb:cc:dd:ee:03') &&
 							index(pre_acl_blk, 'ip daddr @lan_v4 return') <
 							index(pre_acl_blk, 'ether saddr aa:bb:cc:dd:ee:03'),
-							'prerouting_acl guards invalid/untracked after outbound_mark and router local & LAN subnets return before LAN device block rules: ' + desc);
+							'prerouting_acl hoists cached ct mark before outbound_mark/invalid and router local & LAN subnets return before LAN device block rules: ' + desc);
 
 						if (pl == '1') {
 							let m_tp = extract_chain(res.rules, 'prerouting_tproxy');
@@ -1347,15 +1350,20 @@ let pure_dev_blk_run = nft.apply_rules({
 	uci: pure_dev_blk_uci,
 	lan_devices: [ { enabled: '1', mac: 'aa:bb:cc:dd:ee:09', policy: 'block' } ]
 });
+let pdb_pre = extract_chain(pure_dev_blk_run.rules, 'prerouting_acl');
 let pdb_fwd = extract_chain(pure_dev_blk_run.rules, 'forward_acl');
 check(pure_dev_blk_run.ok === true &&
+	index(pure_dev_blk_run.rules, 'chain acl_lan_proxy {') < 0 &&
 	index(pure_dev_blk_run.rules, 'chain acl_traffic_eval {') < 0 &&
 	index(pure_dev_blk_run.rules, 'chain prerouting_tcp {') < 0 &&
 	index(pure_dev_blk_run.rules, 'set reserved_v4 {') < 0 &&
+	index(pdb_pre, 'ct direction reply return\n\t\tct mark & 0x10 != 0 return\n\t\tmeta mark 0xff return\n\t\tct state invalid,untracked return') >= 0 &&
+	index(pdb_pre, 'goto acl_traffic_eval') < 0 &&
+	index(pdb_pre, 'ct mark set ct mark & 0xffffffcf | 0x10 return\n\t}') >= 0 &&
 	index(pdb_fwd, 'ct mark & 0x30 != 0x30 return') >= 0,
-	'pure device-block mode omits traffic eval & reserved_* while enforcing device block');
+	'pure device-block mode hoists ct mark & 0x10 != 0 return (re-evaluating stale 0x20), omits traffic eval & reserved_*, and enforces device block');
 
-// Device-only block (no traffic-level block) keeps forward_acl block guard while acl_lan_proxy still re-evaluates stale 0x30 marks
+// Device-only block (no traffic-level block) aligns prerouting_acl fast-path with forward_acl via has_any_block
 let dev_blk_only = nft.apply_rules({
 	nft_bin: nft_bin,
 	check_only: true,
@@ -1369,14 +1377,17 @@ let dev_blk_only = nft.apply_rules({
 		{ enabled: '1', mac: 'aa:bb:cc:dd:ee:03', policy: 'block' }
 	]
 });
-let dev_blk_lan_proxy = extract_chain(dev_blk_only.rules, 'acl_lan_proxy');
+let dev_blk_pre = extract_chain(dev_blk_only.rules, 'prerouting_acl');
 check(dev_blk_only.ok === true &&
-	index(dev_blk_lan_proxy, 'ct mark & 0x30 == 0x00') < 0 &&
-	index(dev_blk_lan_proxy, '\t\tgoto acl_traffic_eval\n') >= 0 &&
+	index(dev_blk_only.rules, 'chain acl_lan_proxy {') < 0 &&
+	index(dev_blk_pre, 'ct direction reply return\n\t\tct mark & 0x30 != 0 return\n\t\tmeta mark 0xff return\n\t\tct state invalid,untracked return') >= 0 &&
+	index(dev_blk_pre, 'ct mark & 0x30 == 0x10') < 0 &&
+	index(dev_blk_pre, 'ct mark & 0x30 == 0x20') < 0 &&
+	index(dev_blk_pre, '\t\tgoto acl_traffic_eval\n\t}') >= 0 &&
 	index(dev_blk_only.rules, 'chain forward_acl_block {') >= 0 &&
 	index(dev_blk_only.rules, 'ct mark & 0x20 == 0 return') >= 0 &&
 	index(dev_blk_only.rules, 'ct mark & 0x10 != 0 goto forward_acl_block') >= 0,
-	'device-only block uses unconditional goto acl_traffic_eval in acl_lan_proxy (re-evaluating unblocked stale 0x30) while keeping 2-bit forward_acl');
+	'device-only block hoists single ct mark & 0x30 != 0 return in prerouting_acl (no acl_lan_proxy) aligned with 2-bit forward_acl');
 
 // Unreferenced acl_rules set pruning in short_circuit_bypass (dom_* ALWAYS kept for dnsmasq nftset=) and tcp-only v4-only output mode
 let sc_pruned_sets = nft.apply_rules({
@@ -1789,54 +1800,109 @@ check(del_to.ok === false && length(del_to_calls) == 1 &&
 	'delete_table skips fallback flush on negative timeout/spawn rc (-9) and returns ok=false');
 
 // 13. Vetted nftables dataplane optimization regressions (1A, 1B, 4A+4B, 4D, 4E)
-// 13a. All 4 (has_lan_proxy, has_traffic_block) states in acl_lan_proxy (!promote_direct_fastpath)
-let opt_dev = [ { enabled: '1', mac: 'AA:BB:CC:DD:EE:11', policy: 'bypass' } ];
-let acl_lp_cases = [
+// 13a. All 4 (has_lan_proxy, has_any_block) states hoisted in prerouting_acl with active lan_device rules & default_bypass mode (no acl_lan_proxy)
+let opt_dev_byp = [ { enabled: '1', mac: 'AA:BB:CC:DD:EE:11', policy: 'bypass' } ];
+let opt_dev_prx = [ { enabled: '1', mac: 'AA:BB:CC:DD:EE:12', policy: 'proxy' } ];
+let opt_dev_prx_blk = [
+	{ enabled: '1', mac: 'AA:BB:CC:DD:EE:12', policy: 'proxy' },
+	{ enabled: '1', mac: 'AA:BB:CC:DD:EE:13', policy: 'block' }
+];
+let fastpath_cases = [
 	{
-		name: 'proxy=true,block=true',
+		name: 'default_proxy+dev_bypass (proxy=true,block=true via traffic)',
+		mode: 'default_proxy',
 		dp: 'proxy',
+		devs: opt_dev_byp,
 		rules: [ { id: 'rb', enabled: '1', match_type: 'ip', ips: [ '198.51.100.7' ], policy: 'block' } ],
-		want: '\tchain acl_lan_proxy {\n\t\tct mark & 0x30 != 0 return\n\t\tgoto acl_traffic_eval\n\t}'
+		want_returns: '\t\tct mark & 0x30 != 0 return\n',
+		want_tail: '\t\tgoto acl_traffic_eval\n\t}'
 	},
 	{
-		name: 'proxy=true,block=false',
+		name: 'default_proxy+dev_bypass (proxy=true,block=false)',
+		mode: 'default_proxy',
 		dp: 'proxy',
+		devs: opt_dev_byp,
 		rules: [],
-		want: '\tchain acl_lan_proxy {\n\t\tct mark & 0x30 == 0x10 return\n\t\tct mark & 0x30 == 0x20 return\n\t\tgoto acl_traffic_eval\n\t}'
+		want_returns: '\t\tct mark & 0x30 == 0x10 return\n\t\tct mark & 0x30 == 0x20 return\n',
+		want_tail: '\t\tgoto acl_traffic_eval\n\t}'
 	},
 	{
-		name: 'proxy=false,block=true',
+		name: 'default_proxy+dev_bypass (proxy=false,block=true via traffic)',
+		mode: 'default_proxy',
 		dp: 'block',
+		devs: opt_dev_byp,
 		rules: [],
-		want: '\tchain acl_lan_proxy {\n\t\tct mark & 0x10 != 0 return\n\t\tgoto acl_traffic_eval\n\t}'
+		want_returns: '\t\tct mark & 0x10 != 0 return\n',
+		want_tail: '\t\tgoto acl_traffic_eval\n\t}'
 	},
 	{
-		name: 'proxy=false,block=false',
+		name: 'default_proxy+dev_bypass (proxy=false,block=false)',
+		mode: 'default_proxy',
 		dp: 'bypass',
+		devs: opt_dev_byp,
 		rules: [],
-		want: '\tchain acl_lan_proxy {\n\t\tct mark & 0x30 == 0x10 return\n\t\tgoto acl_traffic_eval\n\t}'
+		want_returns: '\t\tct mark & 0x30 == 0x10 return\n',
+		want_tail: '\t\tgoto acl_traffic_eval\n\t}'
+	},
+	{
+		name: 'default_bypass+dev_proxy (proxy=true,block=false)',
+		mode: 'default_bypass',
+		dp: 'proxy',
+		devs: opt_dev_prx,
+		rules: [],
+		want_returns: '\t\tct mark & 0x30 == 0x10 return\n\t\tct mark & 0x30 == 0x20 return\n',
+		want_tail: '\t\tether saddr aa:bb:cc:dd:ee:12 goto acl_traffic_eval\n\t\tct mark set ct mark & 0xffffffcf | 0x10 return\n\t}'
+	},
+	{
+		name: 'default_bypass+dev_proxy+dev_block (proxy=true,block=true via device)',
+		mode: 'default_bypass',
+		dp: 'proxy',
+		devs: opt_dev_prx_blk,
+		rules: [],
+		want_returns: '\t\tct mark & 0x30 != 0 return\n',
+		want_tail: '\t\tether saddr aa:bb:cc:dd:ee:12 goto acl_traffic_eval\n\t\tether saddr aa:bb:cc:dd:ee:13 ct mark set ct mark & 0xffffffcf | 0x30 return\n\t\tct mark set ct mark & 0xffffffcf | 0x10 return\n\t}'
+	},
+	{
+		name: 'default_bypass+dev_proxy (proxy=false,block=true via traffic)',
+		mode: 'default_bypass',
+		dp: 'block',
+		devs: opt_dev_prx,
+		rules: [],
+		want_returns: '\t\tct mark & 0x10 != 0 return\n',
+		want_tail: '\t\tether saddr aa:bb:cc:dd:ee:12 goto acl_traffic_eval\n\t\tct mark set ct mark & 0xffffffcf | 0x10 return\n\t}'
+	},
+	{
+		name: 'default_bypass+dev_proxy (proxy=false,block=false)',
+		mode: 'default_bypass',
+		dp: 'bypass',
+		devs: opt_dev_prx,
+		rules: [],
+		want_returns: '\t\tct mark & 0x30 == 0x10 return\n',
+		want_tail: '\t\tether saddr aa:bb:cc:dd:ee:12 goto acl_traffic_eval\n\t\tct mark set ct mark & 0xffffffcf | 0x10 return\n\t}'
 	}
 ];
-for (let cidx = 0; cidx < length(acl_lp_cases); cidx++) {
-	let tc = acl_lp_cases[cidx];
-	let r_lp = nft.apply_rules({
+for (let cidx = 0; cidx < length(fastpath_cases); cidx++) {
+	let tc = fastpath_cases[cidx];
+	let r_fp = nft.apply_rules({
 		nft_bin: nft_bin,
 		check_only: true,
-		output_path: sprintf('%s/acl_lp_%d.nft', work_dir, cidx),
+		output_path: sprintf('%s/acl_fp_%d.nft', work_dir, cidx),
 		mode: 'tproxy_redirect',
 		uci: {
 			global: {},
-			access: { enabled: '1', default_policy: tc.dp, lan_device_mode: 'default_proxy' }
+			access: { enabled: '1', default_policy: tc.dp, lan_device_mode: tc.mode }
 		},
-		lan_devices: opt_dev,
+		lan_devices: tc.devs,
 		access_rules: tc.rules
 	});
-	let lp_chain = extract_chain(r_lp.rules, 'acl_lan_proxy');
-	let lp_pre = extract_chain(r_lp.rules, 'prerouting_acl');
-	check(r_lp.ok === true &&
-		lp_chain == tc.want &&
-		index(lp_pre, 'ct direction reply return\n\t\tmeta mark 0xff return\n\t\tct state invalid,untracked return') >= 0,
-		'acl_lan_proxy (!promote_direct_fastpath) emits exact 4-state cached ct mark returns without hoisting in prerouting_acl: ' + tc.name);
+	let fp_pre = extract_chain(r_fp.rules, 'prerouting_acl');
+	let want_head = '\t\tct direction reply return\n' + tc.want_returns +
+		'\t\tmeta mark 0xff return\n\t\tct state invalid,untracked return';
+	check(r_fp.ok === true &&
+		index(r_fp.rules, 'chain acl_lan_proxy {') < 0 &&
+		index(fp_pre, want_head) >= 0 &&
+		index(fp_pre, tc.want_tail) >= 0,
+		'prerouting_acl hoists exact 4-state cached ct mark returns before outbound_mark/invalid without acl_lan_proxy: ' + tc.name);
 }
 
 // 13b. 1B lo-only vs LAN-only vs both: 3-line acl_proxy_udp vs inline tail, zero tproxy_udp_v4/v6
@@ -2245,14 +2311,16 @@ let pos_byp_macs = index(opt_pacl, 'ether saddr { aa:bb:cc:dd:ee:01, aa:bb:cc:dd
 let pos_byp_v4h = index(opt_pacl, 'ip saddr { 192.168.1.10, 192.168.1.11 } ct mark set ct mark & 0xffffffcf | 0x10 return');
 let pos_byp_v4c = index(opt_pacl, 'ip saddr 192.168.1.0/24 ct mark set ct mark & 0xffffffcf | 0x10 return');
 let pos_byp_v6h = index(opt_pacl, 'ip6 saddr { fd00::10, fd00::11 } ct mark set ct mark & 0xffffffcf | 0x10 return');
-let pos_prx_mac = index(opt_pacl, 'ether saddr aa:bb:cc:dd:ee:03 goto acl_lan_proxy');
+let pos_prx_mac = index(opt_pacl, 'ether saddr aa:bb:cc:dd:ee:03 goto acl_traffic_eval');
 let pos_byp2_mac = index(opt_pacl, 'ether saddr aa:bb:cc:dd:ee:04 ct mark set ct mark & 0xffffffcf | 0x10 return');
 let pos_blk_mac = index(opt_pacl, 'ether saddr aa:bb:cc:dd:ee:05 ct mark set ct mark & 0xffffffcf | 0x30 return');
 check(pos_byp_macs >= 0 && pos_byp_v4h > pos_byp_macs && pos_byp_v4c > pos_byp_v4h &&
 	pos_byp_v6h > pos_byp_v4c && pos_prx_mac > pos_byp_v6h &&
 	pos_byp2_mac > pos_prx_mac && pos_blk_mac > pos_byp2_mac &&
+	index(dp_opt_res.rules, 'chain acl_lan_proxy {') < 0 &&
+	index(opt_pacl, 'ct direction reply return\n\t\tct mark & 0x30 != 0 return\n\t\tmeta mark 0xff return') >= 0 &&
 	index(opt_pdns, 'ether saddr { aa:bb:cc:dd:ee:04, aa:bb:cc:dd:ee:05 } return') >= 0,
-	'emit_device_rules merges consecutive same-verdict MACs/host IPs with dedup, keeps CIDRs separate, preserves First-Match Wins, and merges bypass+block in prerouting_dns');
+	'emit_device_rules merges consecutive same-verdict MACs/host IPs with dedup, keeps CIDRs separate, preserves First-Match Wins, hoists ct mark fastpath without acl_lan_proxy, and merges bypass+block in prerouting_dns');
 
 // 17. Control-plane refactor regressions: missing-table snapshot/counter short-circuit,
 //     single-pass build/render bundle with caller IP overrides, and resolve_skgid bounds

@@ -518,12 +518,12 @@ function append_eval_dispatch_chains(out, base_name, fakeip_v4, fakeip_v6, spec,
 	]);
 }
 
-function build_cached_mark_returns(has_lan_proxy, has_traffic_block) {
-	if (has_lan_proxy && has_traffic_block)
+function build_cached_mark_returns(has_lan_proxy, has_any_block) {
+	if (has_lan_proxy && has_any_block)
 		return [ '\t\tct mark & 0x30 != 0 return' ];
 	if (has_lan_proxy)
 		return [ '\t\tct mark & 0x30 == 0x10 return', '\t\tct mark & 0x30 == 0x20 return' ];
-	if (has_traffic_block)
+	if (has_any_block)
 		return [ '\t\tct mark & 0x10 != 0 return' ];
 	return [ '\t\tct mark & 0x30 == 0x10 return' ];
 }
@@ -567,19 +567,18 @@ function compute_eval_flags(proxy_local, lan_mode, default_policy, dev_rules, ac
 		length(fakeip_v4) > 0 ||
 		length(fakeip_v6) > 0
 	);
-	let has_traffic_block = need_traffic_eval && (default_policy == 'block');
+	let has_any_block = has_block_dev || (need_traffic_eval && (default_policy == 'block'));
 	if (need_traffic_eval) {
 		for (let r in acl_rules) {
 			if (r.policy == 'proxy')
 				has_lan_proxy = true;
 			else if (r.policy == 'block')
-				has_traffic_block = true;
+				has_any_block = true;
 		}
 	}
 
 	return {
 		has_proxy_dev: has_proxy_dev,
-		has_block_dev: has_block_dev,
 		need_traffic_eval: need_traffic_eval,
 		short_circuit_bypass: short_circuit_bypass,
 		out_tcp_v4: out_tcp_v4,
@@ -589,8 +588,7 @@ function compute_eval_flags(proxy_local, lan_mode, default_policy, dev_rules, ac
 		has_output_tcp: out_tcp_v4 || out_tcp_v6,
 		has_output_udp: out_udp_v4 || out_udp_v6,
 		has_lan_proxy: has_lan_proxy,
-		has_traffic_block: has_traffic_block,
-		has_any_block: has_block_dev || has_traffic_block
+		has_any_block: has_any_block
 	};
 }
 
@@ -742,10 +740,6 @@ function emit_prerouting_dns_chain(chains, pctx, used_sets) {
 }
 
 function emit_prerouting_chains(chains, pctx, tproxy_udp_lines, verdict_bypass, verdict_block) {
-	let promote_direct_fastpath = (length(pctx.dev_rules) == 0 && pctx.lan_mode == 'default_proxy');
-	if (pctx.need_traffic_eval && !promote_direct_fastpath)
-		append_subchain(chains, 'acl_lan_proxy', [ ...build_cached_mark_returns(pctx.has_lan_proxy, pctx.has_traffic_block), '\t\tgoto acl_traffic_eval' ]);
-
 	// prerouting_acl: unified LAN decision chain (dstnat - 10 executes strictly before kernel nf_nat_inet_fn @ -100)
 	if (!pctx.short_circuit_bypass) {
 		push(chains, '');
@@ -754,10 +748,8 @@ function emit_prerouting_chains(chains, pctx, tproxy_udp_lines, verdict_bypass, 
 		push(chains, '\t\tiifname != @lan_ifaces return');
 		push(chains, '\t\tct status dnat return');
 		push(chains, '\t\tct direction reply return');
-		if (promote_direct_fastpath) {
-			for (let line in build_cached_mark_returns(pctx.has_lan_proxy, pctx.has_traffic_block))
-				push(chains, line);
-		}
+		for (let line in build_cached_mark_returns(pctx.has_lan_proxy, pctx.has_any_block))
+			push(chains, line);
 		push(chains, sprintf('\t\tmeta mark %s return', pctx.outbound_mark_hex));
 		push(chains, '\t\tct state invalid,untracked return');
 		push(chains, '\t\tfib daddr type { local, broadcast, multicast, anycast } return');
@@ -765,17 +757,12 @@ function emit_prerouting_chains(chains, pctx, tproxy_udp_lines, verdict_bypass, 
 		push(chains, '\t\tmeta l4proto icmp icmp type { 3, 11, 12 } return');
 		push(chains, '\t\tip6 daddr @lan_v6 return');
 		push(chains, '\t\tmeta l4proto icmpv6 icmpv6 type { 1, 2, 3, 4, 133, 134, 135, 136, 137 } return');
-
-		if (promote_direct_fastpath) {
-			push(chains, '\t\tgoto acl_traffic_eval');
-		} else {
-			emit_device_rules(chains, pctx.dev_rules, {
-				bypass: verdict_bypass,
-				proxy: 'goto acl_lan_proxy',
-				block: verdict_block
-			});
-			push(chains, (pctx.lan_mode == 'default_bypass') ? ('\t\t' + verdict_bypass) : '\t\tgoto acl_lan_proxy');
-		}
+		emit_device_rules(chains, pctx.dev_rules, {
+			bypass: verdict_bypass,
+			proxy: 'goto acl_traffic_eval',
+			block: verdict_block
+		});
+		push(chains, (pctx.lan_mode == 'default_bypass') ? ('\t\t' + verdict_bypass) : '\t\tgoto acl_traffic_eval');
 		push(chains, '\t}');
 	}
 

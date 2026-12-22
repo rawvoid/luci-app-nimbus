@@ -336,7 +336,7 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Nimbus Access Control')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('Pure kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box config injection or restarts.')),
+				_('Kernel-plane traffic rules, LAN device control, and IP/domain lists powered by nftables and dnsmasq — zero sing-box restarts. Policy and rule changes apply to new connections only.')),
 			bannerBox,
 			E('div', {}, [
 				tabMenu,

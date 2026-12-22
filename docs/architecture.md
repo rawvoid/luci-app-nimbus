@@ -102,9 +102,9 @@
 ### 3.2 `tproxy_redirect` 数据面处理流水线
 
 访问控制（Access Control）100% 在内核态（`table inet nimbus` + `dnsmasq` 动态分流/拦截）闭环，**不改写任何用户态 `sing-box` 路由规则**。在 `table inet nimbus` 中通过前置单一裁决链 `prerouting_acl`（`dstnat - 10`，早于内核 `-100` `nf_nat_inet_fn()` 合流调度器）+ 2-bit `ct mark`（`0x10` 直连、`0x20` 送入代理、`0x30` 阻断，掩码 `0x30`）按以下顺序筛选流量：
-1. 入站接口、防环路标记 `meta mark $OUTBOUND_MARK return`、入站回包/DNAT 与无效/未追踪连接保护（`ct status dnat return` / `ct direction reply return` / `ct state invalid,untracked return`）、本机/广播/多播地址 `fib daddr type { local, broadcast, multicast, anycast } return`、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMPv6 NDP/差错报文放行
-2. `ct mark`（`0x10`/`0x20`/`0x30`，掩码 `0x30`，写入前清掩码 `ct mark & 0xffffffcf`）首包裁决高速快路径（第 2 包起 99.9% 流量单指令返回，直连流完整进入 `fw4` Flow Offloading）
-3. 有序局域网设备控制（`lan_device` 按 `.index` 自上而下优先匹配：`bypass` 直连、`block` 阻断外网、`proxy` 进入流量规则管道；未命中按 `access.lan_device_mode` 兜底）
+1. 入站接口（`iifname != @lan_ifaces return`）、DNAT/回包早退（`ct status dnat return` / `ct direction reply return`）与统一前置的 `(has_lan_proxy, has_any_block)` 4 态缓存 `ct mark`（`0x10`/`0x20`/`0x30`，掩码 `0x30`，写入前清掩码 `ct mark & 0xffffffcf`）首包裁决高速快路径（第 2 包起全部存量流在链首直接返回，直连流完整进入 `fw4` Flow Offloading；`ct == NULL` 经 `NFT_BREAK` 落入后续 `invalid,untracked` 保护）
+2. 防环路标记（`meta mark $OUTBOUND_MARK return`）、无效/未追踪连接保护（`ct state invalid,untracked return`）、本机/广播/多播地址（`fib daddr type { local, broadcast, multicast, anycast } return`）、局域网子网 `@lan_v4`/`@lan_v6` 互访豁免及必需的 ICMP/ICMPv6 差错与 NDP 报文放行（路由器管理与局域网互访不打标，不受 `block` 误伤）
+3. 有序局域网设备控制（`lan_device` 按 `.index` 自上而下优先匹配：`bypass` 直连、`block` 阻断外网、`proxy` 进入流量规则管道；未命中按 `access.lan_device_mode` 兜底；策略变更仅对新建连接生效）
 4. Fake-IP 自动识别优先通道（直进代理还原真实域名）与内置保留段 / WAN 公网 IP 绕行
 5. 有序访问控制流量规则（`access_rule` 按 `.index` 自上而下 First-Match Wins：支持 IP/CIDR、批量端口/范围、IP+端口、经 `dnsmasq nftset` 驱动的域名及 `ip`/`domain` 列表源，统一三态动作 `bypass` / `proxy` / `block`）与 `access.default_policy` 默认兜底策略
 
